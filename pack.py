@@ -4,10 +4,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent
 FILES = (
-    "replay_companion/video.py",
+    "replay_companion/asr.py", "replay_companion/video.py",
     "replay_companion/windows.py",
     "replay_companion/browser.py",
-    ".gitignore", "README.md", "LICENSE", "requirements.txt", "package.json",
+    ".gitignore", ".gitattributes", "README.md", "LICENSE", "requirements.txt", "package.json",
     "package-lock.json", "start.cmd", "start.bat", "smoke.py", "sync_core.py", "pack.py",
     "web/index.html", "web/app.js", "web/style.css",
     "replay_companion/__init__.py", "replay_companion/__main__.py",

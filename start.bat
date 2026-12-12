@@ -33,10 +33,16 @@ if not exist "%PY%" (
 )
 
 :check_py_deps
+"%PY%" -c "import sys,struct;sys.exit(not (struct.calcsize('P')==8 and (3,11)<=sys.version_info[:2]<=(3,13)))"
+if errorlevel 1 (
+  echo [错误] 请安装 64 位 Python 3.12，将旧 .venv 改名后重新启动。
+  goto fail
+)
 if not exist ".venv\ready.txt" goto install_py
 fc /b requirements.txt .venv\ready.txt >nul 2>&1
 if errorlevel 1 goto install_py
-goto check_web_deps
+"%PY%" -c "import sherpa_onnx,websockets.sync.client,av,pyaudiowpatch" >nul 2>&1
+if not errorlevel 1 goto check_web_deps
 
 :install_py
 echo [1/2] 正在安装或更新 Python 依赖（首次运行需要联网）...
@@ -48,7 +54,7 @@ copy /y requirements.txt .venv\ready.txt >nul
 if not exist "node_modules\.ready" goto install_web
 fc /b package-lock.json node_modules\.ready >nul 2>&1
 if errorlevel 1 goto install_web
-goto run_app
+if exist "node_modules\katex\dist\katex.min.js" if exist "node_modules\markdown-it\dist\browser\markdown-it.umd.min.js" goto run_app
 
 :install_web
 where npm.cmd >nul 2>&1

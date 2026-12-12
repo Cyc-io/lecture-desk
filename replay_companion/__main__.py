@@ -14,7 +14,7 @@ from urllib.parse import unquote
 from .browser import BrowserManager
 from .engine import Engine, read, save
 from .presets import PRESETS
-from .provider import DEFAULTS, Problem, configure, create_provider, validate_endpoint
+from .provider import DEFAULTS, Problem, configure, create_provider, entry_url, validate_endpoint
 from .video import import_video
 from .windows import list_windows
 
@@ -60,7 +60,7 @@ def hotkeys(engine, state, shutdown):
             while user.PeekMessageW(ctypes.byref(msg), None, 0x312, 0x312, 1):
                 try:
                     engine.bookmark()
-                except Problem:
+                except (Problem, OSError):
                     pass
     finally:
         user.UnregisterHotKey(None, 1)
@@ -70,18 +70,36 @@ def make_server(home, port):
     static = assets()
     home.mkdir(parents=True, exist_ok=True)
     path = home / "config.json"
-    engine = Engine(home / "notes", configure(DEFAULTS, read(path)) if path.exists() else DEFAULTS.copy())
+    old = read(path) if path.exists() else DEFAULTS.copy()
+    settings = configure(DEFAULTS, old)
+    if settings != old:
+        save(path, settings)
+    engine = Engine(home / "notes", settings)
     browser = BrowserManager(home / "browser_profile")
     busy = threading.Lock()
     picking = threading.Lock()
     state = {"globalF9": False}
 
+    def check_destination(data):
+        for key in ("baseURL", "vision", "model"):
+            if data.get(key) != engine.settings[key]:
+                raise Problem("模型设置已更改，请刷新后确认发送范围")
+
     def dispatch(action, data):
+        if action in ("start", "browser-start", "settings", "generate"):
+            if not busy.acquire(False):
+                raise Problem("请等待当前任务完成")
+            try:
+                return run(action, data)
+            finally:
+                busy.release()
+        return run(action, data)
+
+    def run(action, data):
         if action == "init":
             config = engine.settings.copy()
+            config.pop("browserUrl", None)
             config["hasKey"] = bool(config.pop("apiKey", ""))
-            config["hasAsrKey"] = bool(config.pop("asrApiKey", ""))
-            config["hasVlKey"] = bool(config.pop("vlApiKey", ""))
             return dict(settings=config, presets={k: v[0] for k, v in PRESETS.items()})
         if action == "models":
             url, key = validate_endpoint(engine.settings, data)
@@ -91,27 +109,24 @@ def make_server(home, port):
         if action == "windows":
             return {"windows": list_windows()}
         if action == "browser-open":
-            target_url = (data.get("url") or "").strip() or engine.settings.get("browserUrl") or DEFAULTS["browserUrl"]
-            res = browser.open(target_url)
-            if target_url != engine.settings.get("browserUrl"):
-                engine.settings["browserUrl"] = target_url
-                save(path, engine.settings)
-            return res
+            return browser.open(entry_url(engine.settings["browserUrl"]))
         if action == "browser-tabs":
             return browser.tabs()
         if action == "browser-start":
             if sys.platform != "win32":
                 raise Problem("系统环回音频录制需要 Windows")
-            course = (data.get("course") or "").strip() or "课堂实录"
+            if data.get("autoGenerate") is True:
+                check_destination(data)
+            course = data.get("course") or "课堂实录"
             return engine.start_browser(
                 course,
-                data["wsUrl"],
+                browser.resolve(data["tabId"]),
                 data.get("preset", "math"),
                 data.get("speed", 2),
-                bool(data.get("autoGenerate", False)),
+                data.get("autoGenerate") is True,
             )
         if action == "status":
-            return {**engine.status(), **state}
+            return {**engine.status(), **state.copy()}
         if action == "courses":
             return engine.courses()
         if action == "detail":
@@ -133,22 +148,16 @@ def make_server(home, port):
             return engine.stop()
         if action == "bookmark":
             return engine.bookmark()
-        if action in ("settings", "generate"):
-            if not busy.acquire(False):
-                raise Problem("请等待当前任务完成")
-            try:
-                if action == "settings":
-                    updated = configure(engine.settings, data)
-                    save(path, updated)
-                    engine.settings = updated
-                    return dispatch("init", {})
-                config = engine.settings
-                if data["baseURL"] != config["baseURL"]:
-                    raise Problem("服务地址已更改，请刷新后确认")
-                return engine.generate(data["course"], config["textModel"], data["sessionId"],
-                                       config["asrModel"], config["vlModel"])
-            finally:
-                busy.release()
+        if action == "settings":
+            if engine.capture or engine.auto_generating:
+                raise Problem("录制或生成期间不能更改设置")
+            updated = configure(engine.settings, data)
+            save(path, updated)
+            engine.settings = updated
+            return run("init", {})
+        if action == "generate":
+            check_destination(data)
+            return engine.generate(data["course"], data["sessionId"])
         raise Problem("未知操作")
 
     class Handler(BaseHTTPRequestHandler):
@@ -164,7 +173,7 @@ def make_server(home, port):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
-                             "style-src 'self' 'unsafe-inline'; font-src data:; connect-src 'self'; "
+                             "style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
                              "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
             self.end_headers()
             self.wfile.write(body)
@@ -178,14 +187,14 @@ def make_server(home, port):
         def do_POST(self):
             if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
                     or self.headers.get("X-Lecture") != "1" or not self.path.startswith("/api/")):
-                return self.reply(403, {})
+                return self.reply(403, {"error": "请从本机控制台操作"})
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 if self.path in ("/api/file", "/api/link"):
                     if not busy.acquire(False):
                         raise Problem("请等待当前任务完成")
                     try:
-                        if engine.status()["recording"]:
+                        if engine.status()["recording"] or engine.auto_generating:
                             raise Problem("请先停止录制")
                         state["importing"] = "正在读取视频…"
                         if self.path == "/api/file":

@@ -9,10 +9,17 @@ def list_windows():
         return []
     user32 = ctypes.windll.user32
     dwmapi = ctypes.windll.dwmapi
-    try:
-        user32.SetThreadDpiAwarenessContext(-4)
-    except Exception:
-        pass
+    dpi = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    previous = None
+    if dpi:
+        dpi.argtypes = [ctypes.c_void_p]
+        dpi.restype = ctypes.c_void_p
+        previous = dpi(-4)
+    for fn in (user32.IsWindowVisible, user32.IsIconic, user32.GetWindowTextLengthW):
+        fn.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 
     results = []
     EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -46,5 +53,9 @@ def list_windows():
         })
         return True
 
-    user32.EnumWindows(EnumWindowsProc(callback), 0)
+    try:
+        user32.EnumWindows(EnumWindowsProc(callback), 0)
+    finally:
+        if previous:
+            dpi(previous)
     return results

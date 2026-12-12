@@ -38,6 +38,8 @@ def copy_stream(source, out, size=None):
 
 
 def download(url, out):
+    if not isinstance(url, str):
+        raise Problem("请输入 HTTPS 视频直链")
     current = url
     for _ in range(4):
         u = urlsplit(current)
@@ -116,7 +118,7 @@ def extract(src, folder, progress):
                 duration = max(duration, t + float(frame.duration or 0) * float(frame.time_base))
                 if t < sample_at:
                     continue
-                sample_at += 1
+                sample_at = int(t) + 1
                 progress(f"已处理 {int(t)} 秒 · 板书 {count} 张")
                 result = board.sample(frame.to_ndarray(format="bgr24"), t)
                 if result:
@@ -137,6 +139,8 @@ def extract(src, folder, progress):
 
 
 def import_video(engine, data, state, source=None, size=None):
+    if not isinstance(data, dict):
+        raise Problem("视频参数格式错误")
     course = course_name(data["course"])
     preset = data["preset"]
     if preset not in PRESETS:

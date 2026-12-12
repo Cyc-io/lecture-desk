@@ -32,3 +32,11 @@ dialog h2{margin:0}
 label input:not([type=checkbox]),label select{width:100%;display:block}
 dialog .row{justify-content:flex-end}
 @media(max-width:760px){.layout{grid-template-columns:1fr}aside{min-height:0}nav{max-height:210px;overflow:auto}.row{gap:7px}section,aside{padding:15px}}
+
+#browserTab{flex:1;min-width:170px;max-width:100%}
+#privacy,#progress{overflow-wrap:anywhere}
+#progress{color:#12685c;font-weight:600;margin-bottom:0}
+.warning{color:#ab422e}
+figure{margin:20px 0;background:#f3f7f6;padding:10px;border-radius:10px}
+figure img{display:block;max-width:100%;margin:auto}
+figcaption{color:#526964;font-size:13px;margin-top:6px}

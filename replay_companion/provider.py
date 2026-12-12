@@ -1,4 +1,3 @@
-import base64
 import re
 from urllib.parse import urlsplit
 
@@ -9,29 +8,32 @@ class Problem(Exception):
     """Messages safe for the console."""
 
 
-DEFAULT_BROWSER_URL = "https://id.cpu.edu.cn/sso/login"
-
-DEFAULTS = dict(
-    baseURL="https://dashscope.aliyuncs.com/compatible-mode/v1",
-    apiKey="",
-    asrModel="qwen3-asr-flash",
-    vlModel="qwen3-vl-plus",
-    textModel="qwen-plus",
-    asrBaseURL="",
-    asrApiKey="",
-    vlBaseURL="",
-    vlApiKey="",
-    browserUrl=DEFAULT_BROWSER_URL,
-)
+DEFAULT_BROWSER_URL = "https://ylb.cpu.edu.cn/"
+INVALID_ENTRIES = {
+    "https://id.cpu.edu.cn/sso/login",
+    "https://ylb.cpu.edu.cn/teachingcenterstudentweb/index.html#/fullpage",
+    "https://skt.cpu.edu.cn/ssoserver/login",
+}
+DEFAULTS = dict(baseURL="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                apiKey="", model="qwen-plus", vision=False, browserUrl=DEFAULT_BROWSER_URL)
 
 
-def _check_url(raw_url, allow_empty=False):
+def entry_url(value):
+    value = value.strip() if isinstance(value, str) else ""
+    if not value or value.rstrip("/").lower() in INVALID_ENTRIES:
+        return DEFAULT_BROWSER_URL
+    return value
+
+
+class ImagesRejected(Problem):
+    pass
+
+
+def _check_url(raw_url):
     if not isinstance(raw_url, str):
         raise Problem("配置格式错误")
     url = raw_url.strip().rstrip("/")
     if not url:
-        if allow_empty:
-            return ""
         raise Problem("请输入完整 HTTP(S) API 根地址")
     try:
         parsed = urlsplit(url)
@@ -42,7 +44,7 @@ def _check_url(raw_url, allow_empty=False):
         valid = False
     if not valid:
         raise Problem("请输入完整 HTTP(S) API 根地址，不含凭据、查询参数或锚点")
-    return url
+    return url.removesuffix("/chat/completions").rstrip("/")
 
 
 def _check_key(raw_key, prev_key, url, prev_url, clear=False):
@@ -57,7 +59,7 @@ def _check_key(raw_key, prev_key, url, prev_url, clear=False):
 
 
 def validate_endpoint(previous, fields):
-    url = _check_url(fields.get("baseURL", ""), allow_empty=False)
+    url = _check_url(fields.get("baseURL", ""))
     key = _check_key(fields.get("apiKey", ""), previous.get("apiKey", ""), url, previous.get("baseURL", ""),
                      bool(fields.get("clearKey")))
     return url, key
@@ -65,46 +67,14 @@ def validate_endpoint(previous, fields):
 
 def configure(previous, fields):
     url, key = validate_endpoint(previous, fields)
-    asr_url = _check_url(fields.get("asrBaseURL", ""), allow_empty=True)
-    asr_key = _check_key(fields.get("asrApiKey", ""), previous.get("asrApiKey", ""), asr_url,
-                         previous.get("asrBaseURL", ""), bool(fields.get("clearAsrKey"))) if asr_url else ""
-    vl_url = _check_url(fields.get("vlBaseURL", ""), allow_empty=True)
-    vl_key = _check_key(fields.get("vlApiKey", ""), previous.get("vlApiKey", ""), vl_url,
-                        previous.get("vlBaseURL", ""), bool(fields.get("clearVlKey"))) if vl_url else ""
-
-    browser_url = fields.get("browserUrl")
-    if not isinstance(browser_url, str) or not browser_url.strip():
-        browser_url = previous.get("browserUrl", DEFAULT_BROWSER_URL)
-    else:
-        browser_url = browser_url.strip()
-
-    config = {
-        "baseURL": url,
-        "apiKey": key,
-        "asrBaseURL": asr_url,
-        "asrApiKey": asr_key,
-        "vlBaseURL": vl_url,
-        "vlApiKey": vl_key,
-        "browserUrl": browser_url,
-    }
-    for field in ("asrModel", "vlModel", "textModel"):
-        value = fields.get(field, "")
-        if not isinstance(value, str):
-            raise Problem("配置格式错误")
-        value = value.strip()
-        if field == "textModel" and not value:
-            raise Problem("请至少填写「文本总结」模型 ID")
-        if value and not re.fullmatch(r"[a-zA-Z0-9_./:+-]{1,120}", value):
-            raise Problem("模型 ID 含无效字符")
-        config[field] = value
-    return config
+    model = fields.get("model", fields.get("textModel", ""))
+    if not isinstance(model, str) or not re.fullmatch(r"[\w./:+@-]{1,160}", model.strip()):
+        raise Problem("请填写有效的模型名称")
+    return dict(baseURL=url, apiKey=key, model=model.strip(), vision=fields.get("vision") is True,
+                browserUrl=entry_url(fields.get("browserUrl", previous.get("browserUrl"))))
 
 
-def create_provider(settings, stage="text"):
-    if stage == "asr" and settings.get("asrBaseURL"):
-        return OpenAIProvider(settings["asrBaseURL"], settings.get("asrApiKey", ""))
-    if stage == "vl" and settings.get("vlBaseURL"):
-        return OpenAIProvider(settings["vlBaseURL"], settings.get("vlApiKey", ""))
+def create_provider(settings):
     return OpenAIProvider(settings["baseURL"], settings["apiKey"])
 
 
@@ -135,44 +105,29 @@ class OpenAIProvider:
         except (KeyError, IndexError, TypeError, ValueError):
             raise Problem("该服务未返回标准 OpenAI 模型列表，请手动填写模型 ID") from None
 
-    def request(self, endpoint, **kwargs):
-        try:
-            response = self.client.post(endpoint, **kwargs)
-            if not response.is_success:
-                raise Problem(f"{endpoint} 返回 HTTP {response.status_code}，请检查地址、权限和模型能力")
-            data = response.json()
-            text = data["text"] if endpoint.startswith("audio/") else data["choices"][0]["message"]["content"]
-            if not isinstance(text, str):
-                raise TypeError
-            return text
-        except httpx.HTTPError:
-            raise Problem(f"{endpoint} 连接失败或超时") from None
-        except (KeyError, IndexError, TypeError, ValueError):
-            raise Problem(f"{endpoint} 响应格式不兼容") from None
-
-    def transcribe(self, model, path):
-        lower = model.lower()
-        if lower.startswith(("qwen", "fun-asr")) or "omni" in lower:
-            audio_uri = "data:audio/wav;base64," + base64.b64encode(path.read_bytes()).decode()
-            return self.request("chat/completions", json={
-                "model": model,
-                "messages": [{
-                    "role": "user",
-                    "content": [{"type": "input_audio", "input_audio": {"data": audio_uri, "format": "wav"}}],
-                }],
-            })
-        with path.open("rb") as audio:
-            return self.request("audio/transcriptions", data={"model": model},
-                                files={"file": ("audio.wav", audio, "audio/wav")})
-
     def complete(self, model, prompt, images=()):
         content = [{"type": "text", "text": prompt}]
-        for path in images:
-            url = "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode()
+        for frame in images:
+            url = "data:image/jpeg;base64," + frame["jpegBase64"]
             content.append({"type": "image_url", "image_url": {"url": url}})
-        result = self.request("chat/completions", json={
-            "model": model, "messages": [{"role": "user", "content": content if images else prompt}],
-        })
-        if not result.strip():
-            raise Problem("模型返回空内容")
-        return result
+        try:
+            response = self.client.post("chat/completions", json={
+                "model": model, "messages": [{"role": "user", "content": content if images else prompt}],
+            })
+            if not response.is_success:
+                code = response.status_code
+                if images and (code in (400, 413, 415, 422) or re.search(
+                        r"image_url|vision|multimodal|图片|图像|image input", response.text[:2048], re.I)):
+                    raise ImagesRejected(f"图片请求被拒绝（HTTP {code}）")
+                raise Problem(f"对话接口返回 HTTP {code}，请检查地址、权限和模型名称")
+            data = response.json()
+            if images and isinstance(data, dict) and data.get("error"):
+                raise ImagesRejected("中转站返回图片请求错误")
+            result = data["choices"][0]["message"]["content"]
+            if not isinstance(result, str) or not result.strip():
+                raise Problem("模型返回空内容")
+            return result
+        except httpx.HTTPError:
+            raise Problem("对话接口连接失败或超时") from None
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise Problem("对话接口响应格式不兼容") from None

@@ -4,7 +4,11 @@ import json
 import tkinter as tk
 
 user = ctypes.windll.user32
-user.SetThreadDpiAwarenessContext(-4)
+if hasattr(user, "SetThreadDpiAwarenessContext"):
+    user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+user.GetParent.argtypes = [ctypes.c_void_p]
+user.GetParent.restype = ctypes.c_void_p
+user.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 5
 x, y, w, h = (user.GetSystemMetrics(i) for i in range(76, 80))
 root = tk.Tk()
 root.overrideredirect(True)

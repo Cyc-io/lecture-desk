@@ -1,69 +1,105 @@
 """Managed local browser session (persistent profile) and background CDP capture."""
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path
-import socket
-import struct
+import re
 import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+import uuid
+from urllib.parse import quote, urlsplit
+
+from websockets.sync.client import connect
+from websockets.exceptions import WebSocketException
 
 import cv2
 import httpx
 import numpy as np
 
 from .capture import Board, Capture
-from .provider import Problem
+from .provider import DEFAULT_BROWSER_URL, Problem
+
+STUDENT_HOME = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/home.htm"
 
 VIDEO_CONTROL_JS = r"""
 (() => {
-  const speed = __SPEED__;
-  const collect = (doc, list) => {
-    try {
-      for (const v of doc.querySelectorAll('video')) list.push(v);
-      for (const f of doc.querySelectorAll('iframe')) {
-        try {
-          if (f.contentDocument) collect(f.contentDocument, list);
-        } catch {}
-      }
-    } catch {}
-  };
-  const videos = [];
-  collect(document, videos);
-  if (!videos.length) {
-    return {found: false, currentTime: 0, duration: 0, ended: false, paused: true, title: document.title || ''};
+  const key = Symbol.for('lectureDesk.player');
+  const session = '__SESSION__';
+  const watch = window[key];
+  const videos = [...document.querySelectorAll('video')].filter(v => v.currentSrc || v.src || v.srcObject);
+  const describe = (v,index) => ({
+    index, currentTime:v.currentTime, duration:Number.isFinite(v.duration) ? v.duration : 0,
+    rate:v.playbackRate, paused:v.paused, muted:v.muted || !v.volume, ready:v.readyState,
+    visible:!!(v.offsetWidth && v.offsetHeight), ended:v.ended,
+    tracked:watch?.session === session && watch.video.deref() === v
+  });
+  const index = __INDEX__;
+  if (index < 0) {
+    if (watch?.session === session && watch.ended) return [watch.ended];
+    return videos.map(describe);
   }
-  let primary = videos[0];
-  let bestDur = Number.isFinite(primary.duration) ? primary.duration : 0;
-  for (const v of videos) {
-    const d = Number.isFinite(v.duration) ? v.duration : 0;
-    if (d > bestDur) { primary = v; bestDur = d; }
+  const v = videos[index];
+  if (!v) return null;
+  if (!describe(v,index).tracked && !v.ended) {
+    watch?.controller?.abort();
+    const controller = new AbortController();
+    const state = window[key] = {session, video:new WeakRef(v), controller};
+    v.addEventListener('ended', () => {
+      state.ended = {...describe(v,index), ended:true, tracked:true};
+    }, {once:true, signal:controller.signal});
+    const requested = __SPEED__;
     try {
-      if (Math.abs((v.playbackRate || 1) - speed) > 0.05) v.playbackRate = speed;
-      if (v.paused && !v.ended && v.readyState >= 2) {
-        const p = v.play();
-        if (p && p.catch) p.catch(() => {});
-      }
+      if (requested && v.playbackRate !== requested) v.playbackRate = requested;
     } catch {}
+    if (v.paused) v.play().catch(() => {});
   }
-  const dur = Number.isFinite(primary.duration) ? primary.duration : 0;
-  const cur = Number.isFinite(primary.currentTime) ? primary.currentTime : 0;
-  const ended = Boolean(primary.ended || (dur > 10 && cur >= dur - 1.0 && primary.paused));
-  return {
-    found: true,
-    count: videos.length,
-    currentTime: Math.round(cur * 10) / 10,
-    duration: Math.round(dur * 10) / 10,
-    ended,
-    paused: Boolean(primary.paused),
-    title: document.title || '',
-  };
+  return describe(v,index);
 })()
 """
+
+
+def player_rank(video):
+    # A lecture may have a slightly longer, silent standby track at position zero.
+    active = not video["paused"] and not video["ended"]
+    return (video["tracked"] and video["ended"], video["ready"] >= 1,
+            not video["muted"] and (active or video["currentTime"] > 0 or video["tracked"]),
+            active, video["tracked"], not video["muted"], video["visible"],
+            video["currentTime"] > 0, video["duration"])
+
+
+def portal_state(url):
+    u = urlsplit(url)
+    if u.hostname not in ("ylb.cpu.edu.cn", "skt.cpu.edu.cn"):
+        return None
+    route = (u.fragment.split("?", 1)[0] or u.path).rstrip("/").lower()
+    page = route.rsplit("/", 1)[-1]
+    if page in ("loadingpage.htm", "loadingpage.html"):
+        return "loading"
+    if page == "teachervideoresource.htm":
+        return "library"
+    if page == "home.htm":
+        return "home"
+    return None
+
+
+def tab_rank(url, title):
+    u = urlsplit(url)
+    if portal_state(url) in ("home", "loading"):
+        return None
+    route = (u.path + "#" + u.fragment.partition("?")[0]).lower()
+    if (u.scheme not in ("http", "https") or not u.hostname or u.hostname == "id.cpu.edu.cn"
+            or (not title.strip() and not u.path.strip("/") and not u.fragment)
+            or re.search(r"(^|[/#])(login|signin|mistake|sso|ssoserver|auth)([/#?.]|$)", route)
+            or re.search(r"登录|统一身份认证|认证失败|sign in|log in|about:blank", title, re.I)):
+        return None
+    # The library may host an inline player. Prefer a separate playback tab when present.
+    if portal_state(url) == "library":
+        return 1
+    campus = u.hostname in ("ylb.cpu.edu.cn", "skt.cpu.edu.cn")
+    playback = re.search(r"play|replay|video|record|回放|播放|录播", route + title, re.I)
+    return (2 if campus else 0) + bool(playback)
 
 
 def find_browser():
@@ -86,28 +122,88 @@ def find_browser():
     raise Problem("未检测到 Microsoft Edge 或 Google Chrome，请先安装后重试")
 
 
-def _free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 class BrowserManager:
-    """Launch and track a local Edge/Chrome instance with a persistent user profile."""
     def __init__(self, profile_dir: Path):
-        self.profile_dir = profile_dir
+        self.profile_dir = profile_dir.resolve()
+        self.lock = threading.Lock()
         self.port = None
         self.proc = None
-        self.lock = threading.Lock()
+        self.loading_since = {}
+        self.retried = set()
 
     def _alive(self):
-        if not self.port:
-            return False
+        # Chromium writes both a port and a per-instance browser ID for port 0.
         try:
-            r = httpx.get(f"http://127.0.0.1:{self.port}/json/version", timeout=1.5, trust_env=False)
-            return r.is_success
-        except Exception:
-            return False
+            port, path = (self.profile_dir / "DevToolsActivePort").read_text("utf8").splitlines()[:2]
+            base = f"http://127.0.0.1:{int(port)}"
+            info = httpx.get(base + "/json/version", timeout=1, trust_env=False).json()
+            if path.startswith("/devtools/browser/") and urlsplit(info["webSocketDebuggerUrl"]).path == path:
+                self.port = int(port)
+                return True
+        except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
+            pass
+        self.port = None
+        return False
+
+    def _portal(self, pages, focus=False):
+        now = time.monotonic()
+        live = {item["id"] for item in pages}
+        self.retried.intersection_update(live)
+        candidates = {}
+        waiting = {}
+        for item in pages:
+            state = portal_state(item.get("url", ""))
+            if not state:
+                continue
+            tab = item["id"]
+            candidates.setdefault(state, item)
+            if state == "loading":
+                waiting[tab] = self.loading_since.get(tab, now)
+            else:
+                self.retried.discard(tab)
+        self.loading_since = waiting
+        if not candidates:
+            return None
+        state = next(key for key in ("library", "home", "loading") if key in candidates)
+        item = candidates[state]
+        tab = item["id"]
+        # Retry only the stalled callback. Never reload a ticket or replace a login form.
+        retry = (state == "loading" and tab not in self.retried
+                 and now - waiting[tab] >= 60 and len(waiting) == 1)
+        if not focus and not retry:
+            return "stalled" if state == "loading" and tab in self.retried else state
+        if retry:
+            self.retried.add(tab)
+        try:
+            client = CDPClient(item["webSocketDebuggerUrl"])
+            try:
+                if retry:
+                    # Check again immediately before navigating, without reading the ticket.
+                    check = client.call("Runtime.evaluate", dict(expression=(
+                        "location.origin === 'https://ylb.cpu.edu.cn' && "
+                        "location.pathname === '/TeachingCenterStudentWeb/index.html' && "
+                        "/^#\\/loadingPage\\.html?(?:[?]|$)/i.test(location.hash) && "
+                        "document.readyState === 'complete' && performance.now() >= 60000 && "
+                        "!document.querySelector('input[type=password],video')"), returnByValue=True))
+                    if check["result"].get("value") is True:
+                        result = client.call("Page.navigate", {"url": STUDENT_HOME})
+                        if result.get("errorText"):
+                            raise Problem("学生首页打开失败，请检查校园网络")
+                        state = "recovering"
+                    else:
+                        self.retried.discard(tab)
+                if focus:
+                    client.call("Page.bringToFront")
+            finally:
+                client.close()
+        except (OSError, WebSocketException, KeyError, Problem):
+            raise Problem("云课堂窗口正在切换或无法连接，请检查专用浏览器") from None
+        return state
+
+    def _pages(self):
+        res = httpx.get(f"http://127.0.0.1:{self.port}/json/list", timeout=3, trust_env=False)
+        res.raise_for_status()
+        return [item for item in res.json() if item.get("type") == "page" and item.get("webSocketDebuggerUrl")]
 
     def open(self, url=""):
         url = (url or "").strip()
@@ -119,10 +215,11 @@ class BrowserManager:
             if not self._alive():
                 exe = find_browser()
                 self.profile_dir.mkdir(parents=True, exist_ok=True)
-                self.port = _free_port()
                 cmd = [
                     exe,
-                    f"--remote-debugging-port={self.port}",
+                    "--remote-debugging-port=0",
+                    "--remote-debugging-address=127.0.0.1",
+                    "--disable-features=CalculateNativeWinOcclusion",
                     f"--user-data-dir={self.profile_dir}",
                     "--no-first-run",
                     "--no-default-browser-check",
@@ -137,207 +234,222 @@ class BrowserManager:
                 while time.monotonic() < deadline:
                     if self._alive():
                         break
+                    if self.proc.poll() is not None:
+                        time.sleep(.5)
+                        break
                     time.sleep(0.25)
                 if not self._alive():
-                    raise Problem("浏览器启动超时，请先关闭旧的调试浏览器窗口后重试")
+                    raise Problem("专用浏览器配置被占用或调试端口不可用，请关闭使用 data/browser_profile 的窗口后重试（无需删除登录数据）")
             elif url:
                 try:
-                    httpx.put(f"http://127.0.0.1:{self.port}/json/new?{url}", timeout=3, trust_env=False)
-                except Exception:
-                    pass
-            return {"port": self.port, "tabs": self._tabs_unlocked()}
+                    if url == DEFAULT_BROWSER_URL and self._portal(self._pages(), focus=True):
+                        return self._tabs_unlocked()
+                    httpx.put(f"http://127.0.0.1:{self.port}/json/new?{quote(url, safe='')}",
+                              timeout=3, trust_env=False).raise_for_status()
+                except httpx.HTTPError:
+                    raise Problem("无法新建标签页，请重新打开专用浏览器") from None
+            return self._tabs_unlocked()
 
-    def _tabs_unlocked(self):
-        if not self._alive():
-            return []
+    def _tabs_unlocked(self, selected=None):
         try:
-            r = httpx.get(f"http://127.0.0.1:{self.port}/json/list", timeout=3, trust_env=False)
-            if not r.is_success:
-                return []
+            pages = self._pages()
             tabs = []
-            for item in r.json():
-                if item.get("type") != "page":
+            for item in pages:
+                title = item.get("title") or ""
+                rank = tab_rank(item.get("url", ""), title)
+                if rank is None:
                     continue
-                ws = item.get("webSocketDebuggerUrl")
-                url = item.get("url", "")
-                if not ws or url.startswith(("devtools://", "chrome-extension://", "edge://")):
-                    continue
-                tabs.append({
-                    "id": item.get("id", ""),
-                    "title": (item.get("title") or url or "未命名标签页")[:120],
-                    "url": url[:300],
-                    "wsUrl": ws,
-                })
-            return tabs
-        except Exception:
-            return []
+                if selected is not None and item["id"] == selected:
+                    return item["webSocketDebuggerUrl"]
+                tabs.append(dict(id=item["id"], title=title[:100] or "课程页面", rank=rank))
+            if selected is None:
+                portal = self._portal(pages)
+                return dict(running=True, tabs=sorted(tabs, key=lambda t: -t["rank"]), portal=portal)
+        except (httpx.HTTPError, ValueError, KeyError):
+            raise Problem("无法读取浏览器标签页，请重新打开云课堂") from None
+        raise Problem("课程页已关闭或需要重新登录，请重新选课")
 
     def tabs(self):
         with self.lock:
-            return {"running": self._alive(), "tabs": self._tabs_unlocked()}
+            return self._tabs_unlocked() if self._alive() else dict(running=False, tabs=[], portal=None)
+
+    def resolve(self, tab_id):
+        with self.lock:
+            if not tab_id or not self._alive():
+                raise Problem("请先打开云课堂并选择录播页")
+            return self._tabs_unlocked(tab_id)
+
+
+class CommandFailed(Problem):
+    pass
 
 
 class CDPClient:
-    """Minimal RFC 6455 WebSocket client for localhost Chrome DevTools Protocol."""
-    def __init__(self, ws_url: str, timeout=15.0):
-        parsed = urlsplit(ws_url)
-        if parsed.scheme != "ws" or parsed.hostname not in ("127.0.0.1", "localhost") or not parsed.port:
+    """One command at a time. websockets handles fragmentation, ping/pong and close."""
+    def __init__(self, ws_url, timeout=5):
+        u = urlsplit(ws_url)
+        if u.scheme != "ws" or u.hostname != "127.0.0.1" or not u.port:
             raise Problem("无效的本机浏览器调试地址")
-        self.sock = socket.create_connection((parsed.hostname, parsed.port), timeout=timeout)
-        self.sock.settimeout(timeout)
-        self._buf = bytearray()
-        self._id = 0
-        key = base64.b64encode(os.urandom(16)).decode()
-        path = parsed.path + ("?" + parsed.query if parsed.query else "")
-        req = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {parsed.hostname}:{parsed.port}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\n"
-            "Sec-WebSocket-Version: 13\r\n\r\n"
-        )
-        self.sock.sendall(req.encode())
-        header = self._read_until(b"\r\n\r\n")
-        expected = base64.b64encode(
-            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
-        ).decode()
-        if b" 101 " not in header.split(b"\r\n", 1)[0] or expected.encode() not in header:
-            self.close()
-            raise Problem("连接浏览器标签页失败，请刷新标签页后重试")
+        self.timeout = timeout
+        self.lock = threading.Lock()
+        self.session = uuid.uuid4().hex
+        self.seq = 0
+        self.contexts = set()
+        self.pending = []
+        self.sock = connect(ws_url, proxy=None, open_timeout=timeout, close_timeout=1,
+                            ping_interval=10, ping_timeout=5, max_size=32 << 20, compression=None)
 
-    def _read_exact(self, n):
-        while len(self._buf) < n:
-            chunk = self.sock.recv(max(65536, n - len(self._buf)))
-            if not chunk:
-                raise OSError("websocket closed")
-            self._buf.extend(chunk)
-        out = bytes(self._buf[:n])
-        del self._buf[:n]
-        return out
+    def event(self, msg):
+        method, params, sid = msg.get("method"), msg.get("params", {}), msg.get("sessionId")
+        if method == "Runtime.executionContextCreated":
+            ctx = params["context"]
+            if ctx.get("auxData", {}).get("isDefault"):
+                self.contexts.add((sid, ctx["id"]))
+        elif method == "Runtime.executionContextDestroyed":
+            self.contexts.discard((sid, params["executionContextId"]))
+        elif method in ("Runtime.executionContextsCleared", "Target.detachedFromTarget"):
+            if method == "Target.detachedFromTarget":
+                sid = params["sessionId"]
+                if sid in self.pending:
+                    self.pending.remove(sid)
+            self.contexts = {pair for pair in self.contexts if pair[0] != sid}
+        elif method == "Target.attachedToTarget" and params["targetInfo"]["type"] == "iframe":
+            self.pending.append(params["sessionId"])
 
-    def _read_until(self, marker):
-        while True:
-            idx = self._buf.find(marker)
-            if idx != -1:
-                end = idx + len(marker)
-                out = bytes(self._buf[:end])
-                del self._buf[:end]
-                return out
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise OSError("handshake closed")
-            self._buf.extend(chunk)
+    def call(self, method, params=None, sid=None):
+        with self.lock:
+            self.seq += 1
+            req = dict(id=self.seq, method=method, params=params or {})
+            if sid:
+                req["sessionId"] = sid
+            self.sock.send(json.dumps(req))
+            deadline = time.monotonic() + self.timeout
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError()
+                msg = json.loads(self.sock.recv(timeout=left))
+                if msg.get("id") == self.seq:
+                    if "error" in msg:
+                        raise CommandFailed("浏览器命令失败：" + method)
+                    return msg.get("result", {})
+                self.event(msg)
 
-    def _send_frame(self, payload: bytes, opcode=0x1):
-        mask = os.urandom(4)
-        header = bytearray([0x80 | opcode])
-        length = len(payload)
-        if length < 126:
-            header.append(0x80 | length)
-        elif length < 65536:
-            header.append(0x80 | 126)
-            header.extend(struct.pack("!H", length))
-        else:
-            header.append(0x80 | 127)
-            header.extend(struct.pack("!Q", length))
-        header.extend(mask)
-        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
+    def enable(self, sid=None):
+        self.call("Target.setAutoAttach", dict(autoAttach=True, waitForDebuggerOnStart=False,
+                                               flatten=True), sid)
+        self.call("Runtime.enable", sid=sid)
 
-    def _recv_message(self):
-        fragments = []
-        while True:
-            b1, b2 = self._read_exact(2)
-            fin = b1 & 0x80
-            opcode = b1 & 0x0F
-            masked = b2 & 0x80
-            length = b2 & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", self._read_exact(2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._read_exact(8))[0]
-            mask = self._read_exact(4) if masked else None
-            data = self._read_exact(length)
-            if mask:
-                data = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
-            if opcode == 0x8:
-                raise OSError("websocket closed by peer")
-            if opcode == 0x9:
-                self._send_frame(data, opcode=0xA)
-                continue
-            if opcode == 0xA:
-                continue
-            fragments.append(data)
-            if fin:
-                return b"".join(fragments).decode("utf-8")
+    def player(self, speed):
+        while self.pending:
+            try:
+                self.enable(self.pending.pop())
+            except Problem:
+                continue  # Frame navigated away.
 
-    def call(self, method: str, params=None):
-        self._id += 1
-        req_id = self._id
-        self._send_frame(json.dumps({"id": req_id, "method": method, "params": params or {}}).encode("utf-8"))
-        while True:
-            msg = json.loads(self._recv_message())
-            if msg.get("id") == req_id:
-                if "error" in msg:
-                    raise Problem("浏览器页面执行失败：" + str(msg["error"].get("message", "")))
-                return msg.get("result", {})
+        def evaluate(pair, index=-1):
+            sid, context = pair
+            script = VIDEO_CONTROL_JS.replace("__SPEED__", str(speed)).replace("__INDEX__", str(index))
+            script = script.replace("__SESSION__", self.session)
+            result = self.call("Runtime.evaluate", dict(expression=script, contextId=context,
+                                                        userGesture=True, returnByValue=True), sid)
+            return result["result"].get("value")
+
+        players = []
+        for pair in list(self.contexts):
+            try:
+                for video in evaluate(pair) or []:
+                    players.append((pair, video))
+            except Problem:
+                self.contexts.discard(pair)
+        if players:
+            pair, video = max(players, key=lambda p: player_rank(p[1]))
+            if video["tracked"] or video["ended"]:
+                return video
+            return evaluate(pair, video["index"])
 
     def close(self):
-        try:
-            self.sock.close()
-        except Exception:
-            pass
+        self.sock.close()
 
 
 class BrowserCapture(Capture):
-    """Capture tab frames via CDP in background + WASAPI loopback audio."""
-    def __init__(self, directory, ws_url, speed=2, on_ended=None):
+    def __init__(self, directory, ws_url, speed=2):
         super().__init__(directory, [0, 0, 1280, 720])
-        self.ws_url = ws_url
-        self.speed = speed
-        self.on_ended = on_ended
-        self.video_time = 0.0
-        self.video_duration = 0.0
+        self.ws_url, self.requested_speed = ws_url, speed
+        self.actual_rate = None
+        self.paused = True
+        self.session_id = uuid.uuid4().hex
+        self.video_time = self.video_duration = 0
         self.ended = False
+        self.warning = ""
+        self.client = None
+
+    def observe(self, val):
+        self.video_time = val["currentTime"]
+        self.video_duration = val["duration"]
+        self.actual_rate = val["rate"]
+        self.paused = val["paused"]
+        if self.paused:
+            self.warning = "主视频已暂停，录制计时仍在继续"
+        elif val["muted"]:
+            self.warning = "主视频已静音，请检查课程页音量"
+        elif self.requested_speed and self.actual_rate != self.requested_speed:
+            self.warning = f"目标 {self.requested_speed:g}×，播放器实际 {self.actual_rate:g}×，进度跟随主视频"
+        else:
+            self.warning = ""
+
+    def cancel(self):
+        self.stop.set()
+        client = self.client
+        if client:
+            client.close()
 
     def video(self):
-        cdp = CDPClient(self.ws_url, timeout=15.0)
         board = Board()
-        script = VIDEO_CONTROL_JS.replace("__SPEED__", str(self.speed))
-        try:
-            self.ready[1].set()
-            while not self.stop.is_set():
-                try:
-                    eval_res = cdp.call("Runtime.evaluate", {"expression": script, "returnByValue": True})
-                    val = (eval_res.get("result") or {}).get("value") or {}
-                    if val.get("found"):
-                        self.video_time = float(val.get("currentTime") or 0)
-                        self.video_duration = float(val.get("duration") or 0)
-                        if val.get("ended"):
-                            self.ended = True
-                            self.stop.set()
-                            if self.on_ended:
-                                threading.Thread(target=self.on_ended, daemon=True).start()
-                            break
+        failures = 0
+        missing = time.monotonic()
+        while not self.stop.is_set():
+            try:
+                self.client = cdp = CDPClient(self.ws_url)
+                if self.stop.is_set():
+                    return
+                cdp.session = self.session_id
+                cdp.enable()
+                while not self.stop.is_set():
+                    val = cdp.player(self.requested_speed)
+                    if not val:
+                        if time.monotonic() - missing > 7:
+                            raise Problem("未发现播放器，请在专用浏览器点开录播并确认可以播放")
+                        self.stop.wait(.4)
+                        continue
+                    missing = time.monotonic()
+                    self.observe(val)
+                    if val["ended"]:
+                        if not self.ready[1].is_set():
+                            raise Problem("视频已结束，请从头播放后再挂课")
+                        self.ended = True
+                        self.stop.set()
+                        return
                     shot = cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 90})
                     raw = base64.b64decode(shot["data"])
                     frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
-                    if frame is not None:
-                        result = board.sample(frame, self.elapsed())
-                        if result:
-                            stamp, best = result
-                            path = self.directory / f"board-{int(stamp * 1000):012}.jpg"
-                            path.write_bytes(cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes())
-                            self.board_count += 1
-                except Problem as exc:
-                    self.error = str(exc)
+                    if frame is None:
+                        raise ValueError()
+                    self.sample(board, frame)
+                    failures = 0
+                    self.ready[1].set()
+                    self.stop.wait(1 / max(1, min(4, self.actual_rate)))
+            except (OSError, WebSocketException, ValueError, KeyError, cv2.error, Problem) as exc:
+                if self.stop.is_set():
+                    return
+                failures += 1
+                if failures >= 3 or (isinstance(exc, Problem) and not isinstance(exc, CommandFailed)):
+                    self.error = str(exc) if isinstance(exc, Problem) else "课程页连接或截图失败，请恢复窗口并检查存储空间"
                     self.stop.set()
-                    break
-                except Exception:
-                    self.error = "浏览器标签页连接已断开，请确认课程页面未被关闭"
-                    self.stop.set()
-                    break
-                self.stop.wait(1.0)
-        finally:
-            cdp.close()
+                    return
+                self.warning = "正在重新连接课程页，请不要最小化窗口"
+                self.stop.wait(.4)
+            finally:
+                client, self.client = self.client, None
+                if client:
+                    client.close()

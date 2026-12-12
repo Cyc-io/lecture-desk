@@ -56,6 +56,17 @@ class Capture:
         self.threads = [threading.Thread(target=self.run, args=(i, fn), daemon=True)
                         for i, fn in enumerate((self.audio, self.video))]
 
+    def cancel(self):
+        self.stop.set()
+
+    def sample(self, board, frame):
+        result = board.sample(frame, self.elapsed())
+        if result:
+            stamp, best = result
+            path = self.directory / f"board-{int(stamp*1000):012}.jpg"
+            path.write_bytes(cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes())
+            self.board_count += 1
+
     def elapsed(self):
         return round(time.monotonic() - self.started, 2)
 
@@ -80,7 +91,7 @@ class Capture:
             # block shutdown on a synchronous read from a silent device.
             def receive(data, frame_count, timing, flags):
                 try:
-                    chunks.put_nowait(data)
+                    chunks.put_nowait((self.elapsed(), data))
                 except queue.Full:
                     return None, pa.paAbort
                 return None, pa.paContinue
@@ -90,24 +101,32 @@ class Capture:
                                 stream_callback=receive)
             try:
                 self.ready[0].set()
-                # Bound each upload even on high sample rate devices.
+                # Start a fresh timestamped segment after a silent device gap.
                 limit = min(rate * 120, 10_000_000)
                 while not self.stop.is_set():
-                    path = self.directory / f"audio-{int(self.elapsed()*1000):012}.wav"
+                    try:
+                        stamp, data = chunks.get(timeout=.2)
+                    except queue.Empty:
+                        self.level = 0
+                        if not stream.is_active():
+                            raise OSError("loopback disconnected")
+                        continue
+                    start = max(0, stamp - len(data) / (2 * channels * rate))
+                    path = self.directory / f"audio-{int(start*1000):012}.wav"
                     with wave.open(str(path), "wb") as out:
                         out.setparams((1, 2, rate, 0, "NONE", "NONE"))
-                        while not self.stop.is_set() and out.tell() < limit:
-                            try:
-                                data = chunks.get(timeout=0.2)
-                            except queue.Empty:
-                                self.level = 0
-                                if not stream.is_active():
-                                    raise OSError("loopback disconnected")
-                                continue
+                        while True:
                             samples = np.frombuffer(data, dtype=np.int16).reshape(-1, channels)
                             mono = samples.mean(axis=1)
                             self.level = round(min(1, np.sqrt(np.mean(mono ** 2)) / 8192), 3)
                             out.writeframes(mono.astype(np.int16).tobytes())
+                            if self.stop.is_set() or out.tell() >= limit:
+                                break
+                            try:
+                                _, data = chunks.get(timeout=.2)
+                            except queue.Empty:
+                                self.level = 0
+                                break
             finally:
                 stream.close()
 
@@ -116,17 +135,13 @@ class Capture:
 
         if sys.platform == "win32":
             import ctypes
-            ctypes.windll.user32.SetThreadDpiAwarenessContext(-4)
+            if hasattr(ctypes.windll.user32, "SetThreadDpiAwarenessContext"):
+                ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
         box = dict(zip(("left", "top", "width", "height"), self.region))
         board = Board()
         with mss.mss() as screen:
             while not self.stop.is_set():
                 frame = cv2.cvtColor(np.asarray(screen.grab(box)), cv2.COLOR_BGRA2BGR)
-                result = board.sample(frame, self.elapsed())
-                if result:
-                    stamp, best = result
-                    path = self.directory / f"board-{int(stamp*1000):012}.jpg"
-                    path.write_bytes(cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes())
-                    self.board_count += 1
+                self.sample(board, frame)
                 self.ready[1].set()
                 self.stop.wait(1 / self.speed)
