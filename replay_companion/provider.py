@@ -9,6 +9,8 @@ class Problem(Exception):
     """Messages safe for the console."""
 
 
+DEFAULT_BROWSER_URL = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/fullpage/"
+
 DEFAULTS = dict(
     baseURL="https://dashscope.aliyuncs.com/compatible-mode/v1",
     apiKey="",
@@ -19,6 +21,7 @@ DEFAULTS = dict(
     asrApiKey="",
     vlBaseURL="",
     vlApiKey="",
+    browserUrl=DEFAULT_BROWSER_URL,
 )
 
 
@@ -69,6 +72,12 @@ def configure(previous, fields):
     vl_key = _check_key(fields.get("vlApiKey", ""), previous.get("vlApiKey", ""), vl_url,
                         previous.get("vlBaseURL", ""), bool(fields.get("clearVlKey"))) if vl_url else ""
 
+    browser_url = fields.get("browserUrl")
+    if not isinstance(browser_url, str) or not browser_url.strip():
+        browser_url = previous.get("browserUrl", DEFAULT_BROWSER_URL)
+    else:
+        browser_url = browser_url.strip()
+
     config = {
         "baseURL": url,
         "apiKey": key,
@@ -76,6 +85,7 @@ def configure(previous, fields):
         "asrApiKey": asr_key,
         "vlBaseURL": vl_url,
         "vlApiKey": vl_key,
+        "browserUrl": browser_url,
     }
     for field in ("asrModel", "vlModel", "textModel"):
         value = fields.get(field, "")

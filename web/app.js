@@ -32,6 +32,7 @@ const templates = {
 }
 let config, presets, region, current, recording = false, globalF9 = false, generating = false, autoGenerating = false
 let windowMap = new Map(), tabMap = new Map(), wasRecording = false, wasAutoGenerating = false
+let browserOpened = false, pollTick = 0, userEditedCourse = false
 const pending = new Set()
 
 async function api(action, data = {}) {
@@ -54,6 +55,8 @@ function on(id, fn) {
     finally { pending.delete(id); $(id).disabled = false; controls() }
   }
 }
+
+$('course').addEventListener('input', () => { userEditedCourse = Boolean($('course').value.trim()) })
 
 function fillModelList(id, models, matcher) {
   const list = $(id)
@@ -167,7 +170,7 @@ function controls() {
   $('pick').disabled = $('windowPick').disabled = $('refreshWin').disabled = recording || pending.has('pick') || pending.has('record')
   $('record').disabled = importing || pending.has('record') || pending.has('pick') || (!recording && !region)
   $('browserStart').disabled = importing || autoGenerating || pending.has('browserStart') || (!recording && !$('browserTab').value)
-  $('browserStart').textContent = recording ? '停止挂课' : '开始后台挂课'
+  $('browserStart').textContent = recording ? '停止挂课' : '2. 一键后台挂课'
   $('browserStart').classList.toggle('live', recording)
   $('browserSpeed').disabled = $('browserAutoGen').disabled = $('browserTab').disabled = recording || importing
   $('course').disabled = $('preset').disabled = recording || importing
@@ -203,7 +206,15 @@ function status(s) {
   controls()
 }
 async function poll() {
-  try { status(await api('status')) } catch { notify('本地服务已断开，请检查启动窗口') }
+  try {
+    status(await api('status'))
+    pollTick++
+    if (browserOpened && !recording && pollTick % 2 === 0) {
+      const res = await api('browser-tabs')
+      browserOpened = Boolean(res.running)
+      if (res.running) renderTabs(res.tabs || [], true)
+    }
+  } catch { notify('本地服务已断开，请检查启动窗口') }
   setTimeout(poll, 1000)
 }
 async function refreshWindows() {
@@ -223,43 +234,47 @@ $('windowPick').onchange = () => {
   if (!w) return
   region = w.rect
   $('pick').textContent = `${w.rect[2]} × ${w.rect[3]} · 重选`
-  if (!$('course').value.trim()) $('course').value = w.title.slice(0, 60)
+  if (!userEditedCourse) $('course').value = w.title.slice(0, 60)
   controls()
 }
 on('refreshWin', refreshWindows)
 
-function renderTabs(tabs) {
+function renderTabs(tabs, auto = false) {
   const sel = $('browserTab')
   const prev = sel.value
   sel.replaceChildren()
   tabMap.clear()
-  sel.add(new Option(tabs.length ? '选择课程网页标签页…' : '暂无课程标签页（请先打开浏览器并进入课程页）', ''))
+  sel.add(new Option(tabs.length ? '已自动同步课程标签页…' : '等待在课程浏览器中打开页面…', ''))
+  let preferred = ''
   for (const t of tabs) {
     tabMap.set(t.wsUrl, t)
-    sel.add(new Option(`${t.title}`, t.wsUrl))
+    sel.add(new Option(t.title, t.wsUrl))
+    if (/ylb\.cpu\.edu\.cn|TeachingCenter/i.test(t.url)) preferred = t.wsUrl
   }
   if (prev && tabMap.has(prev)) sel.value = prev
-  else if (tabs.length === 1) {
-    sel.value = tabs[0].wsUrl
-    if (!$('course').value.trim()) $('course').value = tabs[0].title.slice(0, 60)
+  else if (preferred) sel.value = preferred
+  else if (tabs.length) sel.value = tabs[tabs.length - 1].wsUrl
+  const chosen = tabMap.get(sel.value)
+  if (chosen && !userEditedCourse) {
+    const cleanTitle = chosen.title.replace(/[-–—|].*?(统一身份认证|登录|课堂实录).*$/i, '').trim() || chosen.title
+    if (cleanTitle && !/统一身份认证|登录|about:blank/i.test(cleanTitle)) {
+      $('course').value = cleanTitle.slice(0, 60)
+    }
   }
-  controls()
+  if (!auto) controls()
+  else controls()
 }
 $('browserTab').onchange = () => {
   const t = tabMap.get($('browserTab').value)
-  if (t && !$('course').value.trim()) $('course').value = t.title.slice(0, 60)
+  if (t && !userEditedCourse) $('course').value = t.title.slice(0, 60)
   controls()
 }
 on('browserOpen', async () => {
   const url = $('browserUrl').value.trim()
   const res = await api('browser-open', {url})
+  browserOpened = true
   renderTabs(res.tabs || [])
-  notify('已打开独立课程浏览器：首次请在官方页登录一次，之后打开课程视频再点「刷新标签页」')
-})
-on('browserRefresh', async () => {
-  const res = await api('browser-tabs')
-  renderTabs(res.tabs || [])
-  if (!res.running) notify('课程浏览器尚未启动，请先点击「打开课程浏览器」')
+  notify('已打开课堂实录：登录后点开要录的课程，回来直接点「2. 一键后台挂课」即可（会自动同步标签页）')
 })
 on('browserStart', async () => {
   if (recording) {
@@ -270,14 +285,15 @@ on('browserStart', async () => {
     return
   }
   const wsUrl = $('browserTab').value
-  const course = $('course').value.trim()
-  if (!course) throw Error('请先填写课程名称')
-  if (!wsUrl) throw Error('请先选择课程网页标签页')
+  if (!wsUrl) throw Error('请先点击「1. 打开课堂实录」并点开一节课程')
+  const tab = tabMap.get(wsUrl)
+  const course = $('course').value.trim() || (tab ? tab.title.slice(0, 60) : '课堂实录')
+  $('course').value = course
   const speed = Number($('browserSpeed').value)
   const autoGenerate = $('browserAutoGen').checked
   const s = await api('browser-start', {course, preset: $('preset').value, wsUrl, speed, autoGenerate})
   status(s)
-  notify('后台挂课已启动：直接切去其他窗口覆盖即可（不要点最小化），播完将自动停止')
+  notify('后台挂课已启动：直接切去干别的（不要点最小化），播完将自动停止并生成笔记')
 })
 
 async function importVideo(file) {
@@ -409,6 +425,7 @@ async function init() {
   const data = await api('init')
   config = data.settings
   presets = data.presets
+  if (config.browserUrl) $('browserUrl').value = config.browserUrl
   for (const [id, label] of Object.entries(presets)) $('preset').add(new Option(label, id))
   refreshWindows().catch(() => {})
   poll()

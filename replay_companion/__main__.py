@@ -91,14 +91,20 @@ def make_server(home, port):
         if action == "windows":
             return {"windows": list_windows()}
         if action == "browser-open":
-            return browser.open(data.get("url", ""))
+            target_url = (data.get("url") or "").strip() or engine.settings.get("browserUrl") or DEFAULTS["browserUrl"]
+            res = browser.open(target_url)
+            if target_url != engine.settings.get("browserUrl"):
+                engine.settings["browserUrl"] = target_url
+                save(path, engine.settings)
+            return res
         if action == "browser-tabs":
             return browser.tabs()
         if action == "browser-start":
             if sys.platform != "win32":
                 raise Problem("系统环回音频录制需要 Windows")
+            course = (data.get("course") or "").strip() or "课堂实录"
             return engine.start_browser(
-                data["course"],
+                course,
                 data["wsUrl"],
                 data.get("preset", "math"),
                 data.get("speed", 2),
