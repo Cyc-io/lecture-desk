@@ -2,12 +2,25 @@
 const $ = id => document.getElementById(id)
 const form = $('config')
 const templates = {
-  'OpenAI 官方': 'https://api.openai.com/v1',
-  '阿里百炼 DashScope（北京）': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  'DeepSeek': 'https://api.deepseek.com/v1',
-  'Ollama': 'http://127.0.0.1:11434/v1',
-  'vLLM': 'http://127.0.0.1:8000/v1',
-  '自定义': ''
+  '阿里百炼 DashScope（北京）': {
+    url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    asrModel: 'qwen3-asr-flash',
+    vlModel: 'qwen3-vl-plus',
+    textModel: 'qwen-plus'
+  },
+  'OpenAI 官方': {
+    url: 'https://api.openai.com/v1',
+    asrModel: 'whisper-1',
+    vlModel: 'gpt-4o-mini',
+    textModel: 'gpt-4o-mini'
+  },
+  'DeepSeek': {
+    url: 'https://api.deepseek.com/v1',
+    textModel: 'deepseek-chat'
+  },
+  'Ollama': {url: 'http://127.0.0.1:11434/v1'},
+  'vLLM': {url: 'http://127.0.0.1:8000/v1'},
+  '自定义': {url: ''}
 }
 let config, presets, region, current, recording = false, globalF9 = false, generating = false
 const pending = new Set()
@@ -33,18 +46,66 @@ function on(id, fn) {
   }
 }
 
-for (const [label, url] of Object.entries(templates)) $('template').add(new Option(label, url))
-$('template').onchange = () => {
-  form.elements.baseURL.value = $('template').value
-  form.elements.apiKey.value = ''
+function fillModelList(id, models, matcher) {
+  const list = $(id)
+  list.replaceChildren()
+  const ranked = [...models].sort((a, b) => Number(matcher.test(b)) - Number(matcher.test(a)))
+  for (const name of ranked) {
+    const opt = document.createElement('option')
+    opt.value = name
+    list.append(opt)
+  }
 }
+
+async function loadModels(silent = false) {
+  const btn = $('fetchModels')
+  const baseURL = form.elements.baseURL.value.trim()
+  const apiKey = form.elements.apiKey.value.trim()
+  if (!baseURL) {
+    if (!silent) $('warning').textContent = '请先填写 Base URL'
+    return
+  }
+  btn.disabled = true
+  if (!silent) $('warning').textContent = '正在拉取模型列表…'
+  try {
+    const {models} = await api('models', {baseURL, apiKey})
+    fillModelList('models-asr', models, /asr|whisper|audio|omni|paraformer|sensevoice/i)
+    fillModelList('models-vl', models, /vl|vision|omni|4o|gemini|claude/i)
+    fillModelList('models-text', models, /plus|max|chat|mini|flash|turbo|deepseek|qwen/i)
+    if (!silent) {
+      $('warning').textContent = models.length
+        ? `已拉取 ${models.length} 个模型，点击下方输入框即可下拉选择`
+        : '服务未返回可用模型，请手动填写模型 ID'
+    }
+  } catch (err) {
+    if (!silent) $('warning').textContent = err.message
+  } finally {
+    btn.disabled = false
+  }
+}
+
+for (const [label, item] of Object.entries(templates)) $('template').add(new Option(label, item.url))
+$('template').onchange = () => {
+  const url = $('template').value
+  form.elements.baseURL.value = url
+  form.elements.apiKey.value = ''
+  const matched = Object.values(templates).find(t => t.url === url)
+  if (matched) {
+    if (matched.asrModel) form.elements.asrModel.value = matched.asrModel
+    if (matched.vlModel) form.elements.vlModel.value = matched.vlModel
+    if (matched.textModel) form.elements.textModel.value = matched.textModel
+  }
+}
+$('fetchModels').onclick = () => loadModels(false)
 on('settings', () => {
   form.reset()
   for (const [k, v] of Object.entries(config)) if (form.elements[k]) form.elements[k].value = v
-  $('template').value = Object.values(templates).includes(config.baseURL) ? config.baseURL : ''
+  const urls = Object.values(templates).map(t => t.url)
+  $('template').value = urls.includes(config.baseURL) ? config.baseURL : ''
   form.elements.apiKey.placeholder = config.hasKey ? '已保存 · 同地址留空保留' : '无鉴权服务可留空'
   $('warning').textContent = ''
   $('dialog').showModal()
+  if (config.baseURL && config.hasKey) loadModels(true)
 })
 $('cancel').onclick = () => $('dialog').close()
 $('dialog').onclose = () => form.reset()

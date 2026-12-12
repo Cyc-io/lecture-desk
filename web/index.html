@@ -45,11 +45,17 @@
 <label>地址模板<select id="template"></select></label>
 <label>Base URL<input name="baseURL" type="url" required></label>
 <label>API Key<input name="apiKey" type="password" autocomplete="new-password"></label>
-<label><input type="checkbox" name="clearKey"> 清除已保存的密钥</label>
-<label>ASR · 语音转写<input name="asrModel" required></label>
-<label>VL · 视觉识别<input name="vlModel" required></label>
-<label>文本总结<input name="textModel" required></label>
-<small>模板仅填地址。请确认同一服务支持三种模型。密钥以明文保存在本机，切换地址需重新填写。远程服务请使用 HTTPS。</small>
+<div class="row" style="justify-content:space-between;margin-top:8px">
+<label style="margin:0"><input type="checkbox" name="clearKey"> 清除已保存的密钥</label>
+<button type="button" id="fetchModels">拉取可用模型</button>
+</div>
+<label>ASR · 语音转写<input name="asrModel" list="models-asr" placeholder="点击下拉选择或手动输入" required></label>
+<label>VL · 视觉识别<input name="vlModel" list="models-vl" placeholder="点击下拉选择或手动输入" required></label>
+<label>文本总结<input name="textModel" list="models-text" placeholder="点击下拉选择或手动输入" required></label>
+<datalist id="models-asr"></datalist>
+<datalist id="models-vl"></datalist>
+<datalist id="models-text"></datalist>
+<small>切换模板会自动填入推荐模型；点击「拉取可用模型」可从当前服务获取模型列表。密钥以明文保存在本机，切换地址需重新填写。</small>
 <p id="warning" role="alert"></p>
 <div class="row"><button type="button" id="cancel">取消</button><button class="primary">保存设置</button></div>
 </form>

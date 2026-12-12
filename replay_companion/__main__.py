@@ -14,7 +14,7 @@ from .video import import_video
 
 from .engine import Engine, read, save
 from .presets import PRESETS
-from .provider import DEFAULTS, Problem, configure
+from .provider import DEFAULTS, Problem, configure, create_provider, validate_endpoint
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -78,6 +78,11 @@ def make_server(home, port):
             config = engine.settings.copy()
             config["hasKey"] = bool(config.pop("apiKey"))
             return dict(settings=config, presets={k: v[0] for k, v in PRESETS.items()})
+        if action == "models":
+            url, key = validate_endpoint(engine.settings, data)
+            ai = create_provider({"baseURL": url, "apiKey": key})
+            with ai.client:
+                return {"models": ai.list_models()}
         if action == "status":
             return {**engine.status(), **state}
         if action == "courses":

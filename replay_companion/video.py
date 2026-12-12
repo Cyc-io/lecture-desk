@@ -9,7 +9,7 @@ import uuid
 import wave
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import av
 import cv2
@@ -38,28 +38,44 @@ def copy_stream(source, out, size=None):
 
 
 def download(url, out):
-    u = urlsplit(url)
-    if (u.scheme != "https" or not u.hostname or u.username is not None or u.fragment
-            or u.port not in (None, 443) or "\\" in url or not url.isascii()):
-        raise Problem("请输入已授权的 HTTPS 视频直链，不支持登录页、账号或非标准端口")
-    try:
-        address = getaddrinfo(u.hostname, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
-        ip = ipaddress.ip_address(address)
-        if not ip.is_global or ip.is_multicast or ip.is_reserved:
-            raise Problem("仅支持公网视频直链，内网资源请使用本地文件")
-        # Pin the validated address while verifying TLS against the original hostname.
-        conn = http.client.HTTPSConnection(u.hostname, timeout=30)
-        conn._create_connection = lambda *args, **kwargs: socket.create_connection((address, 443), 30)
+    current = url
+    for _ in range(4):
+        u = urlsplit(current)
+        if (u.scheme != "https" or not u.hostname or u.username is not None or u.fragment
+                or u.port not in (None, 443) or "\\" in current or not current.isascii()):
+            raise Problem("请输入已授权的 HTTPS 视频直链（443 端口），不支持登录页、HTTP 明文或带锚点链接")
         try:
-            conn.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""))
-            with conn.getresponse() as res:
-                if res.status != 200 or res.headers.get_content_type() == "text/html":
-                    raise Problem("无法直接下载，请使用平台允许保存的 MP4 文件")
-                copy_stream(res, out, res.length)
-        finally:
-            conn.close()
-    except (OSError, http.client.HTTPException):
-        raise Problem("下载失败，请检查视频直链或先下载到本机") from None
+            address = getaddrinfo(u.hostname, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+            ip = ipaddress.ip_address(address)
+            if not ip.is_global or ip.is_multicast or ip.is_reserved:
+                raise Problem("仅支持公网视频直链，校园内网或本地资源请使用「选择本地 MP4」")
+            # Pin the validated address while verifying TLS against the original hostname.
+            conn = http.client.HTTPSConnection(u.hostname, timeout=30)
+            conn._create_connection = lambda *args, **kwargs: socket.create_connection((address, 443), 30)
+            try:
+                conn.request("GET", (u.path or "/") + ("?" + u.query if u.query else ""))
+                with conn.getresponse() as res:
+                    if res.status in (301, 302, 303, 307, 308):
+                        location = res.headers.get("Location")
+                        if not location:
+                            raise Problem("直链重定向缺少目标地址，请先保存为本地 MP4 后导入")
+                        current = urljoin(current, location)
+                        continue
+                    if res.status in (401, 403):
+                        raise Problem("该链接需要登录权限或已过期，不支持直接拉取受保护播放页，请使用本地 MP4 或录屏")
+                    if res.headers.get_content_type() == "text/html":
+                        raise Problem("该链接返回的是网页（可能是统一认证登录页或播放页），并非 MP4 直链")
+                    if res.status != 200:
+                        raise Problem(f"无法下载该视频直链（HTTP {res.status}），请先下载到本机后导入")
+                    copy_stream(res, out, res.length)
+                    return
+            finally:
+                conn.close()
+        except Problem:
+            raise
+        except (OSError, http.client.HTTPException):
+            raise Problem("下载失败，请检查视频直链是否有效，或先下载到本机后导入") from None
+    raise Problem("视频直链重定向次数过多，请先下载到本地 MP4 后导入")
 
 
 def extract(src, folder, progress):

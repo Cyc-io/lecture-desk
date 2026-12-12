@@ -13,14 +13,13 @@ DEFAULTS = dict(baseURL="https://api.openai.com/v1", apiKey="", asrModel="whispe
                 vlModel="gpt-4o-mini", textModel="gpt-4o-mini")
 
 
-def configure(previous, fields):
-    config = {}
-    for field in DEFAULTS:
-        value = fields.get(field, "")
-        if not isinstance(value, str):
-            raise Problem("配置格式错误")
-        config[field] = value.strip()
-    url = config["baseURL"] = config["baseURL"].rstrip("/")
+def validate_endpoint(previous, fields):
+    raw_url = fields.get("baseURL", "")
+    raw_key = fields.get("apiKey", "")
+    if not isinstance(raw_url, str) or not isinstance(raw_key, str):
+        raise Problem("配置格式错误")
+    url = raw_url.strip().rstrip("/")
+    key = raw_key.strip()
     try:
         parsed = urlsplit(url)
         valid = (parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None
@@ -30,11 +29,21 @@ def configure(previous, fields):
         valid = False
     if not valid:
         raise Problem("请输入完整 HTTP(S) API 根地址，不含凭据、查询参数或锚点")
-    if not config["apiKey"] and not fields.get("clearKey") and url == previous["baseURL"]:
-        config["apiKey"] = previous["apiKey"]
-    if not re.fullmatch(r"[!-~]*", config["apiKey"]):
+    if not key and not fields.get("clearKey") and url == previous["baseURL"]:
+        key = previous["apiKey"]
+    if not re.fullmatch(r"[!-~]*", key):
         raise Problem("密钥含无效字符")
+    return url, key
+
+
+def configure(previous, fields):
+    url, key = validate_endpoint(previous, fields)
+    config = {"baseURL": url, "apiKey": key}
     for field in ("asrModel", "vlModel", "textModel"):
+        value = fields.get(field, "")
+        if not isinstance(value, str):
+            raise Problem("配置格式错误")
+        config[field] = value.strip()
         if not re.fullmatch(r"[a-zA-Z0-9_./:+-]{1,120}", config[field]):
             raise Problem("请填写三个有效模型 ID")
     return config
@@ -50,6 +59,26 @@ class OpenAIProvider:
             base_url=url + "/", headers={"Authorization": "Bearer " + key} if key else {},
             timeout=180, trust_env=False, follow_redirects=False,
         )
+
+    def list_models(self):
+        try:
+            response = self.client.get("models", timeout=20)
+            if not response.is_success:
+                raise Problem(f"拉取模型列表失败（HTTP {response.status_code}），请检查 Base URL 和 API Key")
+            data = response.json()
+            raw = data.get("data") if isinstance(data, dict) else None
+            if isinstance(raw, list):
+                ids = [item.get("id") for item in raw if isinstance(item, dict) and isinstance(item.get("id"), str)]
+            elif isinstance(data, dict) and isinstance(data.get("models"), list):
+                ids = [item.get("name") or item.get("id") for item in data["models"]
+                       if isinstance(item, dict) and isinstance(item.get("name") or item.get("id"), str)]
+            else:
+                raise TypeError
+            return sorted(set(ids))
+        except httpx.HTTPError:
+            raise Problem("连接模型列表接口失败或超时，请检查网络与 Base URL") from None
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise Problem("该服务未返回标准 OpenAI 模型列表，请手动填写模型 ID") from None
 
     def request(self, endpoint, **kwargs):
         try:
@@ -67,6 +96,16 @@ class OpenAIProvider:
             raise Problem(f"{endpoint} 响应格式不兼容") from None
 
     def transcribe(self, model, path):
+        lower = model.lower()
+        if lower.startswith(("qwen", "fun-asr")) or "omni" in lower:
+            audio_uri = "data:audio/wav;base64," + base64.b64encode(path.read_bytes()).decode()
+            return self.request("chat/completions", json={
+                "model": model,
+                "messages": [{
+                    "role": "user",
+                    "content": [{"type": "input_audio", "input_audio": {"data": audio_uri, "format": "wav"}}],
+                }],
+            })
         with path.open("rb") as audio:
             return self.request("audio/transcriptions", data={"model": model},
                                 files={"file": ("audio.wav", audio, "audio/wav")})
