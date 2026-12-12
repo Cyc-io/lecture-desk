@@ -340,7 +340,7 @@ class CDPClient:
                                                flatten=True), sid)
         self.call("Runtime.enable", sid=sid)
 
-    def player(self, speed):
+    def player(self, speed, probe=False):
         while self.pending:
             try:
                 self.enable(self.pending.pop())
@@ -364,7 +364,8 @@ class CDPClient:
                 self.contexts.discard(pair)
         if players:
             pair, video = max(players, key=lambda p: player_rank(p[1]))
-            if video["tracked"] or video["ended"]:
+            self.selected = pair
+            if probe or video["tracked"] or video["ended"]:
                 return video
             return evaluate(pair, video["index"])
 

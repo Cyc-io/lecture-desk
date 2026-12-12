@@ -6,9 +6,9 @@ ROOT = Path(__file__).resolve().parent
 FILES = (
     "replay_companion/asr.py", "replay_companion/video.py",
     "replay_companion/windows.py",
-    "replay_companion/browser.py",
+    "replay_companion/browser.py", "replay_companion/player_audio.js",
     ".gitignore", ".gitattributes", "README.md", "LICENSE", "requirements.txt", "package.json",
-    "package-lock.json", "start.cmd", "start.bat", "smoke.py", "sync_core.py", "pack.py",
+    "package-lock.json", "start.cmd", "start.bat", "smoke.py", "audio_isolation_smoke.py", "P0_AUDIO_ISOLATION_HANDOFF.md", "sync_core.py", "pack.py",
     "web/index.html", "web/app.js", "web/style.css",
     "replay_companion/__init__.py", "replay_companion/__main__.py",
     "replay_companion/presets/__init__.py", "replay_companion/capture.py",
