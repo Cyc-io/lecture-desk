@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from .browser import BrowserCapture
 from .capture import Capture
 from .presets import PRESETS
 from .provider import Problem, create_provider
@@ -81,6 +82,8 @@ class Engine:
         self.generation = threading.Lock()
         self.capture = self.session = None
         self.last_error = None
+        self.auto_generating = False
+        self.auto_error = None
 
     def start(self, course, captureRegion, defaultPreset="math", options=None):
         metadata, material = recording_options(options if options is not None else {})
@@ -91,7 +94,7 @@ class Engine:
                 and all(type(v) is int and abs(v) <= 100000 for v in captureRegion)
                 and all(32 <= v <= 16384 for v in captureRegion[2:])
                 and captureRegion[2] * captureRegion[3] <= 34000000):
-            raise Problem("请先框选录制区域")
+            raise Problem("请先选择窗口或框选录制区域")
         with self.lock:
             if self.status()["recording"]:
                 raise Problem("正在录课")
@@ -103,6 +106,7 @@ class Engine:
             if material:
                 (directory / "reference.txt").write_text(material, encoding="utf-8")
             self.last_error = None
+            self.auto_error = None
             capture = Capture(directory, captureRegion)
             capture.speed = metadata["speed"]
             save(directory / "session.json", dict(self.session, duration=0))
@@ -111,6 +115,58 @@ class Engine:
                 thread.start()
             if not all(event.wait(8) for event in self.capture.ready) or self.capture.error:
                 message = self.capture.error or "录课设备启动超时"
+                self.stop()
+                raise Problem(message)
+            return self.status()
+
+    def start_browser(self, course, ws_url, defaultPreset="math", speed=2, autoGenerate=False):
+        course = course_name(course)
+        if not isinstance(defaultPreset, str) or defaultPreset not in PRESETS:
+            raise Problem("未知学科预设")
+        if speed not in (1, 1.5, 2):
+            raise Problem("无效倍速")
+        if not isinstance(ws_url, str) or not ws_url.startswith("ws://127.0.0.1:"):
+            raise Problem("请先选择有效的课程浏览器标签页")
+        with self.lock:
+            if self.status()["recording"]:
+                raise Problem("正在录课")
+            sid = uuid.uuid4().hex
+            directory = self.root / sid
+            directory.mkdir()
+            self.session = dict(course=course, sessionId=sid, preset=defaultPreset,
+                                createdAt=datetime.now().astimezone().isoformat(), bookmarks=[],
+                                speed=speed, source="browser")
+            self.last_error = None
+            self.auto_error = None
+
+            def finish_and_generate():
+                try:
+                    self.stop()
+                except Exception:
+                    pass
+                if not autoGenerate:
+                    return
+                config = self.settings
+                if not config.get("baseURL"):
+                    self.auto_error = "播完自动生成跳过：尚未配置 API"
+                    return
+                self.auto_generating = True
+                try:
+                    self.generate(course, config["textModel"], sid, config["asrModel"], config["vlModel"])
+                except Problem as exc:
+                    self.auto_error = "播完自动生成失败：" + str(exc)
+                except Exception:
+                    self.auto_error = "播完自动生成失败，可在课程目录手动重试"
+                finally:
+                    self.auto_generating = False
+
+            capture = BrowserCapture(directory, ws_url, speed=speed, on_ended=finish_and_generate)
+            save(directory / "session.json", dict(self.session, duration=0))
+            self.capture = capture
+            for thread in self.capture.threads:
+                thread.start()
+            if not all(event.wait(10) for event in self.capture.ready) or self.capture.error:
+                message = self.capture.error or "浏览器挂课启动超时"
                 self.stop()
                 raise Problem(message)
             return self.status()
@@ -138,10 +194,16 @@ class Engine:
         with self.lock:
             if self.capture and self.capture.stop.is_set():
                 return self.stop()
+            is_browser = isinstance(self.capture, BrowserCapture)
             return dict(recording=bool(self.capture), error=self.last_error,
                         volume=self.capture.level if self.capture else 0,
                         boardCount=self.capture.board_count if self.capture else 0,
-                        session=self.session, elapsed=self.capture.elapsed() if self.capture else 0)
+                        session=self.session, elapsed=self.capture.elapsed() if self.capture else 0,
+                        mode="browser" if is_browser else "screen",
+                        videoTime=self.capture.video_time if is_browser else 0,
+                        videoDuration=self.capture.video_duration if is_browser else 0,
+                        autoGenerating=self.auto_generating,
+                        autoError=self.auto_error)
 
     def bookmark(self):
         with self.lock:

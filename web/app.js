@@ -22,7 +22,8 @@ const templates = {
   'vLLM': {url: 'http://127.0.0.1:8000/v1'},
   '自定义': {url: ''}
 }
-let config, presets, region, current, recording = false, globalF9 = false, generating = false
+let config, presets, region, current, recording = false, globalF9 = false, generating = false, autoGenerating = false
+let windowMap = new Map(), tabMap = new Map(), wasRecording = false, wasAutoGenerating = false
 const pending = new Set()
 
 async function api(action, data = {}) {
@@ -150,30 +151,125 @@ function duration(t) {
 }
 let importing = false
 function controls() {
-  $('local').disabled = $('link').disabled = recording || generating || importing
+  const busy = recording || generating || importing || autoGenerating
+  $('local').disabled = $('link').disabled = busy
   $('mark').disabled = !recording || pending.has('mark')
-  $('pick').disabled = recording || pending.has('pick') || pending.has('record')
+  $('pick').disabled = $('windowPick').disabled = $('refreshWin').disabled = recording || pending.has('pick') || pending.has('record')
   $('record').disabled = importing || pending.has('record') || pending.has('pick') || (!recording && !region)
+  $('browserStart').disabled = importing || autoGenerating || pending.has('browserStart') || (!recording && !$('browserTab').value)
+  $('browserStart').textContent = recording ? '停止挂课' : '开始后台挂课'
+  $('browserStart').classList.toggle('live', recording)
+  $('browserSpeed').disabled = $('browserAutoGen').disabled = $('browserTab').disabled = recording || importing
   $('course').disabled = $('preset').disabled = recording || importing
-  $('generate').disabled = generating || recording || importing
-  $('generate').textContent = generating ? '正在生成…' : current?.note ? '重新生成' : '生成笔记'
+  $('generate').disabled = busy
+  $('generate').textContent = (generating || autoGenerating) ? '正在生成…' : current?.note ? '重新生成' : '生成笔记'
 }
 function status(s) {
   recording = s.recording
   globalF9 = s.globalF9
-  $('state').textContent = s.importing || (recording ? '录制中 · ' + s.session.course : '准备录制')
-  $('meter').textContent = recording ? '音量 ' + Math.round(s.volume * 100) + '% · 板书 ' +
-    s.boardCount + ' · 打点 ' + s.session.bookmarks.length + (globalF9 ? '' : ' · F9 仅本页') : ''
+  autoGenerating = Boolean(s.autoGenerating)
+  let stateText = s.importing || (autoGenerating ? '播完自动生成笔记中…' : recording ? (s.mode === 'browser' ? '后台挂课中 · ' : '录制中 · ') + s.session.course : '准备录制')
+  $('state').textContent = stateText
+  let meter = ''
+  if (recording) {
+    meter = '音量 ' + Math.round(s.volume * 100) + '% · 板书 ' + s.boardCount + ' · 打点 ' + s.session.bookmarks.length
+    if (s.mode === 'browser' && s.videoDuration > 0) {
+      meter = `播放 ${duration(s.videoTime)} / ${duration(s.videoDuration)} · ` + meter
+    } else if (!globalF9) {
+      meter += ' · F9 仅本页'
+    }
+  }
+  $('meter').textContent = meter
   $('clock').textContent = duration(s.elapsed)
   $('record').classList.toggle('live', recording)
   $('record').textContent = recording ? '停止录制' : '开始录制'
-  if (s.error && !importing && !current) notify(s.error)
+  if (s.autoError) notify(s.autoError)
+  else if (s.error && !importing && !current) notify(s.error)
+  if ((wasRecording && !recording) || (wasAutoGenerating && !autoGenerating)) {
+    list().then(() => { if (s.session) show(s.session).catch(() => {}) }).catch(() => {})
+  }
+  wasRecording = recording
+  wasAutoGenerating = autoGenerating
   controls()
 }
 async function poll() {
   try { status(await api('status')) } catch { notify('本地服务已断开，请检查启动窗口') }
   setTimeout(poll, 1000)
 }
+async function refreshWindows() {
+  const {windows} = await api('windows')
+  const sel = $('windowPick')
+  sel.replaceChildren()
+  windowMap.clear()
+  sel.add(new Option(windows.length ? '选择录制窗口…' : '未检测到可选窗口', ''))
+  for (const w of windows) {
+    const key = String(w.hwnd)
+    windowMap.set(key, w)
+    sel.add(new Option(`${w.title} (${w.rect[2]}×${w.rect[3]})`, key))
+  }
+}
+$('windowPick').onchange = () => {
+  const w = windowMap.get($('windowPick').value)
+  if (!w) return
+  region = w.rect
+  $('pick').textContent = `${w.rect[2]} × ${w.rect[3]} · 重选`
+  if (!$('course').value.trim()) $('course').value = w.title.slice(0, 60)
+  controls()
+}
+on('refreshWin', refreshWindows)
+
+function renderTabs(tabs) {
+  const sel = $('browserTab')
+  const prev = sel.value
+  sel.replaceChildren()
+  tabMap.clear()
+  sel.add(new Option(tabs.length ? '选择课程网页标签页…' : '暂无课程标签页（请先打开浏览器并进入课程页）', ''))
+  for (const t of tabs) {
+    tabMap.set(t.wsUrl, t)
+    sel.add(new Option(`${t.title}`, t.wsUrl))
+  }
+  if (prev && tabMap.has(prev)) sel.value = prev
+  else if (tabs.length === 1) {
+    sel.value = tabs[0].wsUrl
+    if (!$('course').value.trim()) $('course').value = tabs[0].title.slice(0, 60)
+  }
+  controls()
+}
+$('browserTab').onchange = () => {
+  const t = tabMap.get($('browserTab').value)
+  if (t && !$('course').value.trim()) $('course').value = t.title.slice(0, 60)
+  controls()
+}
+on('browserOpen', async () => {
+  const url = $('browserUrl').value.trim()
+  const res = await api('browser-open', {url})
+  renderTabs(res.tabs || [])
+  notify('已打开独立课程浏览器：首次请在官方页登录一次，之后打开课程视频再点「刷新标签页」')
+})
+on('browserRefresh', async () => {
+  const res = await api('browser-tabs')
+  renderTabs(res.tabs || [])
+  if (!res.running) notify('课程浏览器尚未启动，请先点击「打开课程浏览器」')
+})
+on('browserStart', async () => {
+  if (recording) {
+    const s = await api('stop')
+    status(s)
+    await list()
+    if (s.session) await show(s.session)
+    return
+  }
+  const wsUrl = $('browserTab').value
+  const course = $('course').value.trim()
+  if (!course) throw Error('请先填写课程名称')
+  if (!wsUrl) throw Error('请先选择课程网页标签页')
+  const speed = Number($('browserSpeed').value)
+  const autoGenerate = $('browserAutoGen').checked
+  const s = await api('browser-start', {course, preset: $('preset').value, wsUrl, speed, autoGenerate})
+  status(s)
+  notify('后台挂课已启动：直接切去其他窗口覆盖即可（不要点最小化），播完将自动停止')
+})
+
 async function importVideo(file) {
   const meta = {course: $('course').value.trim(), preset: $('preset').value}
   if (!meta.course) return notify('请先填写课程名称')
@@ -211,6 +307,7 @@ on('pick', async () => {
   if (!box) return
   if (Math.min(...box.slice(2)) < 32) throw Error('选区过小，请重新框选')
   region = box
+  $('windowPick').value = ''
   $('pick').textContent = box[2] + ' × ' + box[3] + ' · 重选'
 })
 on('record', async () => {
@@ -303,6 +400,7 @@ async function init() {
   config = data.settings
   presets = data.presets
   for (const [id, label] of Object.entries(presets)) $('preset').add(new Option(label, id))
+  refreshWindows().catch(() => {})
   poll()
   await list()
 }

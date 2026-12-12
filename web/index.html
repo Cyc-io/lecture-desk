@@ -15,11 +15,31 @@
 <div class="row">
 <input id="course" aria-label="课程名称" maxlength="100" placeholder="输入课程名称">
 <select id="preset" aria-label="学科预设"></select>
+<select id="windowPick" aria-label="选择录制窗口" style="max-width:240px"></select>
+<button id="refreshWin">刷新窗口</button>
 <button id="pick">框选区域</button>
 <button id="mark" disabled>打点 · F9</button>
 <button id="record" class="primary" disabled>开始录制</button>
 </div>
-<small id="hint">请先取得录制许可。录屏会采集选区画面与系统所有播放声音。</small>
+<small id="hint">可直接下拉选择要录制的窗口，或点「框选区域」只截黑板。录屏会采集系统默认播放设备的声音。</small>
+<hr>
+<div class="row">
+<b>网页后台挂课</b>
+<input id="browserUrl" type="url" placeholder="课程实录网页地址（可选，首次打开后自动记住登录态）" style="flex:2;min-width:210px">
+<button id="browserOpen">打开课程浏览器</button>
+<button id="browserRefresh">刷新标签页</button>
+</div>
+<div class="row">
+<select id="browserTab" aria-label="课程标签页" style="flex:2;min-width:220px"><option value="">请先点击「打开课程浏览器」</option></select>
+<select id="browserSpeed" aria-label="播放倍速">
+<option value="2" selected>2 倍速</option>
+<option value="1.5">1.5 倍速</option>
+<option value="1">1 倍速</option>
+</select>
+<label style="margin:0;display:flex;align-items:center;gap:6px"><input id="browserAutoGen" type="checkbox" checked> 播完自动生成笔记</label>
+<button id="browserStart" class="primary" disabled>开始后台挂课</button>
+</div>
+<small>在弹出的官方浏览器里自行完成统一认证登录（本地持久化保存会话，不碰账号密码）。点开课程后直接切去干别的（不要点最小化），系统自动后台采帧，播完自动停止并生成笔记。</small>
 <hr>
 <div class="row">
 <b>免录屏导入</b>

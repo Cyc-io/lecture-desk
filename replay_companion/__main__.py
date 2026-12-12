@@ -10,11 +10,13 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
-from .video import import_video
 
+from .browser import BrowserManager
 from .engine import Engine, read, save
 from .presets import PRESETS
 from .provider import DEFAULTS, Problem, configure, create_provider, validate_endpoint
+from .video import import_video
+from .windows import list_windows
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,6 +71,7 @@ def make_server(home, port):
     home.mkdir(parents=True, exist_ok=True)
     path = home / "config.json"
     engine = Engine(home / "notes", configure(DEFAULTS, read(path)) if path.exists() else DEFAULTS.copy())
+    browser = BrowserManager(home / "browser_profile")
     busy = threading.Lock()
     picking = threading.Lock()
     state = {"globalF9": False}
@@ -83,6 +86,22 @@ def make_server(home, port):
             ai = create_provider({"baseURL": url, "apiKey": key})
             with ai.client:
                 return {"models": ai.list_models()}
+        if action == "windows":
+            return {"windows": list_windows()}
+        if action == "browser-open":
+            return browser.open(data.get("url", ""))
+        if action == "browser-tabs":
+            return browser.tabs()
+        if action == "browser-start":
+            if sys.platform != "win32":
+                raise Problem("系统环回音频录制需要 Windows")
+            return engine.start_browser(
+                data["course"],
+                data["wsUrl"],
+                data.get("preset", "math"),
+                data.get("speed", 2),
+                bool(data.get("autoGenerate", False)),
+            )
         if action == "status":
             return {**engine.status(), **state}
         if action == "courses":
