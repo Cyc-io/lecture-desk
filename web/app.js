@@ -1,0 +1,248 @@
+'use strict'
+const $ = id => document.getElementById(id)
+const form = $('config')
+const templates = {
+  'OpenAI 官方': 'https://api.openai.com/v1',
+  '阿里百炼 DashScope（北京）': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  'DeepSeek': 'https://api.deepseek.com/v1',
+  'Ollama': 'http://127.0.0.1:11434/v1',
+  'vLLM': 'http://127.0.0.1:8000/v1',
+  '自定义': ''
+}
+let config, presets, region, current, recording = false, globalF9 = false, generating = false
+const pending = new Set()
+
+async function api(action, data = {}) {
+  const r = await fetch('/api/' + action, {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'X-Lecture': '1'},
+    body: JSON.stringify(data)
+  })
+  const result = await r.json()
+  if (!r.ok) throw Error(result.error || '请求失败，请重新打开控制台')
+  return result
+}
+
+function notify(error) { $('notice').textContent = error.message || error }
+function on(id, fn) {
+  $(id).onclick = async () => {
+    notify('')
+    pending.add(id)
+    $(id).disabled = true
+    try { await fn() } catch (err) { notify(err) }
+    finally { pending.delete(id); $(id).disabled = false; controls() }
+  }
+}
+
+for (const [label, url] of Object.entries(templates)) $('template').add(new Option(label, url))
+$('template').onchange = () => {
+  form.elements.baseURL.value = $('template').value
+  form.elements.apiKey.value = ''
+}
+on('settings', () => {
+  form.reset()
+  for (const [k, v] of Object.entries(config)) if (form.elements[k]) form.elements[k].value = v
+  $('template').value = Object.values(templates).includes(config.baseURL) ? config.baseURL : ''
+  form.elements.apiKey.placeholder = config.hasKey ? '已保存 · 同地址留空保留' : '无鉴权服务可留空'
+  $('warning').textContent = ''
+  $('dialog').showModal()
+})
+$('cancel').onclick = () => $('dialog').close()
+$('dialog').onclose = () => form.reset()
+form.onsubmit = async event => {
+  event.preventDefault()
+  try {
+    config = (await api('settings', Object.fromEntries(new FormData(form)))).settings
+    $('dialog').close()
+    notify('已保存至本机')
+  } catch (err) { $('warning').textContent = err.message }
+}
+
+const md = markdownit({html: false}).disable(['image', 'link', 'autolink'])
+// Parse TeX before Markdown consumes backslashes or underscores. Leave code spans intact.
+md.inline.ruler.before('escape', 'math', (s, silent) => {
+  const start = s.pos
+  const open = ['$$', '$', '\\(', '\\['].find(v => s.src.startsWith(v, start))
+  if (!open) return false
+  const close = ({'\\(': '\\)', '\\[': '\\]'})[open] || open
+  let end = s.src.indexOf(close, start + open.length)
+  while (end > 0 && s.src[end - 1] === '\\') end = s.src.indexOf(close, end + 1)
+  if (end <= start + open.length || end + close.length > s.posMax) return false
+  if (!silent) {
+    const token = s.push('math', '', 0)
+    token.content = s.src.slice(start + open.length, end)
+    token.meta = open === '$$' || open === '\\['
+  }
+  s.pos = end + close.length
+  return true
+})
+md.renderer.rules.math = (tokens, i) => katex.renderToString(tokens[i].content,
+  {displayMode: tokens[i].meta, throwOnError: false, trust: false, maxSize: 20, maxExpand: 500})
+
+function add(parent, tag, text) {
+  const el = document.createElement(tag)
+  el.textContent = text
+  parent.append(el)
+  return el
+}
+function duration(t) {
+  return [Math.floor(t / 60), Math.floor(t % 60)].map(v => String(v).padStart(2, '0')).join(':')
+}
+let importing = false
+function controls() {
+  $('local').disabled = $('link').disabled = recording || generating || importing
+  $('mark').disabled = !recording || pending.has('mark')
+  $('pick').disabled = recording || pending.has('pick') || pending.has('record')
+  $('record').disabled = importing || pending.has('record') || pending.has('pick') || (!recording && !region)
+  $('course').disabled = $('preset').disabled = recording || importing
+  $('generate').disabled = generating || recording || importing
+  $('generate').textContent = generating ? '正在生成…' : current?.note ? '重新生成' : '生成笔记'
+}
+function status(s) {
+  recording = s.recording
+  globalF9 = s.globalF9
+  $('state').textContent = s.importing || (recording ? '录制中 · ' + s.session.course : '准备录制')
+  $('meter').textContent = recording ? '音量 ' + Math.round(s.volume * 100) + '% · 板书 ' +
+    s.boardCount + ' · 打点 ' + s.session.bookmarks.length + (globalF9 ? '' : ' · F9 仅本页') : ''
+  $('clock').textContent = duration(s.elapsed)
+  $('record').classList.toggle('live', recording)
+  $('record').textContent = recording ? '停止录制' : '开始录制'
+  if (s.error && !importing && !current) notify(s.error)
+  controls()
+}
+async function poll() {
+  try { status(await api('status')) } catch { notify('本地服务已断开，请检查启动窗口') }
+  setTimeout(poll, 1000)
+}
+async function importVideo(file) {
+  const meta = {course: $('course').value.trim(), preset: $('preset').value}
+  if (!meta.course) return notify('请先填写课程名称')
+  importing = true
+  controls()
+  notify('正在导入，请保持控制台开启…')
+  try {
+    let result
+    if (file) {
+      if (!file.size || file.size > 8 * 1024 ** 3) throw Error('MP4 需为非空且不超过 8 GiB')
+      const response = await fetch('/api/file', {method:'POST', body:file,
+        headers:{'X-Lecture':'1','X-Video':encodeURIComponent(JSON.stringify(meta))}})
+      result = await response.json()
+      if (!response.ok) throw Error(result.error || '导入失败')
+    } else {
+      const url = $('url').value.trim()
+      $('url').value = ''
+      result = await api('link', {...meta, url})
+    }
+    await list()
+    await show(result)
+    notify('导入完成 · ' + duration(result.duration) + ' · 板书 ' + result.boardCount + ' 张')
+  } catch (err) { notify(err) }
+  finally { importing = false; controls() }
+}
+$('local').onclick = () => $('course').value.trim() ? $('file').click() : notify('请先填写课程名称')
+$('file').onchange = () => {
+  const file = $('file').files[0]
+  if (file) importVideo(file)
+  $('file').value = ''
+}
+$('link').onclick = () => importVideo()
+on('pick', async () => {
+  const box = await api('select')
+  if (!box) return
+  if (Math.min(...box.slice(2)) < 32) throw Error('选区过小，请重新框选')
+  region = box
+  $('pick').textContent = box[2] + ' × ' + box[3] + ' · 重选'
+})
+on('record', async () => {
+  const s = recording ? await api('stop') :
+    await api('start', {course: $('course').value, preset: $('preset').value, region})
+  status(s)
+  await list()
+  if (!s.recording && s.session) await show(s.session)
+})
+on('mark', async () => status(await api('bookmark')))
+document.addEventListener('keydown', e => {
+  if (e.key === 'F9' && recording && !globalF9 && !e.repeat) {
+    e.preventDefault()
+    $('mark').click()
+  }
+})
+function ref(s) { return {course: s.course, sessionId: s.sessionId} }
+async function list() {
+  const items = await api('courses')
+  const nav = $('list')
+  nav.replaceChildren()
+  const groups = new Map()
+  if (!items.length) add(nav, 'small', '暂无录制')
+  for (const s of items) {
+    if (!groups.has(s.course)) {
+      add(nav, 'h4', s.course)
+      groups.set(s.course, add(nav, 'div', ''))
+    }
+    const button = add(groups.get(s.course), 'button', s.createdAt.slice(0,16).replace('T',' ') +
+      '\n' + presets[s.preset] + ' · ' + duration(s.duration))
+    button.dataset.id = s.sessionId
+    button.onclick = () => show(s).catch(notify)
+  }
+  highlight()
+}
+function highlight() {
+  for (const b of $('list').querySelectorAll('button')) b.classList.toggle('selected', b.dataset.id === current?.sessionId)
+}
+async function show(item) {
+  const s = current = await api('detail', ref(item))
+  highlight()
+  $('title').textContent = s.course
+  $('generate').hidden = false
+  $('download').hidden = !s.note
+  controls()
+  const article = $('note')
+  article.replaceChildren()
+  add(article, 'small', s.createdAt.slice(0,16).replace('T',' ') + ' · ' + presets[s.preset] +
+    ' · ' + duration(s.duration) + ' · 打点 ' + (s.bookmarks.map(duration).join('、') || '无'))
+  if (!s.note) return add(article, 'p', '停止录制并配置 API 后，点击生成笔记。')
+  add(article, 'div', '').innerHTML = md.render(s.note.report)
+  for (const [label, lines] of [['板书', s.note.board], ['转写', s.note.transcript]]) {
+    const details = add(article, 'details', '')
+    add(details, 'summary', label)
+    add(details, 'pre', lines.join('\n\n'))
+  }
+}
+on('refresh', list)
+on('generate', async () => {
+  const target = ref(current)
+  if (!confirm('将《' + target.course + '》的系统音频、板书、打点及文字发送至\n' +
+    config.baseURL + '\n可能产生费用，已有笔记将在成功后覆盖。确认继续？')) return
+  generating = true
+  controls()
+  try {
+    await api('generate', {...target, baseURL: config.baseURL})
+    if (current.sessionId === target.sessionId) await show(target)
+  } finally { generating = false }
+})
+on('download', async () => {
+  const title = $('title').innerHTML
+  const body = $('note').outerHTML
+  const css = await Promise.all(['/style.css', '/math.css'].map(async url => {
+    const response = await fetch(url)
+    if (!response.ok) throw Error('无法读取本地样式')
+    return response.text()
+  }))
+  const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; font-src data:">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title +
+    '</title><style>' + css.join('\n') + '</style><main><h1>' + title + '</h1>' + body + '</main></html>'
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([html], {type: 'text/html'}))
+  a.download = 'lecture.html'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+})
+async function init() {
+  const data = await api('init')
+  config = data.settings
+  presets = data.presets
+  for (const [id, label] of Object.entries(presets)) $('preset').add(new Option(label, id))
+  poll()
+  await list()
+}
+init().catch(notify)

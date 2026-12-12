@@ -1,0 +1,132 @@
+import queue
+import sys
+import threading
+import time
+import wave
+
+import cv2
+import numpy as np
+
+
+class Board:
+    """Keep the sharpest stable view. Ignore brief overlays and loss of detail."""
+    def __init__(self):
+        self.previous = self.saved = self.best = None
+        self.score = self.count = 0
+
+    def sample(self, image, elapsed):
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        thumb = cv2.resize(gray, (320, 180), interpolation=cv2.INTER_AREA)
+        sharpness = cv2.Laplacian(gray, cv2.CV_32F).var()
+        changed = self.previous is None or self.diff(thumb, self.previous) > 0.025
+        self.previous = thumb
+        if changed or self.count >= 5 or sharpness < 6 or thumb.std() < 5:
+            self.count = self.score = 0
+            self.best = None
+        if sharpness < 6 or thumb.std() < 5:
+            return
+        self.count += 1
+        if sharpness > self.score:
+            self.best = (elapsed, image, thumb)
+            self.score = sharpness
+        if self.count < 3:
+            return
+        stamp, frame, candidate = self.best
+        if self.saved is not None:
+            difference = self.diff(candidate, self.saved)
+            if difference < 0.006 or (difference < 0.35 and self.score < self.saved_score * 0.55):
+                return
+        self.saved, self.saved_score = candidate, self.score
+        return stamp, frame
+
+    @staticmethod
+    def diff(a, b):
+        return np.mean(cv2.absdiff(a, b) > 25)
+
+
+class Capture:
+    def __init__(self, directory, region):
+        self.directory, self.region = directory, region
+        self.stop = threading.Event()
+        self.ready = [threading.Event(), threading.Event()]
+        self.error = None
+        self.level = self.board_count = 0
+        self.speed = 1
+        self.started = time.monotonic()
+        self.threads = [threading.Thread(target=self.run, args=(i, fn), daemon=True)
+                        for i, fn in enumerate((self.audio, self.video))]
+
+    def elapsed(self):
+        return round(time.monotonic() - self.started, 2)
+
+    def run(self, i, fn):
+        try:
+            fn()
+        except Exception:
+            self.error = ("系统环回录音失败，请检查 Windows 默认播放设备", "截图失败，请重新框选录制区域")[i]
+            self.stop.set()
+        finally:
+            self.ready[i].set()
+
+    def audio(self):
+        import pyaudiowpatch as pa
+
+        with pa.PyAudio() as audio:
+            device = audio.get_default_wasapi_loopback()
+            rate, channels = int(device["defaultSampleRate"]), int(device["maxInputChannels"])
+            chunks = queue.Queue(maxsize=256)
+
+            # WASAPI may deliver no buffers while playback is paused. Never
+            # block shutdown on a synchronous read from a silent device.
+            def receive(data, frame_count, timing, flags):
+                try:
+                    chunks.put_nowait(data)
+                except queue.Full:
+                    return None, pa.paAbort
+                return None, pa.paContinue
+
+            stream = audio.open(format=pa.paInt16, channels=channels, rate=rate, input=True,
+                                input_device_index=int(device["index"]), frames_per_buffer=2048,
+                                stream_callback=receive)
+            try:
+                self.ready[0].set()
+                # Bound each upload even on high sample rate devices.
+                limit = min(rate * 120, 10_000_000)
+                while not self.stop.is_set():
+                    path = self.directory / f"audio-{int(self.elapsed()*1000):012}.wav"
+                    with wave.open(str(path), "wb") as out:
+                        out.setparams((1, 2, rate, 0, "NONE", "NONE"))
+                        while not self.stop.is_set() and out.tell() < limit:
+                            try:
+                                data = chunks.get(timeout=0.2)
+                            except queue.Empty:
+                                self.level = 0
+                                if not stream.is_active():
+                                    raise OSError("loopback disconnected")
+                                continue
+                            samples = np.frombuffer(data, dtype=np.int16).reshape(-1, channels)
+                            mono = samples.mean(axis=1)
+                            self.level = round(min(1, np.sqrt(np.mean(mono ** 2)) / 8192), 3)
+                            out.writeframes(mono.astype(np.int16).tobytes())
+            finally:
+                stream.close()
+
+    def video(self):
+        import mss
+
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.SetThreadDpiAwarenessContext(-4)
+        box = dict(zip(("left", "top", "width", "height"), self.region))
+        board = Board()
+        with mss.mss() as screen:
+            while not self.stop.is_set():
+                frame = cv2.cvtColor(np.asarray(screen.grab(box)), cv2.COLOR_BGRA2BGR)
+                result = board.sample(frame, self.elapsed())
+                if result:
+                    stamp, best = result
+                    path = self.directory / f"board-{int(stamp*1000):012}.jpg"
+                    path.write_bytes(cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes())
+                    self.board_count += 1
+                self.ready[1].set()
+                self.stop.wait(1 / self.speed)

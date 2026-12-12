@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>课堂实录 · Lecture Desk</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/math.css">
+<script defer src="/md.js"></script>
+<script defer src="/math.js"></script>
+<script defer src="/app.js"></script>
+<header><strong><i>▥</i> 课堂实录</strong><button id="settings">API 设置</button></header>
+<main>
+<section class="capture">
+<div class="row"><b id="state">准备录制</b><span id="meter"></span><time id="clock">00:00</time></div>
+<div class="row">
+<input id="course" aria-label="课程名称" maxlength="100" placeholder="输入课程名称">
+<select id="preset" aria-label="学科预设"></select>
+<button id="pick">框选区域</button>
+<button id="mark" disabled>打点 · F9</button>
+<button id="record" class="primary" disabled>开始录制</button>
+</div>
+<small id="hint">请先取得录制许可。录屏会采集选区画面与系统所有播放声音。</small>
+<hr>
+<div class="row">
+<b>免录屏导入</b>
+<input id="file" type="file" accept=".mp4,video/mp4" hidden>
+<button id="local" class="primary">选择本地 MP4</button>
+<input id="url" type="url" placeholder="已授权的 HTTPS 视频直链" autocomplete="off" aria-label="视频直链">
+<button id="link">从直链导入</button>
+</div>
+<small>沿用上方课程名与学科。仅导入有权处理的视频，不支持登录页或播放页。导入后手动生成笔记。</small>
+</section>
+<p id="notice" role="status"></p>
+<div class="layout">
+<aside><div class="row"><b>课程目录</b><button id="refresh">刷新</button></div><nav id="list"></nav></aside>
+<section class="paper">
+<div class="row"><b id="title">笔记预览</b><button id="generate" hidden class="primary">生成笔记</button><button id="download" hidden>导出 HTML</button></div>
+<article id="note"><p>在左侧选择一节课，查看打点、复习笔记与转写。</p></article>
+</section>
+</div>
+</main>
+<dialog id="dialog">
+<form id="config" autocomplete="off">
+<h2>自定义 API</h2>
+<label>地址模板<select id="template"></select></label>
+<label>Base URL<input name="baseURL" type="url" required></label>
+<label>API Key<input name="apiKey" type="password" autocomplete="new-password"></label>
+<label><input type="checkbox" name="clearKey"> 清除已保存的密钥</label>
+<label>ASR · 语音转写<input name="asrModel" required></label>
+<label>VL · 视觉识别<input name="vlModel" required></label>
+<label>文本总结<input name="textModel" required></label>
+<small>模板仅填地址。请确认同一服务支持三种模型。密钥以明文保存在本机，切换地址需重新填写。远程服务请使用 HTTPS。</small>
+<p id="warning" role="alert"></p>
+<div class="row"><button type="button" id="cancel">取消</button><button class="primary">保存设置</button></div>
+</form>
+</dialog>
+</html>

@@ -1,0 +1,211 @@
+import argparse
+import base64
+import ctypes
+import json
+import re
+import subprocess
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote
+from .video import import_video
+
+from .engine import Engine, read, save
+from .presets import PRESETS
+from .provider import DEFAULTS, Problem, configure
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def assets():
+    modules = ROOT / "node_modules"
+    katex = modules / "katex/dist"
+    css = (katex / "katex.min.css").read_text("utf8")
+
+    def embed(match):
+        font = (katex / "fonts" / match[1]).read_bytes()
+        return "src:url(data:font/woff2;base64," + base64.b64encode(font).decode() + ")"
+
+    css = re.sub(r"src:url\(fonts/([\w-]+\.woff2)\)[^}]+", embed, css)
+    if "url(fonts/" in css:
+        raise RuntimeError("Failed to embed fonts")
+    return {
+        "/": ("text/html", (ROOT / "web/index.html").read_bytes()),
+        "/app.js": ("text/javascript", (ROOT / "web/app.js").read_bytes()),
+        "/style.css": ("text/css", (ROOT / "web/style.css").read_bytes()),
+        "/math.css": ("text/css", css.encode()),
+        "/math.js": ("text/javascript", (katex / "katex.min.js").read_bytes()),
+        "/md.js": ("text/javascript", (modules / "markdown-it/dist/browser/markdown-it.umd.min.js").read_bytes()),
+    }
+
+
+def hotkeys(engine, state, shutdown):
+    from ctypes import wintypes
+    user = ctypes.windll.user32
+    msg = wintypes.MSG()
+    active = False
+    try:
+        while not shutdown.wait(.08):
+            if bool(engine.capture) != active:
+                active = bool(engine.capture)
+                if active:
+                    state["globalF9"] = bool(user.RegisterHotKey(None, 1, 0x4000, 0x78))
+                elif state["globalF9"]:
+                    user.UnregisterHotKey(None, 1)
+                    state["globalF9"] = False
+            while user.PeekMessageW(ctypes.byref(msg), None, 0x312, 0x312, 1):
+                try:
+                    engine.bookmark()
+                except Problem:
+                    pass
+    finally:
+        user.UnregisterHotKey(None, 1)
+
+
+def make_server(home, port):
+    static = assets()
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "config.json"
+    engine = Engine(home / "notes", configure(DEFAULTS, read(path)) if path.exists() else DEFAULTS.copy())
+    busy = threading.Lock()
+    picking = threading.Lock()
+    state = {"globalF9": False}
+
+    def dispatch(action, data):
+        if action == "init":
+            config = engine.settings.copy()
+            config["hasKey"] = bool(config.pop("apiKey"))
+            return dict(settings=config, presets={k: v[0] for k, v in PRESETS.items()})
+        if action == "status":
+            return {**engine.status(), **state}
+        if action == "courses":
+            return engine.courses()
+        if action == "detail":
+            return engine.detail(data["course"], data["sessionId"])
+        if action == "select":
+            if sys.platform != "win32" or not picking.acquire(False):
+                raise Problem("请在 Windows 上完成当前框选")
+            try:
+                result = subprocess.run([sys.executable, "-m", "replay_companion.region"],
+                                        cwd=ROOT, capture_output=True, timeout=120, check=True)
+                return json.loads(result.stdout) if result.stdout else None
+            finally:
+                picking.release()
+        if action == "start":
+            if sys.platform != "win32":
+                raise Problem("系统环回录制需要 Windows")
+            return engine.start(data["course"], data["region"], data["preset"])
+        if action == "stop":
+            return engine.stop()
+        if action == "bookmark":
+            return engine.bookmark()
+        if action in ("settings", "generate"):
+            if not busy.acquire(False):
+                raise Problem("请等待当前任务完成")
+            try:
+                if action == "settings":
+                    updated = configure(engine.settings, data)
+                    save(path, updated)
+                    engine.settings = updated
+                    return dispatch("init", {})
+                config = engine.settings
+                if data["baseURL"] != config["baseURL"]:
+                    raise Problem("服务地址已更改，请刷新后确认")
+                return engine.generate(data["course"], config["textModel"], data["sessionId"],
+                                       config["asrModel"], config["vlModel"])
+            finally:
+                busy.release()
+        raise Problem("未知操作")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, code, body, mime="application/json"):
+            if mime == "application/json":
+                body = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+                             "style-src 'self' 'unsafe-inline'; font-src data:; connect-src 'self'; "
+                             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.headers.get("Host") != host or self.path not in static:
+                return self.reply(404, {})
+            mime, content = static[self.path]
+            self.reply(200, content, mime)
+
+        def do_POST(self):
+            if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
+                    or self.headers.get("X-Lecture") != "1" or not self.path.startswith("/api/")):
+                return self.reply(403, {})
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if self.path in ("/api/file", "/api/link"):
+                    if not busy.acquire(False):
+                        raise Problem("请等待当前任务完成")
+                    try:
+                        if engine.status()["recording"]:
+                            raise Problem("请先停止录制")
+                        state["importing"] = "正在读取视频…"
+                        if self.path == "/api/file":
+                            self.connection.settimeout(60)
+                            meta = json.loads(unquote(self.headers["X-Video"]))
+                            result = import_video(engine, meta, state, self.rfile, size)
+                        else:
+                            if not 0 < size <= 16384:
+                                raise Problem("链接长度无效")
+                            result = import_video(engine, json.loads(self.rfile.read(size)), state)
+                        return self.reply(200, result)
+                    finally:
+                        state.pop("importing", None)
+                        busy.release()
+                if not 0 < size <= 32768:
+                    raise Problem("请求大小无效")
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise Problem("请求格式无效")
+                result = dispatch(self.path[5:], data)
+            except Problem as exc:
+                return self.reply(400, {"error": str(exc)})
+            except (KeyError, ValueError, TypeError):
+                return self.reply(400, {"error": "参数或数据格式错误"})
+            except Exception:
+                return self.reply(500, {"error": "操作失败，请检查设备、文件权限或模型服务"})
+            self.reply(200, result)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    host = f"127.0.0.1:{server.server_port}"
+    return server, engine, state
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--headless", action="store_true", help="do not open browser")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--home", type=Path, default=ROOT / "data")
+    args = parser.parse_args()
+    server, engine, state = make_server(args.home, args.port)
+    shutdown = threading.Event()
+    if sys.platform == "win32":
+        threading.Thread(target=hotkeys, args=(engine, state, shutdown), daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    print(url, flush=True)
+    if not args.headless:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        shutdown.set()
+        server.server_close()
+        engine.stop()
