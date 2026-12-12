@@ -23,12 +23,13 @@
 <label style="margin:0;display:flex;align-items:center;gap:6px"><input id="browserAutoGen" type="checkbox" checked> 播完自动生成笔记</label>
 </div>
 <div class="row">
-<input id="browserUrl" type="url" placeholder="课堂实录入口地址" style="flex:2;min-width:200px">
-<button id="browserOpen">1. 打开课堂实录</button>
-<select id="browserTab" aria-label="当前课程标签页" style="flex:1;min-width:180px"><option value="">自动同步课程标签页…</option></select>
+<input id="browserUrl" type="url" placeholder="统一认证登录地址" style="flex:2;min-width:190px">
+<button id="browserOpen">1. 统一认证登录</button>
+<button id="browserCourse">直达课堂实录</button>
+<select id="browserTab" aria-label="当前课程标签页" style="flex:1;min-width:170px"><option value="">自动同步课程标签页…</option></select>
 <button id="browserStart" class="primary" disabled>2. 一键后台挂课</button>
 </div>
-<small>点「1. 打开课堂实录」会自动跳转统一认证（首次登一次，之后免登）；点开任意课程后无需刷新，回来直接点「2. 一键后台挂课」，切去干别的（不要最小化）即可播完自动出笔记。</small>
+<small>首次点「1. 统一认证登录」（https://id.cpu.edu.cn/sso/login），登完点「直达课堂实录」选好课，回来直接点「2. 一键后台挂课」即可；以后已记住登录态可直接点「直达课堂实录」。挂课时切去干别的（不要最小化），播完自动停并生成笔记。</small>
 <hr>
 <details>
 <summary style="cursor:pointer;color:#526964;font-size:14px">其他方式：本地 MP4 / 直链导入 / 手动窗口录屏</summary>

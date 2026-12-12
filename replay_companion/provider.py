@@ -9,7 +9,7 @@ class Problem(Exception):
     """Messages safe for the console."""
 
 
-DEFAULT_BROWSER_URL = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/fullpage/"
+DEFAULT_BROWSER_URL = "https://id.cpu.edu.cn/sso/login"
 
 DEFAULTS = dict(
     baseURL="https://dashscope.aliyuncs.com/compatible-mode/v1",

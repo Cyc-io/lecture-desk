@@ -1,6 +1,7 @@
 'use strict'
 const $ = id => document.getElementById(id)
 const form = $('config')
+const COURSE_PORTAL_URL = 'https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/fullpage/'
 const templates = {
   '阿里百炼 DashScope（北京 · 一站式三项全包）': {
     url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -239,7 +240,7 @@ $('windowPick').onchange = () => {
 }
 on('refreshWin', refreshWindows)
 
-function renderTabs(tabs, auto = false) {
+function renderTabs(tabs) {
   const sel = $('browserTab')
   const prev = sel.value
   sel.replaceChildren()
@@ -251,8 +252,8 @@ function renderTabs(tabs, auto = false) {
     sel.add(new Option(t.title, t.wsUrl))
     if (/ylb\.cpu\.edu\.cn|TeachingCenter/i.test(t.url)) preferred = t.wsUrl
   }
-  if (prev && tabMap.has(prev)) sel.value = prev
-  else if (preferred) sel.value = preferred
+  if (preferred) sel.value = preferred
+  else if (prev && tabMap.has(prev)) sel.value = prev
   else if (tabs.length) sel.value = tabs[tabs.length - 1].wsUrl
   const chosen = tabMap.get(sel.value)
   if (chosen && !userEditedCourse) {
@@ -261,8 +262,7 @@ function renderTabs(tabs, auto = false) {
       $('course').value = cleanTitle.slice(0, 60)
     }
   }
-  if (!auto) controls()
-  else controls()
+  controls()
 }
 $('browserTab').onchange = () => {
   const t = tabMap.get($('browserTab').value)
@@ -270,11 +270,17 @@ $('browserTab').onchange = () => {
   controls()
 }
 on('browserOpen', async () => {
-  const url = $('browserUrl').value.trim()
+  const url = $('browserUrl').value.trim() || 'https://id.cpu.edu.cn/sso/login'
   const res = await api('browser-open', {url})
   browserOpened = true
   renderTabs(res.tabs || [])
-  notify('已打开课堂实录：登录后点开要录的课程，回来直接点「2. 一键后台挂课」即可（会自动同步标签页）')
+  notify('已打开统一认证登录页：登录完成后点击「直达课堂实录」选课即可')
+})
+on('browserCourse', async () => {
+  const res = await api('browser-open', {url: COURSE_PORTAL_URL})
+  browserOpened = true
+  renderTabs(res.tabs || [])
+  notify('已打开课堂实录：点开任意课程后，回来直接点「2. 一键后台挂课」即可')
 })
 on('browserStart', async () => {
   if (recording) {
@@ -285,7 +291,7 @@ on('browserStart', async () => {
     return
   }
   const wsUrl = $('browserTab').value
-  if (!wsUrl) throw Error('请先点击「1. 打开课堂实录」并点开一节课程')
+  if (!wsUrl) throw Error('请先点击「1. 统一认证登录」或「直达课堂实录」并点开课程')
   const tab = tabMap.get(wsUrl)
   const course = $('course').value.trim() || (tab ? tab.title.slice(0, 60) : '课堂实录')
   $('course').value = course
@@ -425,7 +431,7 @@ async function init() {
   const data = await api('init')
   config = data.settings
   presets = data.presets
-  if (config.browserUrl) $('browserUrl').value = config.browserUrl
+  $('browserUrl').value = config.browserUrl || 'https://id.cpu.edu.cn/sso/login'
   for (const [id, label] of Object.entries(presets)) $('preset').add(new Option(label, id))
   refreshWindows().catch(() => {})
   poll()
