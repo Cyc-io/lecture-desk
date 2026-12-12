@@ -69,13 +69,20 @@
 <label style="margin:0"><input type="checkbox" name="clearKey"> 清除已保存的密钥</label>
 <button type="button" id="fetchModels">拉取可用模型</button>
 </div>
-<label>ASR · 语音转写<input name="asrModel" list="models-asr" placeholder="点击下拉选择或手动输入" required></label>
-<label>VL · 视觉识别<input name="vlModel" list="models-vl" placeholder="点击下拉选择或手动输入" required></label>
-<label>文本总结<input name="textModel" list="models-text" placeholder="点击下拉选择或手动输入" required></label>
+<label>ASR · 语音转写（可留空跳过）<input name="asrModel" list="models-asr" placeholder="留空则只看板书；百炼填 qwen3-asr-flash"></label>
+<label>VL · 视觉识别（可留空跳过）<input name="vlModel" list="models-vl" placeholder="留空则只听语音；百炼填 qwen3-vl-plus"></label>
+<label>文本总结（必填）<input name="textModel" list="models-text" placeholder="点击下拉选择或手动输入" required></label>
+<details style="margin-top:12px">
+<summary style="cursor:pointer;color:#12685c;font-size:14px">进阶：为语音/视觉单独指定服务商（可选，留空复用上方）</summary>
+<label>ASR 独立 Base URL<input name="asrBaseURL" type="url" placeholder="例如 https://api.siliconflow.cn/v1"></label>
+<label>ASR 独立 API Key<input name="asrApiKey" type="password" autocomplete="new-password" placeholder="留空保留已保存密钥"></label>
+<label>VL 独立 Base URL<input name="vlBaseURL" type="url" placeholder="留空则复用上方主服务"></label>
+<label>VL 独立 API Key<input name="vlApiKey" type="password" autocomplete="new-password" placeholder="留空保留已保存密钥"></label>
+</details>
 <datalist id="models-asr"></datalist>
 <datalist id="models-vl"></datalist>
 <datalist id="models-text"></datalist>
-<small>切换模板会自动填入推荐模型；点击「拉取可用模型」可从当前服务获取模型列表。密钥以明文保存在本机，切换地址需重新填写。</small>
+<small>阿里百炼和硅基流动均支持一个 Key 全包三项；若只用单个视觉模型（如 gpt-4o-mini / qwen3-vl-plus），可把 ASR 留空直接测试。</small>
 <p id="warning" role="alert"></p>
 <div class="row"><button type="button" id="cancel">取消</button><button class="primary">保存设置</button></div>
 </form>

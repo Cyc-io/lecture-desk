@@ -9,17 +9,27 @@ class Problem(Exception):
     """Messages safe for the console."""
 
 
-DEFAULTS = dict(baseURL="https://api.openai.com/v1", apiKey="", asrModel="whisper-1",
-                vlModel="gpt-4o-mini", textModel="gpt-4o-mini")
+DEFAULTS = dict(
+    baseURL="https://dashscope.aliyuncs.com/compatible-mode/v1",
+    apiKey="",
+    asrModel="qwen3-asr-flash",
+    vlModel="qwen3-vl-plus",
+    textModel="qwen-plus",
+    asrBaseURL="",
+    asrApiKey="",
+    vlBaseURL="",
+    vlApiKey="",
+)
 
 
-def validate_endpoint(previous, fields):
-    raw_url = fields.get("baseURL", "")
-    raw_key = fields.get("apiKey", "")
-    if not isinstance(raw_url, str) or not isinstance(raw_key, str):
+def _check_url(raw_url, allow_empty=False):
+    if not isinstance(raw_url, str):
         raise Problem("配置格式错误")
     url = raw_url.strip().rstrip("/")
-    key = raw_key.strip()
+    if not url:
+        if allow_empty:
+            return ""
+        raise Problem("请输入完整 HTTP(S) API 根地址")
     try:
         parsed = urlsplit(url)
         valid = (parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None
@@ -29,27 +39,62 @@ def validate_endpoint(previous, fields):
         valid = False
     if not valid:
         raise Problem("请输入完整 HTTP(S) API 根地址，不含凭据、查询参数或锚点")
-    if not key and not fields.get("clearKey") and url == previous["baseURL"]:
-        key = previous["apiKey"]
+    return url
+
+
+def _check_key(raw_key, prev_key, url, prev_url, clear=False):
+    if not isinstance(raw_key, str):
+        raise Problem("配置格式错误")
+    key = raw_key.strip()
+    if not key and not clear and url and url == prev_url:
+        key = prev_key
     if not re.fullmatch(r"[!-~]*", key):
         raise Problem("密钥含无效字符")
+    return key
+
+
+def validate_endpoint(previous, fields):
+    url = _check_url(fields.get("baseURL", ""), allow_empty=False)
+    key = _check_key(fields.get("apiKey", ""), previous.get("apiKey", ""), url, previous.get("baseURL", ""),
+                     bool(fields.get("clearKey")))
     return url, key
 
 
 def configure(previous, fields):
     url, key = validate_endpoint(previous, fields)
-    config = {"baseURL": url, "apiKey": key}
+    asr_url = _check_url(fields.get("asrBaseURL", ""), allow_empty=True)
+    asr_key = _check_key(fields.get("asrApiKey", ""), previous.get("asrApiKey", ""), asr_url,
+                         previous.get("asrBaseURL", ""), bool(fields.get("clearAsrKey"))) if asr_url else ""
+    vl_url = _check_url(fields.get("vlBaseURL", ""), allow_empty=True)
+    vl_key = _check_key(fields.get("vlApiKey", ""), previous.get("vlApiKey", ""), vl_url,
+                        previous.get("vlBaseURL", ""), bool(fields.get("clearVlKey"))) if vl_url else ""
+
+    config = {
+        "baseURL": url,
+        "apiKey": key,
+        "asrBaseURL": asr_url,
+        "asrApiKey": asr_key,
+        "vlBaseURL": vl_url,
+        "vlApiKey": vl_key,
+    }
     for field in ("asrModel", "vlModel", "textModel"):
         value = fields.get(field, "")
         if not isinstance(value, str):
             raise Problem("配置格式错误")
-        config[field] = value.strip()
-        if not re.fullmatch(r"[a-zA-Z0-9_./:+-]{1,120}", config[field]):
-            raise Problem("请填写三个有效模型 ID")
+        value = value.strip()
+        if field == "textModel" and not value:
+            raise Problem("请至少填写「文本总结」模型 ID")
+        if value and not re.fullmatch(r"[a-zA-Z0-9_./:+-]{1,120}", value):
+            raise Problem("模型 ID 含无效字符")
+        config[field] = value
     return config
 
 
-def create_provider(settings):
+def create_provider(settings, stage="text"):
+    if stage == "asr" and settings.get("asrBaseURL"):
+        return OpenAIProvider(settings["asrBaseURL"], settings.get("asrApiKey", ""))
+    if stage == "vl" and settings.get("vlBaseURL"):
+        return OpenAIProvider(settings["vlBaseURL"], settings.get("vlApiKey", ""))
     return OpenAIProvider(settings["baseURL"], settings["apiKey"])
 
 

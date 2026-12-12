@@ -2,20 +2,28 @@
 const $ = id => document.getElementById(id)
 const form = $('config')
 const templates = {
-  '阿里百炼 DashScope（北京）': {
+  '阿里百炼 DashScope（北京 · 一站式三项全包）': {
     url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     asrModel: 'qwen3-asr-flash',
     vlModel: 'qwen3-vl-plus',
     textModel: 'qwen-plus'
   },
-  'OpenAI 官方': {
+  '硅基流动 SiliconFlow（一站式 · 语音免费）': {
+    url: 'https://api.siliconflow.cn/v1',
+    asrModel: 'FunAudioLLM/SenseVoiceSmall',
+    vlModel: 'Qwen/Qwen2.5-VL-72B-Instruct',
+    textModel: 'deepseek-ai/DeepSeek-V3'
+  },
+  'OpenAI 官方（一站式）': {
     url: 'https://api.openai.com/v1',
     asrModel: 'whisper-1',
     vlModel: 'gpt-4o-mini',
     textModel: 'gpt-4o-mini'
   },
-  'DeepSeek': {
+  'DeepSeek（仅文本，可搭配独立 ASR/VL）': {
     url: 'https://api.deepseek.com/v1',
+    asrModel: '',
+    vlModel: '',
     textModel: 'deepseek-chat'
   },
   'Ollama': {url: 'http://127.0.0.1:11434/v1'},
@@ -92,9 +100,9 @@ $('template').onchange = () => {
   form.elements.apiKey.value = ''
   const matched = Object.values(templates).find(t => t.url === url)
   if (matched) {
-    if (matched.asrModel) form.elements.asrModel.value = matched.asrModel
-    if (matched.vlModel) form.elements.vlModel.value = matched.vlModel
-    if (matched.textModel) form.elements.textModel.value = matched.textModel
+    if ('asrModel' in matched) form.elements.asrModel.value = matched.asrModel
+    if ('vlModel' in matched) form.elements.vlModel.value = matched.vlModel
+    if ('textModel' in matched) form.elements.textModel.value = matched.textModel
   }
 }
 $('fetchModels').onclick = () => loadModels(false)
@@ -104,6 +112,8 @@ on('settings', () => {
   const urls = Object.values(templates).map(t => t.url)
   $('template').value = urls.includes(config.baseURL) ? config.baseURL : ''
   form.elements.apiKey.placeholder = config.hasKey ? '已保存 · 同地址留空保留' : '无鉴权服务可留空'
+  form.elements.asrApiKey.placeholder = config.hasAsrKey ? '已保存 · 留空保留' : '留空则复用主密钥'
+  form.elements.vlApiKey.placeholder = config.hasVlKey ? '已保存 · 留空保留' : '留空则复用主密钥'
   $('warning').textContent = ''
   $('dialog').showModal()
   if (config.baseURL && config.hasKey) loadModels(true)

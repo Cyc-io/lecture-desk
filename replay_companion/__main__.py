@@ -79,7 +79,9 @@ def make_server(home, port):
     def dispatch(action, data):
         if action == "init":
             config = engine.settings.copy()
-            config["hasKey"] = bool(config.pop("apiKey"))
+            config["hasKey"] = bool(config.pop("apiKey", ""))
+            config["hasAsrKey"] = bool(config.pop("asrApiKey", ""))
+            config["hasVlKey"] = bool(config.pop("vlApiKey", ""))
             return dict(settings=config, presets={k: v[0] for k, v in PRESETS.items()})
         if action == "models":
             url, key = validate_endpoint(engine.settings, data)

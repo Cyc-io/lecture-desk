@@ -249,14 +249,16 @@ class Engine:
 
     def generate(self, course, textModel, sessionId=None, asrModel=None, vlModel=None):
         course = course_name(course)
-        models = [textModel] if sessionId is None else [textModel, asrModel, vlModel]
-        if not all(isinstance(m, str) and re.fullmatch(r"[a-zA-Z0-9_./:+-]{1,120}", m) for m in models):
-            raise Problem("模型名称无效")
+        if not isinstance(textModel, str) or not re.fullmatch(r"[a-zA-Z0-9_./:+-]{1,120}", textModel):
+            raise Problem("文本总结模型名称无效")
+        for m in (asrModel, vlModel):
+            if m and (not isinstance(m, str) or not re.fullmatch(r"[a-zA-Z0-9_./:+-]{1,120}", m)):
+                raise Problem("模型名称无效")
         if not self.generation.acquire(blocking=False):
             raise Problem("正在生成报告")
         try:
-            ai = create_provider(self.settings)
-            with ai.client:
+            text_ai = create_provider(self.settings, "text")
+            with text_ai.client:
                 if sessionId is None:
                     notes = []
                     for item in self.courses():
@@ -266,7 +268,7 @@ class Engine:
                                 notes.append(item["createdAt"] + "\n" + note["report"])
                     if not notes:
                         raise Problem("请先生成单节笔记")
-                    return {"report": summarize(ai, textModel, "按课程脉络整理跨课复习提纲、易混点和自测题。",
+                    return {"report": summarize(text_ai, textModel, "按课程脉络整理跨课复习提纲、易混点和自测题。",
                                                 "\n".join(reversed(notes)))}
                 session = self.detail(course, sessionId)
                 directory = self.root / sessionId
@@ -274,23 +276,39 @@ class Engine:
                     if self.capture and self.capture.directory == directory:
                         raise Problem("请先停止录课")
                 instruction = PRESETS[session["preset"]][1]
-                transcript = [timestamp(p) + ai.transcribe(asrModel, p)
-                              for p in sorted(directory.glob("audio-*.wav")) if p.stat().st_size > 44]
+                transcript = []
+                if asrModel:
+                    audio_files = [p for p in sorted(directory.glob("audio-*.wav")) if p.stat().st_size > 44]
+                    if audio_files:
+                        if self.settings.get("asrBaseURL"):
+                            asr_ai = create_provider(self.settings, "asr")
+                            with asr_ai.client:
+                                transcript = [timestamp(p) + asr_ai.transcribe(asrModel, p) for p in audio_files]
+                        else:
+                            transcript = [timestamp(p) + text_ai.transcribe(asrModel, p) for p in audio_files]
                 frames = sorted(directory.glob("board-*.jpg"))
                 board = []
-                for i in range(0, len(frames), 4):
-                    group = frames[i:i+4]
-                    times = " ".join(map(timestamp, group))
-                    board.append(times + ai.complete(vlModel, instruction + "逐图提取板书，标注时间和存疑处：" + times, group))
+                if vlModel and frames:
+                    def run_vl(client):
+                        for i in range(0, len(frames), 4):
+                            group = frames[i:i+4]
+                            times = " ".join(map(timestamp, group))
+                            board.append(times + client.complete(vlModel, instruction + "逐图提取板书，标注时间和存疑处：" + times, group))
+                    if self.settings.get("vlBaseURL"):
+                        vl_ai = create_provider(self.settings, "vl")
+                        with vl_ai.client:
+                            run_vl(vl_ai)
+                    else:
+                        run_vl(text_ai)
                 if not transcript and not board:
-                    raise Problem("本节没有可用音频或板书")
+                    raise Problem("本节没有可用素材：请至少配置 ASR 或 VL 模型之一，并确认已录到音频或板书")
                 prompt = (f"为《{course}》生成复习报告，综合转写和板书，注明时间、疑点与自测题。"
                           f"重点标记（秒）：{session['bookmarks']}。{instruction}")
                 prompt += f"录制时播放倍速为 {session.get('speed', 1)}，将录制秒数乘以倍速标注原视频时间。只用 Markdown 和 LaTeX，不要 HTML 或图片链接。"
                 reference = directory / "reference.txt"
                 if reference.exists():
                     board.append("参考课件（以课堂内容为准）\n" + reference.read_text(encoding="utf-8"))
-                report = summarize(ai, textModel, prompt, "\n".join(transcript + board))
+                report = summarize(text_ai, textModel, prompt, "\n".join(transcript + board))
                 note = dict(transcript=transcript, board=board, report=report)
                 save(directory / "note.json", note)
                 return note
