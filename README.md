@@ -67,19 +67,14 @@
 
 ---
 
-## Windows 下载与安装（普通用户推荐）
+## Windows 下载与安装
 
-前往 [GitHub Releases](https://github.com/Cyc-io/lecture-desk/releases) 下载对应版本（**无需安装 Python 或 Node.js**）：
+> **当前 `v1.0.0-rc.1` 预发布版说明**：目前 [GitHub Releases](https://github.com/Cyc-io/lecture-desk/releases) 仅提供**纯源码白名单归档 `lecture-desk-source.zip`**（需本机安装 64 位 Python 3.12 与 Node.js 24，解压后双击 `start.bat` 即可自动配置并启动）。Windows 独立免环境便携版（`portable.zip` / `setup.exe`）因需先闭合内置 PyAV/FFmpeg DLL 的对应源码与 Copyleft 许可全文合规门禁（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/FINAL_AUDIT.md](docs/FINAL_AUDIT.md)），当前暂缓公开发布；待合规门禁闭合与真实长课冒烟完成后再随正式版一并提供。
 
-- **便携版（推荐）**：下载 `LectureDesk-<version>-windows-x64-portable.zip`
-  1. 核对 `SHA256SUMS.txt` 校验值；
-  2. 解压至任意可写目录（支持中文路径与空格路径）；
-  3. 双击 `LectureDesk.exe` 即可自动打开本地浏览器控制台；
-  4. 用户数据默认保存在程序目录下的 `data\`，升级新版本时保留原有 `data\` 即可无缝延续。
-- **安装版（若 Release 提供）**：下载 `LectureDesk-<version>-windows-x64-setup.exe`
-  - 默认普通用户权限安装（无需管理员），用户数据保存在 `%LOCALAPPDATA%\LectureDesk\data`，覆盖升级绝不删除已有笔记、模型缓存与设置。
+- **当前可用（`v1.0.0-rc.1` 源码包）**：前往 [GitHub Releases](https://github.com/Cyc-io/lecture-desk/releases/tag/v1.0.0-rc.1) 下载 `lecture-desk-source.zip`（或 `git clone` 本仓库），安装 **64 位 Python 3.12** 与 **Node.js 24** 后解压并双击 `start.bat`（详见下方「源码运行与开发指南」）。
+- **便携版 / 安装版（合规门禁闭合后发布）**：届时将提供 `LectureDesk-<version>-windows-x64-portable.zip`（解压双击 `LectureDesk.exe`，用户数据位于程序目录 `data\`）与 `LectureDesk-<version>-windows-x64-setup.exe`（免管理员安装，数据位于 `%LOCALAPPDATA%\LectureDesk\data`，升级不覆盖已有资料）；如需自行本机打包测试，可运行 `python -X utf8 packaging\build_windows.py`（详见 [docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md)）。
 
-> **关于未签名提示**：开源版本目前未购买商业代码签名证书。Windows SmartScreen 首次提示时，请确认下载自官方 GitHub Releases 并通过 `Get-FileHash <文件> -Algorithm SHA256` 核对一致后再继续运行。
+> **关于未签名提示**：开源版本目前未购买商业代码签名证书。后续下载官方二进制包如遇 Windows SmartScreen 首次提示，请确认下载自官方 GitHub Releases 并通过 `Get-FileHash <文件> -Algorithm SHA256` 核对 `SHA256SUMS.txt` 一致后再继续运行。
 
 ---
 
@@ -95,6 +90,7 @@
      - 阿里百炼：`https://dashscope.aliyuncs.com/compatible-mode/v1` · `qwen-plus`
      - DeepSeek：`https://api.deepseek.com/v1` · `deepseek-chat`
      - 本机 Ollama / vLLM：`http://127.0.0.1:11434/v1`（无需 Key）
+   - **实验性功能（默认关闭）**：设置中提供可选的「GPT-6.3 Astra 直接从视频生成笔记」（通过 OpenAI Files + Responses API 直接理解本地 MP4/WebM 视频，需逐任务二次确认并受 512 MB 单文件上限限制；该选项目前仅通过本地合成短视频 + Mock API 验证，尚未经真实线上付费 API 实测，请按需谨慎启用）。
 4. **开始整理课堂**：在「工作台」选择云课堂快速解析、拖拽导入本地音视频（可选附加参考课件）或实时后台挂课；完成后在「课程资料库」阅读、编辑、提取课件 PDF、导出多种格式或勾选多节课次生成期末复习总结。
 
 ---
