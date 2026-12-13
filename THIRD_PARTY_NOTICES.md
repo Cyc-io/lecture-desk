@@ -13,19 +13,19 @@ This document distinguishes between:
 
 | Component | Installed Version | License | Notes / Redistribution Obligations |
 | :--- | :--- | :--- | :--- |
-| Python Runtime | 3.12.x | PSF-2.0 | Standard Python Software Foundation License. |
-| `httpx` / `httpcore` / `anyio` / `h11` / `idna` / `certifi` | 0.29.x | BSD-3-Clause / MIT / MPL-2.0 (`certifi`) | Permissive / MPL-2.0 (`certifi` CA bundle). |
-| `numpy` | 2.5.x | BSD-3-Clause | Permissive; retain copyright notice. |
-| `opencv-python-headless` | 4.14.x | Apache-2.0 | Permissive; retain Apache-2.0 notice. Contains bundled OpenCV native libraries. |
-| `av` (PyAV) + bundled FFmpeg libraries | 18.1.x | PyAV: BSD-3-Clause; bundled FFmpeg DLLs: **LGPL-2.1-or-later** (or GPL depending on upstream wheel build flags) | **Release-check item**: Binary wheels of `av` ship prebuilt FFmpeg shared libraries (`avcodec`, `avformat`, `avutil`, `swresample`, `swscale`). LGPL-2.1 requires retaining FFmpeg license/copyright notices and linking dynamically (satisfied by PyInstaller `onedir` DLL layout) plus providing upstream FFmpeg source offer / link (`https://github.com/PyAV-Org/PyAV-ffmpeg`). Verify exact wheel license metadata (`--enable-gpl` vs LGPL) before commercial/public redistribution; AGPL-3.0-or-later is compatible with LGPL-2.1+ and GPL-3.0+. |
-| `sherpa-onnx` / `sherpa-onnx-core` | 1.13.x | Apache-2.0 (with ONNX Runtime MIT) | Permissive; retain Apache-2.0 & ONNX Runtime MIT notices. |
-| `mss` | 10.2.x | MIT | Permissive. |
-| `PyAudioWPatch` | 0.2.12.x | MIT (PortAudio MIT-like) | Windows WASAPI loopback audio capture. |
-| `websockets` | 16.1.x | BSD-3-Clause | Permissive. |
-| `python-docx` + `lxml` | 1.2.x / 6.2.x | MIT / BSD-3-Clause | Permissive. |
-| `Pillow` | 13.0.x | MIT-CMU | Permissive; bundles zlib/libjpeg-turbo/libpng permissive libs. |
-| `pypdf` | 7.3.x | BSD-3-Clause | Pure-Python PDF text parser for reference courseware. |
-| `PyInstaller` (bootloader) | 6.22.x | GPL-2.0-or-later **with PyInstaller Bootloader Exception** | Bootloader exception permits distributing frozen executables under compatible licenses (including AGPL-3.0-or-later). |
+| Python Runtime (`python312.dll`, `libcrypto-3.dll`, `libssl-3.dll`, `libffi-8.dll`, `sqlite3.dll`, `tcl86t.dll`, `tk86t.dll`, `zlib1.dll`, `VCRUNTIME140*.dll`) | 3.12.10 | PSF-2.0 / Apache-2.0 (OpenSSL 3) / MIT (`libffi`) / Public Domain (`sqlite3`) / Tcl-Tk / Zlib / MSVC Runtime | Standard Python runtime and bundled C runtime libraries. Retain PSF-2.0 & OpenSSL Apache-2.0 notices. |
+| `httpx` / `httpcore` / `anyio` / `h11` / `idna` / `certifi` | 0.29.0 / 1.0.9 / 4.16.0 / 0.16.0 / 3.22 / 2026.11.20 | BSD-3-Clause / MIT / **MPL-2.0** (`certifi`) | License texts bundled in `THIRD_PARTY_LICENSES/`. `certifi` 2026.11.20 source: `https://github.com/certifi/python-certifi/tree/2026.11.20`. |
+| `numpy` (+ `libscipy_openblas64`, `msvcp140`) | 2.5.5 | BSD-3-Clause (with 0BSD / MIT / Zlib / CC0-1.0 subcomponents) + OpenBLAS BSD-3-Clause | Full NumPy & subcomponent license texts bundled in `THIRD_PARTY_LICENSES/`. |
+| `opencv-python-headless` | 4.14.0.94 | MIT (wrapper) + Apache-2.0 (OpenCV) | `LICENSE.txt` & `LICENSE-3RD-PARTY.txt` bundled in `THIRD_PARTY_LICENSES/`. Unused `cv2/opencv_videoio_ffmpeg4140_64.dll` is stripped from Windows binary bundles because Lecture Desk does not use `cv2.VideoCapture`. |
+| `av` (PyAV) + bundled `av.libs` FFmpeg & codec DLLs | `av==18.1.1`; `libavutil 60.26.103`, `libavcodec 62.28.103`, `libavformat 62.12.103`, `libavfilter 11.14.103`, `libavdevice 62.3.103`, `libswscale 9.5.103`, `libswresample 6.3.103` | PyAV wrapper: BSD-3-Clause; bundled FFmpeg DLLs report runtime `LGPL version 3 or later` with `--enable-version3 --enable-libx264 --enable-libx265`; bundled `libx264-165.dll` & `libx265.dll`: **GPL-2.0-or-later**; `libiconv-2.dll`: **LGPL-2.1-or-later**; `libgcc_s_seh-1.dll` & `libstdc++-6.dll`: **GPL-3.0-or-later w/ GCC Runtime Library Exception**; permissive codec DLLs (`libdav1d`, `libopus`, `libSvtAv1Enc`, `libvmaf`, `libvpl`, `libvpx`, `libwebp`, `libwebpmux`, `libsharpyuv`, `libwinpthread`, `zlib1`): BSD / MIT / Zlib | **BINARY RELEASE COMPLIANCE GATE (OPEN BLOCKER)**: Because the prebuilt `av==18.1.1` wheel links FFmpeg (`--enable-version3`) with GPL `libx264-165` and `libx265` (effective **GPL-3.0-or-later** binary redistribution obligations, compatible with AGPL-3.0-or-later), public redistribution of the Windows binary ZIP requires: (1) bundling verbatim **GPL-3.0**, **LGPL-3.0**, **GPL-2.0**, and **LGPL-2.1** license texts, AND (2) providing exact **Corresponding Source** (pinned source archives + build scripts/patches matching the exact `av==18.1.1` `cibw` FFmpeg/x264/x265/libiconv/GCC build — generic upstream repo homepages are insufficient), OR replacing the bundled `av` wheel with an LGPL-only / pinned-source build whose corresponding source archive is published alongside the binary. |
+| `sherpa-onnx` / `sherpa-onnx-core` (`onnxruntime.dll`) | 1.13.8 | Apache-2.0 (`sherpa-onnx`) + MIT (`onnxruntime`) | License text bundled in `THIRD_PARTY_LICENSES/`. |
+| `mss` | 10.2.0 | MIT | License text bundled in `THIRD_PARTY_LICENSES/`. |
+| `PyAudioWPatch` | 0.2.12.9 | **Apache-2.0** (PortAudio MIT-like) | Windows WASAPI loopback audio capture. `LICENSE.txt` bundled in `THIRD_PARTY_LICENSES/`. |
+| `websockets` | 16.1.1 | BSD-3-Clause | License text bundled in `THIRD_PARTY_LICENSES/`. |
+| `python-docx` + `lxml` | 1.2.0 / 6.2.1 | MIT / BSD-3-Clause | License texts bundled in `THIRD_PARTY_LICENSES/`. |
+| `Pillow` | 13.0.0 | MIT-CMU | License text bundled in `THIRD_PARTY_LICENSES/`. |
+| `pypdf` | 7.3.1 | BSD-3-Clause | Pure-Python PDF text parser. License text bundled in `THIRD_PARTY_LICENSES/`. |
+| `PyInstaller` (bootloader) | 6.22.3 | GPL-2.0-or-later **with PyInstaller Bootloader Exception** | `COPYING.txt` bundled in `THIRD_PARTY_LICENSES/`. Bootloader exception permits distributing frozen executables under AGPL-3.0-or-later. |
 
 ---
 
@@ -59,10 +59,9 @@ Lecture Desk **never bundles model weights** into source archives or Windows ins
 
 ---
 
-## 5. Source Code Offer
+## 5. Source Code Offer & Binary Compliance Status
 
-Full corresponding source code for Lecture Desk is available at:
+Full corresponding source code for Lecture Desk itself is available at:
 https://github.com/Cyc-io/lecture-desk
 
-For bundled PyAV/FFmpeg wheel build scripts and upstream FFmpeg source:
-https://github.com/PyAV-Org/PyAV and https://github.com/PyAV-Org/PyAV-ffmpeg
+For bundled PyAV/FFmpeg (`av==18.1.1`) binary DLLs (`avutil-60` / `avcodec-62` / `avformat-62` / `libx264-165` / `libx265` / `libiconv-2`), upstream build scripts live at `https://github.com/PyAV-Org/PyAV` and `https://github.com/PyAV-Org/PyAV-ffmpeg`; however, **generic upstream repository links alone do NOT fulfill GPL-3.0 §6 / LGPL-3.0 §4 Corresponding Source obligations**. Before publicly distributing Windows standalone binaries containing those DLLs, attach or host the pinned exact Corresponding Source archives + verbatim GPL-3.0 / LGPL-3.0 / LGPL-2.1 license texts, or rebuild `av` against an LGPL-only / pinned-source FFmpeg artifact.

@@ -15,6 +15,7 @@ Security invariants:
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import os
 import shutil
 import subprocess
@@ -87,6 +88,63 @@ def _find_iscc() -> Path | None:
         if cand.is_file():
             return cand
     return None
+
+
+def _collect_third_party_licenses(bundle_dir: Path) -> int:
+    """Copy license texts of bundled Python & frontend packages into THIRD_PARTY_LICENSES/."""
+    target_root = bundle_dir / "THIRD_PARTY_LICENSES"
+    target_root.mkdir(parents=True, exist_ok=True)
+    runtime_pkgs = {
+        "anyio",
+        "av",
+        "certifi",
+        "h11",
+        "httpcore",
+        "httpx",
+        "idna",
+        "lxml",
+        "mss",
+        "numpy",
+        "opencv-python-headless",
+        "pillow",
+        "pyaudiowpatch",
+        "pyinstaller",
+        "pypdf",
+        "python-docx",
+        "sherpa-onnx",
+        "sherpa_onnx",
+        "typing-extensions",
+        "typing_extensions",
+        "websockets",
+    }
+    copied = 0
+    for dist in importlib.metadata.distributions():
+        raw_name = (dist.metadata.get("Name") or "").strip()
+        norm = raw_name.lower().replace("_", "-")
+        if norm not in {p.replace("_", "-") for p in runtime_pkgs}:
+            continue
+        dist_dir = Path(dist._path)
+        pkg_out = target_root / f"{norm}-{dist.version}"
+        for lic_file in sorted(dist_dir.rglob("*")):
+            if not lic_file.is_file():
+                continue
+            lname = lic_file.name.lower()
+            if not any(k in lname for k in ("licen", "copying", "notice")):
+                continue
+            rel = lic_file.relative_to(dist_dir)
+            dest = pkg_out / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(lic_file, dest)
+            copied += 1
+
+    for nm_pkg in ("katex", "markdown-it"):
+        lic_src = ROOT / "node_modules" / nm_pkg / "LICENSE"
+        if lic_src.is_file():
+            dest = target_root / f"npm-{nm_pkg}" / "LICENSE"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(lic_src, dest)
+            copied += 1
+    return copied
 
 
 def _build_portable_zip(bundle_dir: Path, zip_path: Path) -> Path:
@@ -183,10 +241,18 @@ def main() -> int:
         encoding="utf-8",
     )
 
-    # Copy LICENSE & THIRD_PARTY_NOTICES next to EXE for top-level visibility
+    # Strip unused OpenCV bundled FFmpeg DLL (Lecture Desk uses PyAV, never cv2.VideoCapture)
+    unused_cv2_ffmpeg = list((bundle_dir / "_internal" / "cv2").glob("opencv_videoio_ffmpeg*.dll"))
+    for dll in unused_cv2_ffmpeg:
+        dll.unlink(missing_ok=True)
+        print(f"Stripped unused OpenCV FFmpeg DLL: {dll.name}", flush=True)
+
+    # Copy LICENSE, THIRD_PARTY_NOTICES, and bundled package license texts for top-level visibility
     shutil.copy2(ROOT / "LICENSE", bundle_dir / "LICENSE")
     if notices.is_file():
         shutil.copy2(notices, bundle_dir / "THIRD_PARTY_NOTICES.md")
+    lic_count = _collect_third_party_licenses(bundle_dir)
+    print(f"Collected {lic_count} third-party license files into THIRD_PARTY_LICENSES/", flush=True)
 
     artifacts: list[Path] = []
     zip_path = dist_dir / f"LectureDesk-{APP_VERSION}-windows-x64-portable.zip"
