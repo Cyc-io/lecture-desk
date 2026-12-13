@@ -1,46 +1,76 @@
 # Lecture Desk · 课堂实录
 
-Windows 10/11 本地录制、中文语音识别和课堂复习笔记。只处理获准录制与发送给模型的课程。[反馈问题](https://github.com/Cyc-io/lecture-desk/issues) 时请隐去登录信息、密钥与课堂内容。
+面向大学生的 Windows 10/11 本地优先（Local-First）课堂录播整理、中文离线语音识别、可追溯 AI 笔记增强与本地知识库工具。
 
-## 一键启动
+本项目独立开源运行，仅用于本人已获授权的课堂录播与复习资料，不抓包、不逆向校园内部接口、不下载受保护原始视频流。[反馈问题](https://github.com/Cyc-io/lecture-desk/issues) 时请先使用「设置与诊断」导出脱敏诊断包，切勿上传登录态、API Key 或真实课堂素材。
 
-安装 64 位 Python 3.12（含 py 启动器、Tk）和 Node.js 24（含 npm），双击 `start.bat`。首次启动联网安装依赖，控制台只监听 127.0.0.1。`start.cmd` 使用相同启动流程。请在停录和生成结束后再按 Ctrl+C 关闭服务。
+---
 
-1. 在「API 设置」选择服务，填写 Base URL、API Key 和一个对话模型。中转站通常填到 `/v1`，粘贴完整的 `/chat/completions` 路径也可。可拉取 `GET /models`，不支持列表时手填。密钥只在同地址留空时沿用，换地址请重新输入。旧版 textModel 自动迁移，独立语音和视觉密钥将从配置中移除。
-2. 点击「1. 打开云课堂（记住登录）」，在专用 Edge 或 Chrome 窗口从 https://ylb.cpu.edu.cn/ 走学校登录流程，打开录播。登录态保存在 `data/browser_profile/`，有效期由学校决定。若云课堂另有固定带回调入口，可在关闭服务后调整 `data/config.json` 的 browserUrl，不要保存临时票据。遇到目录锁冲突请退出专用窗口再试。控制台运行期间，若单个云课堂回调页加载完成后仍停留超过 60 秒，程序会尝试在原标签页打开一次学校学生首页。若仍卡住，请关闭该标签页后重新打开云课堂，勿复制或刷新带票据的地址。
-3. 确认课程标签页和课程名，点击「2. 一键后台挂课」。默认在开始时尝试 2 倍速，也可选「跟随播放器」保留原速。多画面课程优先跟踪有声主视频。实际倍速和视频进度直接读取播放器，途中可手动调速。已录时长、打点和逐字稿按实际录制用时计算，暂停视频不会暂停录音。可以切到其他应用，保留课程标签页，不要最小化。若播放器限制自动播放，请手动点播放。检查音量条，WASAPI 会收录默认设备中其他程序的声音。F9 打点，全局快捷键不可用时请在控制台打点。手动停录后可在课程目录点击生成，正常播完按勾选项自动生成。
+## 核心特性
 
-## 转写与笔记
+- **本地录制与防崩溃恢复**：支持专用浏览器后台倍速挂课（自动跟踪有声主视频与双时间轴记录）、桌面窗口/框选区域录屏、本地/已授权公网 MP4 导入；内置录制健康监控（卡顿/缓冲/黑屏/静音/登录失效检测）、15 秒原子断点续录、PCM WAV 自动修复、Windows 防自动休眠（`PowerRequestSystemRequired`）、磁盘空间预警停录与 Windows/网页通知。
+- **多课程任务中心与零串音保护**：统一管理活跃录制、AI 生成队列、断点恢复与模型下载任务。默认采用单课稳定模式（WASAPI 系统环回）；提供显式开启的**实验性多课独立音轨并行模式**（`captureStream()`，上限 3 路，严格隔离且不支持时失败关闭，绝不静默退回系统混音）。
+- **本地离线语音识别与可信模型管理**：基于 `sherpa-onnx` 与 [SenseVoice INT8 模型](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/main) 在 CPU 离线转写中文，音频始终留在本机。内置断点续传、暂停/恢复/取消、可信源白名单、SHA-256 完整性校验与离线模型文件导入。
+- **可追溯 AI 笔记增强**：内置 6 套笔记模板（标准、详细精讲、考前速记、康奈尔、药学专业、数理推导）并支持自定义模板管理；长课自动分段与有界分层合并（保留课程尾部内容）、失败分段独立重试、实时取消、明确区分「老师明确强调 / 老师明确排除 / AI 推测重点 / 待核对」、来源引用校验与单课 Token/费用核算。
+- **本地课程资料库、版本历史与多格式离线导出**：基于 SQLite WAL + FTS5 trigram 的连续中文全文搜索（支持笔记、逐字稿、课件/OCR、课程、教师、标签、时间范围筛选）；分屏 Markdown + KaTeX 公式编辑、乐观锁冲突保护（防覆盖手动编辑）、历史版本预览与无损恢复、回收站软删除与二次确认彻底删除；离线导出 **Markdown / Obsidian ZIP**（单课与整门课合集）、**Word (.docx，含原生 OMML 公式)**、**A4 PDF**（本机无头 Edge/Chrome 隔离打印）与**独立离线 HTML**。
+- **安全与隐私优先**：服务仅监听 `127.0.0.1` 并严格校验 `Host`/`Origin`/`X-Lecture` 与 CSP；API Key 在 Windows 上由当前用户 **DPAPI** 加密保存（更换 Base URL 时 fail-closed 不复用旧密钥，支持旧版明文配置显式一键迁移）；结构化 JSONL 脱敏日志与固定白名单脱敏诊断 ZIP 导出。
 
-- 生成时用 sherpa-onnx 在 CPU 转写本地 WAV。首次自动下载 [SenseVoice INT8 模型](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/main)，约 239 MB，失败后尝试 hf-mirror.com。也可手动放置 `model.int8.onnx` 和 `tokens.txt` 到 `data/models/sensevoice/`，两份文件均校验 SHA-256。转写成功后缓存逐字稿。时间戳为录制时间，倍速播放时与原视频进度不同。
-- 默认仅将文字、课程名、打点及已有课件文字发送至配置的对话模型，音频始终在本机。打开识图后，同一个模型会收到最多 8 张压缩关键帧。图片请求被拒绝时有文字则退回纯文本。长课会分段压缩，可能产生多次对话费用。没有语音时可勾选识图根据画面生成。
-- 笔记下方按时间穿插逐字稿和代表性配图，导出 HTML 内嵌公式样式、字体和图片。录制和笔记保存在 `data/notes/`，API Key 明文保存在 `data/config.json`。不要共享 data 目录。需要删除时请先退出服务和专用浏览器。
-- 手动窗口录制按选中时的屏幕矩形截图，移动或遮挡会影响画面。后台挂课通过专用浏览器调试端口操作网页播放器并截图，不采集学校密码或请求原始视频流。
+---
 
-## 录制稳定性与恢复
+## 快速开始（Windows 10/11）
 
-- 录制时约每秒检查一次。默认持续缓冲 25 秒、视频进度或解码帧数停滞 45 秒、黑屏 20 秒、静音 180 秒后开始确认。一般异常连续确认 3 次才提醒，同类提醒冷却 120 秒。播放器主动暂停时不报停滞、黑屏或静音。静态 PPT 不会仅因像素相同而触发冻结提醒。
-- 约每 15 秒原子更新 `data/notes/<录制编号>/session.json`。异常退出后重启控制台，或异常停录后，在「发现未完成录制」中选择继续录制、保留素材并生成笔记、放弃恢复。放弃只改变任务状态，原有素材保留。
-- 续录前重新选择同一节课。浏览器模式尝试定位到保存进度，窗口录制需手动定位并重新选择区域。续录会修复可识别的 PCM WAV，在已有音频和关键帧之后继续编号。恢复时不会沿用上次自动发送设置，结束后请手动生成笔记。
-- 开录至少需要 350 MiB 可用空间，低于 2 GiB 预警，低于 350 MiB 安全停录。剩余可录时间按近期音频及截图写入速率估算到停录线。清理缓存需预览并确认，只处理模型目录的模型文件与临时下载，不清理录音、笔记或未完成任务。删除模型后再次转写需要重新下载。
-- Windows 仅在录制期间申请阻止系统自动休眠，允许显示器按原设置熄屏。录制完成、笔记完成和异常停止会尝试发送 Windows 通知，发送失败或无法确认系统通知设置时在网页提示。开关保存在 `data/preferences.json`。
-- 阈值、接口与恢复限制见[录制稳定性集成交接](docs/recording-reliability-integration.md)。
+1. 安装 **64 位 Python 3.12**（含 `py` 启动器与 Tk）与 **Node.js 24**（含 `npm`），以及 Microsoft Edge 或 Google Chrome。
+2. 双击运行 `start.bat`（或 `start.cmd`）：
+   - 首次启动会自动创建 `.venv`、安装 `requirements.txt` 依赖，并执行 `npm ci` 准备本地离线 KaTeX 与 markdown-it 资源。
+   - 启动完成后自动在浏览器打开 `http://127.0.0.1:<随机端口>` 控制台。
+3. 跟随首次使用引导（或在「设置与诊断」中）完成：
+   - 本机运行环境体检；
+   - 配置 OpenAI 兼容对话服务（Base URL、API Key、模型 ID）并测试连通性；
+   - 预下载或离线导入 SenseVoice INT8 本地语音模型（约 239 MB）。
+4. 在「工作台」或「录制与任务中心」打开专用浏览器（登录态保存在 `data/browser_profile/`）点开授权录播课后启动挂课，或导入本地 MP4。按 `F9` 可随时打点。
+5. 退出前请先停止所有录制任务，再在命令行窗口按 `Ctrl+C` 安全结束服务。
 
-## 免录屏导入
+---
 
-填写课程名，选择学科，点击「选择本地 MP4」。也可以粘贴有权下载的 HTTPS 文件地址，点击「从直链导入」。等待进度完成后，可在课程目录查看时长和打点，配置模型并生成笔记。导入过程中请保持服务运行，预留足够磁盘空间。
+## 安全与数据边界
 
-- 文件上限 8 GiB，支持常规自包含、未加密 MP4。只处理第一路视频与第一路音频。PyAV 在本机解码，音频转为 16 kHz 单声道 WAV，每约两分钟分段，每秒采样视频并筛选稳定板书。导入时不支持 F9。
-- 直链须能在公网 IPv4 的 HTTPS 443 端口直接返回文件。最多跟随三次重定向，每跳重新校验，不附加浏览器登录信息或保存链接。不支持校园登录票据、播放页、直播流或受保护的视频。请勿粘贴登录链接。如平台允许下载，请先保存到本地后导入。
-- 视频会临时复制到资料目录，正常完成或处理报错后清除副本。异常退出可能留下临时文件。原始文件保持不变，提取的音频和板书会保留。请只处理可信且获授权的素材，避免导入含学生面部或个人资料的画面。
-- 反馈问题时请提供系统版本、操作步骤和脱敏的错误信息。请勿上传真实课堂素材、密钥或带签名的链接。
+- **本地数据目录**：所有用户数据位于 `data/`（配置 `config.json`、课程资料 `notes/`、索引 `.lecture-library.sqlite3`、模型 `models/`、专用浏览器资料 `browser_profile/`、日志 `logs/`、导出 `exports/`），已被 `.gitignore` 与 `pack.py` 严格排除，**请勿共享 `data/` 目录**。
+- **API Key 保护**：Windows 环境下新保存或迁移后的密钥以 DPAPI 当前用户密文（`apiKeyEncrypted` + `apiKeyEndpoint`）保存，不再写入明文 `apiKey`。
+- **数据发送确认**：仅在您主动触发或明确勾选自动生成时，才将逐字稿、打点、课件文字（及可选开启视觉时的最多 8 张压缩关键帧）发送至您配置的模型地址；音频始终留在本机。
+- **当前限制说明**：
+  - 本地自动截图 OCR 引擎尚未实现，目前可通过「课件/OCR 补充文本」录入讲义，或开启视觉模型识图补充板书公式。
+  - 实验性多课独立音轨模式仅通过本地合成双标签页隔离验证，尚未在真实校园录播播放器中长期验证，默认关闭。
 
-## 验证与打包
+---
 
-运行 `start.bat --smoke` 执行离线测试，模拟对话接口与转写，不需要密钥和音频设备。运行 `py -3.12 audio_isolation_smoke.py` 可在独立 Chrome 配置中用合成音源验证实验性播放器音频隔离；不会访问课程平台。运行 `py -3.12 pack.py` 创建源码白名单压缩包，不包含运行环境、模型和用户数据。独立版已单独维护录制、引擎和依赖，`sync_core.py` 仅比较包初始化和学科预设，显式传入 `--apply` 时才写入。
+## 验证与源码打包
+
+```powershell
+# 1. 运行 Windows 一键启动离线集成测试（25 项）
+start.bat --smoke
+
+# 2. 运行全部单元测试与端到端集成测试
+.\.venv\Scripts\python.exe -X utf8 -m unittest -v tests.test_integration tests.library.test_library tests.exporters.test_exporters
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/security -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/downloads -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/diagnostics -v
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/intelligence -v
+
+# 3. 验证实验性播放器音频隔离（仅使用本地合成音轨）
+.\.venv\Scripts\python.exe -X utf8 audio_isolation_smoke.py
+
+# 4. 语法与依赖检查
+.\.venv\Scripts\python.exe -m compileall -q replay_companion tests
+node --check web/app.js
+node --check replay_companion/player_audio.js
+.\.venv\Scripts\python.exe -m pip check
+
+# 5. 生成源码白名单发行压缩包（dist/lecture-desk-source.zip，不含 data/.venv/node_modules/Git 历史）
+.\.venv\Scripts\python.exe -X utf8 pack.py
+```
+
+---
 
 ## 许可
 
-本源码包采用 **AGPL-3.0-or-later**，见 [LICENSE](LICENSE)。公开前请确认有权按该许可分发复用的核心源码。仅在取得全部相关权利人对 MIT 再许可的授权后才能将整个项目改为 MIT。按 [AGPL 第 13 条](https://opensource.org/license/agpl-3.0)，若修改后通过网络与用户交互，须显著提供免费获取该版本对应源码的途径。
-
-依赖保留各自许可。当前源码分发方式不捆绑安装包。已核对直接依赖元数据，httpx 为 BSD-3-Clause，mss、markdown-it、KaTeX 为 MIT，NumPy 包含 BSD 等许可，OpenCV 和 PyAudioWPatch 涉及 Apache-2.0。语音模型与新增依赖的许可需另行核对。若发布二进制或打包第三方资源，另需核对实际版本、字体、PortAudio 及 [OpenCV wheel 附带的 FFmpeg](https://pypi.org/project/opencv-python-headless/) 等组件的许可、声明与源码义务。
+本项目源码采用 **AGPL-3.0-or-later**，详见 [LICENSE](LICENSE)。第三方运行与前端依赖保留各自上游许可（包括 `httpx` BSD-3-Clause、`mss`/`markdown-it`/`KaTeX`/`python-docx` MIT、`Pillow` MIT-CMU、`NumPy` BSD、`OpenCV`/`PyAudioWPatch`/`sherpa-onnx` Apache-2.0、`av` BSD、`websockets` BSD 等）。发布二进制或再分发第三方资源前，请按实际安装版本核对对应许可证与源码义务。
