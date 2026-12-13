@@ -84,6 +84,17 @@ const state = {
   confirmAction: null,
   metaTargetSid: null,
   genTarget: null,
+  dashEntry: 'cloud_offline',
+  offlineTracks: [],
+  offlineRecommendation: null,
+  offlineLocalFiles: [],
+  offlineLocalPaths: [],
+  resourcePolicy: null,
+  storageDetail: null,
+  wasOfflineBusy: false,
+  readerVideoOpen: false,
+  readerVideoSplit: false,
+  lastSavedPosAt: 0,
 }
 
 // ------------------------------------------------------------------
@@ -530,9 +541,18 @@ function renderStatus(s) {
 
   // Active recording cards in Task Center
   renderActiveRecordingList(s)
+  renderOfflineTasks(s)
   renderGenerationTasks(s)
+  if (s.resourcePolicy) renderResourcePolicySummary(s.resourcePolicy)
   if (s.modelDownload) renderModelDownloadState(s.modelDownload)
-  if (state.view === 'settings' && s.storage) renderStorageStats(s.storage)
+  if (state.view === 'settings' && s.storage && !state.storageDetail) renderStorageStats(s.storage)
+
+  const offlineBusy = (s.offlineTasks || []).some(t => t.status === 'running' || t.status === 'queued')
+  if (state.wasOfflineBusy && !offlineBusy) {
+    refreshLibrary().catch(() => {})
+    if (state.currentSession) openSessionData(state.currentSession.session_id).then(() => state.view === 'reader' && renderReader()).catch(() => {})
+  }
+  state.wasOfflineBusy = offlineBusy
 
   syncActionButtons()
 }
@@ -673,6 +693,179 @@ function renderActiveRecordingList(s) {
         : null,
     ])
     container.append(card)
+  }
+}
+
+function renderOfflineTasks(s) {
+  const list = $('offlineTaskList')
+  if (!list) return
+  const tasks = s.offlineTasks || []
+  const activeCount = tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'paused').length
+  $('offlineQueueSummary').textContent = activeCount ? `进行中 ${activeCount} 项 · 共 ${tasks.length} 条` : (tasks.length ? `共 ${tasks.length} 条历史记录` : '当前无离线解析任务')
+  list.replaceChildren()
+  if (!tasks.length) {
+    list.append(el('p', {className: 'muted-empty', text: '暂无离线解析任务。在工作台点击「云课堂快速生成笔记」或「本地视频导入」即可加入队列。'}))
+    return
+  }
+  const statusMap = {
+    queued: ['排队中', 'info'],
+    running: ['处理中', 'running'],
+    paused: ['已暂停', 'warn'],
+    completed: ['已完成', 'completed'],
+    failed: ['失败', 'failed'],
+    cancelled: ['已取消', 'warn'],
+    interrupted: ['异常中断（可续传）', 'warn'],
+  }
+  const modeMap = {fast_text: '极速文字', full_multimedia: '完整图文', assets_only: '仅保存素材'}
+  const stageSym = {done: '✓', running: '●', pending: '○', skipped: '–', failed: '✕'}
+
+  for (const t of tasks.slice(0, 12)) {
+    const [lbl, cls] = statusMap[t.status] || [t.status, '']
+    const actions = []
+    if (t.status === 'running' || t.status === 'queued') {
+      actions.push(el('button', {
+        className: 'btn-secondary btn-sm', text: '暂停',
+        onClick: () => api('offline-task-pause', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
+      }))
+      actions.push(el('button', {
+        className: 'btn-danger-ghost btn-sm', text: '取消',
+        onClick: () => api('offline-task-cancel', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
+      }))
+    } else if (t.status === 'paused') {
+      actions.push(el('button', {
+        className: 'btn-primary btn-sm', text: '恢复',
+        onClick: () => api('offline-task-resume', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
+      }))
+      actions.push(el('button', {
+        className: 'btn-danger-ghost btn-sm', text: '取消',
+        onClick: () => api('offline-task-cancel', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
+      }))
+    } else if (t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted') {
+      actions.push(el('button', {
+        className: 'btn-primary btn-sm', text: '断点重试',
+        onClick: () => api('offline-task-retry', {taskId: t.taskId}).then(() => { toast('已从最近完成阶段继续'); return pollNow() }).catch(err => toast(err, 'error')),
+      }))
+      if (t.fallbackRealtimeSuggested) {
+        actions.push(el('button', {
+          className: 'btn-secondary btn-sm', text: '改用实时后台挂课',
+          onClick: () => { navigate('dashboard'); setDashboardEntry('realtime') },
+        }))
+      }
+    }
+    if (t.status === 'completed' && t.sessionId) {
+      actions.push(el('button', {
+        className: 'btn-primary btn-sm', text: '打开阅读器',
+        onClick: () => openSessionInReader(t.sessionId),
+      }))
+    }
+
+    const stageRows = (t.stages || []).map(st => el('div', {className: `stage-row ${st.status}`}, [
+      el('span', {className: 'st-sym', text: stageSym[st.status] || '○'}),
+      el('span', {text: st.label}),
+      el('span', {className: 'st-pct', text: st.status === 'skipped' ? '跳过' : st.status === 'done' ? '100%' : st.status === 'running' ? `${Math.round(st.progress || 0)}%` : ''}),
+    ]))
+
+    let dlLine = ''
+    if (t.download && t.download.bytesTotal > 0 && t.status === 'running') {
+      dlLine = `下载 ${formatBytes(t.download.bytesDone)} / ${formatBytes(t.download.bytesTotal)} · ${formatBytes(t.download.speedBps || 0)}/s`
+        + (t.download.etaSeconds != null ? ` · 预计剩余 ${Math.ceil(t.download.etaSeconds)} 秒` : '')
+    }
+    const activeDetail = (t.stages || []).find(st => st.status === 'running')?.detail || ''
+
+    list.append(el('div', {className: 'task-item'}, [
+      el('div', {className: 'task-item-head'}, [
+        el('div', {className: 'inline-gap'}, [
+          el('strong', {text: t.course || '离线课程'}),
+          el('span', {className: `badge ${cls}`, text: lbl}),
+          el('span', {className: 'tag-subtle', text: modeMap[t.mode] || t.mode}),
+          t.timeRanges ? el('span', {className: 'tag-subtle', text: '自定义区间'}) : null,
+        ]),
+        el('div', {className: 'inline-gap'}, actions),
+      ]),
+      el('div', {className: 'stage-checklist'}, stageRows),
+      dlLine ? el('p', {className: 'hint-text mt-6', text: dlLine}) : null,
+      activeDetail ? el('p', {className: 'hint-text mt-6', text: activeDetail}) : null,
+      t.error ? el('p', {className: 'hint-text mt-6', text: t.error}) : null,
+    ]))
+  }
+}
+
+function renderResourcePolicySummary(pol) {
+  if (!pol) return
+  state.resourcePolicy = pol
+  if ($('policyActiveBadge')) $('policyActiveBadge').textContent = `${pol.name}（网络 ${pol.netConcurrency} / CPU ${pol.cpuConcurrency} / AI ${pol.aiConcurrency}）`
+  if ($('policyActiveDesc')) $('policyActiveDesc').textContent = `${pol.description} · ASR ${pol.asrThreads} 线程 · 队列上限 ${pol.queueSize}`
+  for (const btn of qsa('#policySelector .seg-btn')) {
+    btn.classList.toggle('active', btn.dataset.policy === pol.id)
+  }
+  if ($('policyNetConc') && document.activeElement !== $('policyNetConc')) $('policyNetConc').value = pol.netConcurrency
+  if ($('policyCpuConc') && document.activeElement !== $('policyCpuConc')) $('policyCpuConc').value = pol.cpuConcurrency
+  if ($('policyAiConc') && document.activeElement !== $('policyAiConc')) $('policyAiConc').value = pol.aiConcurrency
+}
+
+function setDashboardEntry(entry) {
+  state.dashEntry = entry
+  for (const card of qsa('#dashEntryHero .entry-card')) {
+    card.classList.toggle('active', card.dataset.entry === entry)
+  }
+  const isRealtime = entry === 'realtime'
+  $('offlineComposerPanel').hidden = isRealtime
+  $('dashRealtimeGrid').hidden = !isRealtime
+  $('offCloudSourceBar').hidden = entry !== 'cloud_offline'
+  $('offLocalSourceBar').hidden = entry !== 'local_mp4'
+  $('offBrowserOpenBtn').hidden = entry !== 'cloud_offline'
+  $('offDetectTracksBtn').hidden = entry !== 'cloud_offline'
+  $('offFallbackBanner').hidden = true
+  $('offDuplicateBanner').hidden = true
+  if (entry === 'cloud_offline') {
+    $('offComposerTitle').textContent = '云课堂快速生成笔记（离线高速解析）'
+    $('offComposerDesc').textContent = '仅需确认课程名、处理模式与笔记模板即可开始；高级机位、时间段与采样参数按需展开。'
+  } else if (entry === 'local_mp4') {
+    $('offComposerTitle').textContent = '本地 MP4 导入与高速离线解析'
+    $('offComposerDesc').textContent = '支持单文件或批量导入，本机路径直读免复制，支持多机位时间对齐与智能缓存复用。'
+  }
+  refreshModeRecommendation().catch(() => {})
+}
+
+function updateOfflineModeUI() {
+  const mode = $('offMode').value
+  $('offAssetsGroup').hidden = mode !== 'assets_only'
+  $('offTemplate').disabled = mode === 'assets_only'
+  $('offPrivacyNote').textContent = mode === 'assets_only'
+    ? '仅保存素材模式：全程本机运行，绝不调用任何付费 AI 模型，稍后可随时生成笔记。'
+    : '默认本机解码与 SenseVoice 离线转写；仅向已确认对话模型发送整理所需文本。'
+  renderRecommendHint()
+}
+
+function renderRecommendHint() {
+  const rec = state.offlineRecommendation
+  const hint = $('offRecHint')
+  if (!hint) return
+  if (!rec || !rec.modes) {
+    hint.textContent = '处理耗时估算：暂无法估算（完成一次处理后将基于本机实测速度估算）'
+    return
+  }
+  const chosen = rec.modes.find(m => m.id === $('offMode').value) || rec.modes[0]
+  hint.textContent = `${chosen.name} · 预计耗时：${chosen.estimateLabel} · ${chosen.features}`
+}
+
+async function refreshModeRecommendation(extra = {}) {
+  try {
+    const rec = await api('recommend-mode', extra)
+    state.offlineRecommendation = rec
+    renderRecommendHint()
+  } catch {}
+}
+
+function populateCameraSelectors(tracks) {
+  state.offlineTracks = tracks || []
+  for (const selId of ['offAudioSource', 'offSlideSource']) {
+    const sel = $(selId)
+    sel.replaceChildren(new Option('自动识别', 'auto'))
+    tracks.forEach((tr, i) => {
+      const tag = tr.label || `视频 ${i + 1} (${tr.width || '?'}×${tr.height || '?'})`
+      sel.add(new Option(tag, tr.key))
+    })
   }
 }
 
@@ -825,6 +1018,7 @@ function syncCourseNameFromTab(tabId) {
     const clean = tab.title.replace(/[\\/]/g, ' · ').slice(0, 80)
     $('dashCourse').value = clean
     $('taskCourse').value = clean
+    if ($('offCourse') && !$('offCourse').value.trim()) $('offCourse').value = clean
   }
 }
 
@@ -837,8 +1031,9 @@ function renderTabs({tabs, portal}) {
     $(id).hidden = hideHint
     $(id).textContent = msg
   }
-  for (const selId of ['dashBrowserTab', 'taskBrowserTab']) {
+  for (const selId of ['dashBrowserTab', 'taskBrowserTab', 'offCloudTab']) {
     const sel = $(selId)
+    if (!sel) continue
     if (document.activeElement === sel && state.tabMap.has(sel.value)) continue
     sel.replaceChildren(new Option(tabs?.length ? '请选择录播课程标签页…' : '等待在专用浏览器中打开录播课…', ''))
     for (const t of (tabs || [])) sel.add(new Option(t.title, t.id))
@@ -1312,12 +1507,158 @@ function renderReader(options = {}) {
   // Right Inspector: Emphasis
   renderReaderEmphasis(s)
   // Right Inspector: Reference
-  $('readerReferenceBox').textContent = s.referenceText || '暂无课件补充文字。可在「编辑 · 版本 · 导出 → 课件/OCR 补充文本」中粘贴讲义内容。'
+  $('readerReferenceBox').textContent = s.referenceText || '暂无课件/OCR 补充文字。可在「编辑 · 版本 · 导出 → 课件/OCR 补充文本」中粘贴讲义内容，或使用「完整图文模式」自动识别 PPT。'
+  // Right Inspector: Filter report
+  renderReaderFilterReport(s)
+  // Local Video Player Dock
+  renderReaderVideoPlayer(s)
 
   if (options.highlightField === 'transcript' || options.highlightTime != null) {
     activateInspectorTab('transcript')
   } else if (options.highlightField === 'ocr') {
     activateInspectorTab('reference')
+  }
+}
+
+function renderReaderVideoPlayer(s) {
+  const media = s.media || {}
+  const toggleBtn = $('readerToggleVideoBtn')
+  const dock = $('readerVideoDock')
+  const video = $('readerVideo')
+  const wrap = $('readerVideoPlayerWrap')
+  const missingBox = $('readerVideoMissingBox')
+  toggleBtn.hidden = false
+  toggleBtn.querySelector('span').textContent = media.available ? '视频联动' : '关联本地视频'
+
+  if (media.available && media.streamUrl) {
+    wrap.hidden = false
+    missingBox.hidden = true
+    $('readerVideoTitle').textContent = `本地视频：${media.fileName || s.course}`
+    if (video.dataset.sid !== s.session_id || !video.src.endsWith(media.streamUrl)) {
+      video.dataset.sid = s.session_id
+      video.src = media.streamUrl
+      const savedPos = Number(localStorage.getItem(`ld_pos_${s.session_id}`)) || Number(media.lastPositionSec || 0)
+      video.onloadedmetadata = () => {
+        if (savedPos > 1 && savedPos < (video.duration || 1e9) - 1) {
+          video.currentTime = savedPos
+        }
+        $('readerVideoClock').textContent = `${formatDuration(video.currentTime || 0)} / ${formatDuration(video.duration || s.duration || 0)}`
+      }
+    }
+    dock.hidden = !state.readerVideoOpen
+  } else {
+    video.pause()
+    video.removeAttribute('src')
+    video.dataset.sid = ''
+    wrap.hidden = true
+    missingBox.hidden = false
+    $('readerVideoMissingText').textContent = media.missing
+      ? `原关联视频（${media.fileName || '本地 MP4'}）已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可在此重新关联本地 MP4：`
+      : '当前课程尚未关联本地 MP4 文件；笔记与逐字稿可正常阅读。如需音画联动回看，可关联本机 MP4：'
+    dock.hidden = !state.readerVideoOpen
+  }
+}
+
+function seekReaderVideo(seconds) {
+  const s = state.currentSession
+  if (!s || seconds == null || !Number.isFinite(seconds)) return
+  const media = s.media || {}
+  if (!media.available) return
+  state.readerVideoOpen = true
+  $('readerVideoDock').hidden = false
+  const video = $('readerVideo')
+  const target = Math.max(0, Number(seconds))
+  if (video.readyState >= 1) {
+    video.currentTime = target
+    video.play().catch(() => {})
+  } else {
+    video.addEventListener('loadedmetadata', () => {
+      video.currentTime = target
+      video.play().catch(() => {})
+    }, {once: true})
+  }
+}
+
+function syncReaderWithVideoTime(curSec) {
+  const s = state.currentSession
+  if (!s) return
+  const video = $('readerVideo')
+  $('readerVideoClock').textContent = `${formatDuration(curSec)} / ${formatDuration(video.duration || s.duration || 0)}`
+
+  // Highlight active transcript line
+  const lines = qsa('.tr-line', $('readerTranscriptList'))
+  let activeLine = null
+  for (const line of lines) {
+    const t = Number(line.dataset.origTime || line.dataset.recordedTime || NaN)
+    if (Number.isFinite(t) && t <= curSec + 0.5) activeLine = line
+    line.classList.remove('playing-now')
+  }
+  if (activeLine) activeLine.classList.add('playing-now')
+
+  // Highlight active PPT slide
+  const cards = qsa('.slide-card', $('readerSlidesList'))
+  let activeCard = null
+  for (const card of cards) {
+    const t = Number(card.dataset.origTime || card.dataset.recordedTime || NaN)
+    if (Number.isFinite(t) && t <= curSec + 0.5) activeCard = card
+    card.classList.remove('playing-now')
+  }
+  const badge = $('readerSyncedSlideBadge')
+  if (activeCard) {
+    activeCard.classList.add('playing-now')
+    badge.hidden = false
+    badge.textContent = `当前 PPT 第 ${activeCard.dataset.page || '?'} 页`
+  } else {
+    badge.hidden = true
+  }
+
+  // Persist position periodically
+  try { localStorage.setItem(`ld_pos_${s.session_id}`, String(Math.floor(curSec))) } catch {}
+  const now = Date.now()
+  if (now - state.lastSavedPosAt > 5000) {
+    state.lastSavedPosAt = now
+    api('session/media-position', {sessionId: s.session_id, positionSec: curSec}).catch(() => {})
+  }
+}
+
+function renderReaderFilterReport(s) {
+  const list = $('readerFilterList')
+  const summary = $('readerFilterSummary')
+  const btnAll = $('readerRestoreAllFilterBtn')
+  if (!list) return
+  list.replaceChildren()
+  const report = s.filterReport
+  const segs = report?.segments || []
+  if (!segs.length) {
+    summary.textContent = report && report.enabled === false ? '本课已关闭智能过滤' : '未跳过任何无效片段'
+    btnAll.hidden = true
+    list.append(el('p', {className: 'muted-empty', text: '没有被跳过的片段（原始视频与时间轴始终完整保留）。'}))
+    return
+  }
+  const activeSkipped = segs.filter(x => !x.restored)
+  summary.textContent = `共识别 ${segs.length} 段（未恢复 ${activeSkipped.length} 段，原始视频未改动）`
+  btnAll.hidden = activeSkipped.length === 0
+  for (const seg of segs) {
+    list.append(el('div', {className: 'tr-line'}, [
+      el('div', {className: 'inline-bar'}, [
+        el('strong', {text: `${seg.label || seg.kind} · ${formatDuration(seg.start)} - ${formatDuration(seg.end)}`}),
+        seg.restored
+          ? el('span', {className: 'badge ok ml-auto', text: '已恢复'})
+          : el('button', {
+              className: 'btn-secondary btn-sm ml-auto',
+              text: '恢复此段',
+              onClick: async () => {
+                try {
+                  await api('session/filter-restore', {sessionId: s.session_id, segmentId: seg.id})
+                  toast('已恢复该片段', 'success')
+                  await openSessionData(s.session_id)
+                  renderReader()
+                } catch (err) { toast(err, 'error') }
+              },
+            }),
+      ]),
+      el('small', {className: 'hint-inline', text: seg.reason || ''}),
+    ]))
   }
 }
 
@@ -1336,9 +1677,15 @@ function renderReaderTranscript(s, highlightTime = null) {
     const rec = seg.recorded_time
     const orig = seg.original_video_time
     const isMatch = highlightTime != null && rec != null && Math.abs(rec - highlightTime) < 2.5
+    const jumpSec = orig != null ? orig : rec
     const row = el('div', {
       className: `tr-line ${isMatch ? 'highlight' : ''}`,
-      dataset: {sourceId: seg.id || '', recordedTime: rec != null ? String(rec) : ''},
+      dataset: {
+        sourceId: seg.id || '',
+        recordedTime: rec != null ? String(rec) : '',
+        origTime: orig != null ? String(orig) : '',
+      },
+      onClick: () => { if (jumpSec != null) seekReaderVideo(jumpSec) },
     }, [
       el('div', {className: 'tr-stamps'}, [
         rec != null ? el('span', {text: `录制 ${formatDuration(rec)}`}) : null,
@@ -1355,26 +1702,40 @@ function renderReaderTranscript(s, highlightTime = null) {
 function renderReaderSlides(s) {
   const list = $('readerSlidesList')
   list.replaceChildren()
-  const frames = s.note?.frames || []
+  const noteFrames = s.note?.frames || []
+  const rawBoards = s.rawBoards || []
+  const frames = noteFrames.length ? noteFrames : rawBoards
   if (!frames.length) {
-    list.append(el('p', {className: 'muted-empty', text: '暂无已整理的 PPT 关键帧（生成笔记后自动收录代表性清晰板书）。'}))
+    list.append(el('p', {className: 'muted-empty', text: '暂无 PPT 关键帧（使用「完整图文模式」或录制模式后将在此展示）。'}))
     return
   }
   frames.forEach((frame, idx) => {
     const recSec = (frame.timestampMs || 0) / 1000
-    const origSec = frame.original_video_time
-    const capText = `PPT 第 ${frame.page_number || idx + 1} 页 · 录制 ${formatDuration(recSec)}`
-      + (origSec != null && Math.abs(origSec - recSec) > 0.5 ? ` · 原视频 ${formatDuration(origSec)}` : '')
-    const src = 'data:image/jpeg;base64,' + frame.jpegBase64
+    const origSec = frame.original_video_time != null ? frame.original_video_time : recSec
+    const capText = `PPT 第 ${frame.page_number || idx + 1} 页 · ${formatDuration(origSec)}`
+    const src = frame.jpegBase64 ? ('data:image/jpeg;base64,' + frame.jpegBase64) : frame.url
     const card = el('div', {
       className: 'slide-card',
-      dataset: {sourceId: frame.id || '', page: String(frame.page_number || idx + 1), recordedTime: String(recSec)},
-      onClick: () => openLightbox(src, capText),
+      dataset: {
+        sourceId: frame.id || '',
+        page: String(frame.page_number || idx + 1),
+        recordedTime: String(recSec),
+        origTime: String(origSec),
+      },
+      onClick: () => {
+        if (s.media?.available) seekReaderVideo(origSec)
+        else openLightbox(src, capText)
+      },
     }, [
       el('img', {src, alt: capText, loading: 'lazy'}),
       el('div', {className: 'slide-caption'}, [
         el('span', {text: `第 ${frame.page_number || idx + 1} 页`}),
-        el('span', {text: origSec != null ? `原视频 ${formatDuration(origSec)}` : `录制 ${formatDuration(recSec)}`}),
+        el('span', {text: formatDuration(origSec)}),
+        el('button', {
+          className: 'text-btn',
+          text: '大图',
+          onClick: e => { e.stopPropagation(); openLightbox(src, capText) },
+        }),
       ]),
     ])
     list.append(card)
@@ -1464,6 +1825,8 @@ function jumpToCitation(raw) {
     if (target) {
       target.classList.add('highlight')
       target.scrollIntoView({behavior: 'smooth', block: 'center'})
+      const ts = Number(target.dataset.origTime || target.dataset.recordedTime || NaN)
+      if (Number.isFinite(ts)) seekReaderVideo(ts)
     }
     return
   }
@@ -1479,6 +1842,7 @@ function jumpToCitation(raw) {
     sec = (Number(clockMatch[1] || 0) * 3600) + Number(clockMatch[2]) * 60 + Number(clockMatch[3])
   }
   highlightTranscriptTarget(sourceId, sec)
+  if (sec != null) seekReaderVideo(sec)
 }
 
 function openLightbox(src, caption) {
@@ -1877,7 +2241,18 @@ function renderStorageStats(storage) {
   const grid = $('storageStatsGrid')
   grid.replaceChildren()
   const cats = storage.categories || {}
-  const cells = [
+  const isDetailed = 'originalVideos' in cats
+  const cells = isDetailed ? [
+    ['磁盘可用空间', formatBytes(storage.freeBytes)],
+    ['原始视频（受保护）', formatBytes(cats.originalVideos || 0)],
+    ['下载视频', formatBytes(cats.downloadedVideos || 0)],
+    ['音频缓存 (WAV)', formatBytes(cats.audioCache || 0)],
+    ['PPT 图片 (JPG)', formatBytes(cats.slideImages || 0)],
+    ['OCR 与逐字稿', formatBytes(cats.ocrTranscripts || 0)],
+    ['AI 笔记与版本', formatBytes(cats.aiNotes || 0)],
+    ['本地模型', formatBytes(cats.localModels || 0)],
+    ['临时文件', formatBytes(cats.tempFiles || 0)],
+  ] : [
     ['磁盘可用空间', formatBytes(storage.freeBytes)],
     ['课程录音 (WAV)', formatBytes(cats.audio || 0)],
     ['PPT 关键帧 (JPG)', formatBytes(cats.screenshots || 0)],
@@ -1891,6 +2266,75 @@ function renderStorageStats(storage) {
       el('strong', {text: val}),
     ]))
   }
+  if (isDetailed) {
+    if ($('storageVideosDirInput') && document.activeElement !== $('storageVideosDirInput')) {
+      $('storageVideosDirInput').value = storage.videosDir || ''
+    }
+    const perBox = $('storagePerCourseList')
+    if (perBox) {
+      perBox.replaceChildren()
+      const rows = storage.perCourse || []
+      if (!rows.length) {
+        perBox.append(el('p', {className: 'muted-empty', text: '暂无课程存储记录。'}))
+      } else {
+        for (const r of rows) {
+          const btns = []
+          if (r.audioBytes > 0) {
+            btns.push(el('button', {
+              className: 'btn-secondary btn-sm',
+              text: '清音频缓存',
+              onClick: async () => {
+                try {
+                  const res = await api('storage-clean-cache', {sessionId: r.sessionId, cleanAudio: true, cleanSlides: false})
+                  toast(`已清理音频缓存，释放 ${formatBytes(res.bytesFreed)}（笔记已保留）`, 'success')
+                  await loadStorageDetail()
+                } catch (err) { toast(err, 'error') }
+              },
+            }))
+          }
+          if (r.hasDownloadedVideo) {
+            btns.push(el('button', {
+              className: 'btn-danger-ghost btn-sm',
+              text: '删除下载视频',
+              onClick: () => openConfirmModal(
+                '确认删除下载的视频？',
+                `将仅删除《${r.course}》的云端下载视频（释放 ${formatBytes(r.downloadedVideoBytes)}）。已生成的 AI 笔记、逐字稿和 PPT 均会完整保留。`,
+                async () => {
+                  const res = await api('session/media-delete-downloaded', {sessionId: r.sessionId, confirmed: true})
+                  toast(res.message || '已删除下载视频', 'success')
+                  await loadStorageDetail()
+                },
+              ),
+            }))
+          }
+          perBox.append(el('div', {className: 'task-item'}, [
+            el('div', {className: 'task-item-head'}, [
+              el('div', {className: 'inline-gap'}, [
+                el('strong', {text: r.course}),
+                el('span', {className: 'badge', text: formatBytes(r.totalBytes)}),
+                r.hasOriginalVideo ? el('span', {className: 'tag-subtle', text: '含受保护原始视频'}) : null,
+              ]),
+              el('div', {className: 'inline-gap'}, btns),
+            ]),
+            el('p', {
+              className: 'hint-text',
+              text: `笔记 ${formatBytes(r.noteBytes)} · 逐字稿/OCR ${formatBytes(r.transcriptOcrBytes)} · PPT ${formatBytes(r.slideBytes)} · 音频 ${formatBytes(r.audioBytes)}`
+                + (r.downloadedVideoBytes ? ` · 下载视频 ${formatBytes(r.downloadedVideoBytes)}` : '')
+                + (r.originalVideoBytes ? ` · 原始视频 ${formatBytes(r.originalVideoBytes)}` : ''),
+            }),
+          ]))
+        }
+      }
+    }
+  }
+}
+
+async function loadStorageDetail() {
+  try {
+    const detail = await api('storage-detail')
+    state.storageDetail = detail
+    renderStorageStats(detail)
+  } catch (err) { toast(err, 'error') }
 }
 
 function renderDiagnostics(report, targetId = 'diagnosticsResult') {
@@ -2000,8 +2444,9 @@ function syncOnboardingStep() {
 // Init & Event Wiring
 // ------------------------------------------------------------------
 function populateTemplateSelects() {
-  for (const selId of ['setNoteTemplate', 'genTemplate']) {
+  for (const selId of ['setNoteTemplate', 'genTemplate', 'offTemplate']) {
     const sel = $(selId)
+    if (!sel) continue
     const prev = sel.value
     sel.replaceChildren()
     for (const tpl of state.templates) sel.add(new Option(`${tpl.name} (${tpl.id})`, tpl.id))
@@ -2017,6 +2462,7 @@ function applyInitPayload(data) {
   state.templates = data.templates || []
   if (data.preferences) state.preferences = {...state.preferences, ...data.preferences}
   if (data.modelStatus) renderLocalModels(data.modelStatus)
+  if (data.resourcePolicy?.active) renderResourcePolicySummary(data.resourcePolicy.active)
 
   applyTheme(state.preferences.theme || 'system')
   populateTemplateSelects()
@@ -2124,6 +2570,283 @@ function bindEvents() {
   for (const btn of qsa('[data-close-modal]')) {
     btn.addEventListener('click', () => $(btn.dataset.closeModal).close())
   }
+
+  // Dashboard 3-entry offline-first workflow controls
+  for (const card of qsa('#dashEntryHero .entry-card')) {
+    card.addEventListener('click', () => setDashboardEntry(card.dataset.entry))
+  }
+  $('offMode').addEventListener('change', updateOfflineModeUI)
+  $('offBrowserOpenBtn').addEventListener('click', () => openBrowserFn())
+  $('offSwitchRealtimeBtn').addEventListener('click', () => setDashboardEntry('realtime'))
+  $('offCloudTab').addEventListener('change', e => {
+    state.selectedTab = e.target.value
+    $('dashBrowserTab').value = $('taskBrowserTab').value = state.selectedTab
+    syncCourseNameFromTab(state.selectedTab)
+  })
+  $('offDetectTracksBtn').addEventListener('click', async () => {
+    const tabId = $('offCloudTab').value
+    if (!tabId) return toast('请先打开云课堂并选中录播课标签页', 'warning')
+    $('offTrackSummary').textContent = '正在只读检测云课堂 MP4 机位…'
+    $('offFallbackBanner').hidden = true
+    try {
+      const res = await api('offline-tracks', {tabId})
+      state.offlineRecommendation = res.recommendation
+      renderRecommendHint()
+      if (!res.supported) {
+        $('offTrackSummary').textContent = '不支持离线解析'
+        $('offFallbackText').textContent = res.reason || '当前课程页不支持离线 MP4 解析，请改用实时后台挂课。'
+        $('offFallbackBanner').hidden = false
+        populateCameraSelectors([])
+        return
+      }
+      populateCameraSelectors(res.tracks || [])
+      $('offTrackSummary').textContent = `检测到 ${res.tracks.length} 路授权 MP4 · ${(res.multicam?.notes || [])[0] || ''}`
+      toast(`检测到 ${res.tracks.length} 路可离线解析视频`, 'success')
+    } catch (err) {
+      $('offTrackSummary').textContent = err.message
+      toast(err, 'error')
+    }
+  })
+
+  $('offPickLocalFileBtn').addEventListener('click', () => $('offLocalFileInput').click())
+  $('offLocalFileInput').addEventListener('change', () => {
+    const files = [...($('offLocalFileInput').files || [])]
+    state.offlineLocalFiles = files
+    if (!files.length) return
+    $('offLocalPathInput').value = ''
+    state.offlineLocalPaths = []
+    if (!$('offCourse').value.trim()) $('offCourse').value = files[0].name.replace(/\.mp4$/i, '').slice(0, 80)
+    $('offLocalSummary').textContent = files.length === 1
+      ? `已选择本地文件：${files[0].name} (${formatBytes(files[0].size)})`
+      : `已批量选择 ${files.length} 个本地 MP4 文件（将按队列依次解析）`
+    api('storage-estimate', {mode: $('offMode').value, fileSize: files.reduce((a, f) => a + f.size, 0), keepVideo: true})
+      .then(est => { $('offCapacityHint').textContent = `预估需空间 ${formatBytes(est.estimatedBytes)} · ${est.sufficient ? '空间充足' : '空间偏紧'}` })
+      .catch(() => {})
+  })
+
+  $('offProbeLocalBtn').addEventListener('click', async () => {
+    const raw = $('offLocalPathInput').value.trim()
+    if (!raw) return toast('请输入本机 MP4 完整路径', 'warning')
+    const paths = raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean)
+    try {
+      const res = await api('offline-probe-local', {paths, mode: $('offMode').value})
+      state.offlineLocalPaths = paths
+      state.offlineLocalFiles = []
+      populateCameraSelectors(res.multicam?.tracks || [])
+      state.offlineRecommendation = res.recommendation
+      renderRecommendHint()
+      if (res.capacityEstimate) {
+        $('offCapacityHint').textContent = `预估需空间 ${formatBytes(res.capacityEstimate.estimatedBytes)} · ${res.capacityEstimate.sufficient ? '磁盘充足' : '磁盘空间不足'}`
+      }
+      $('offLocalSummary').textContent = (res.multicam?.notes || []).join(' ')
+      if (!$('offCourse').value.trim() && res.multicam?.tracks?.[0]?.fileName) {
+        $('offCourse').value = res.multicam.tracks[0].fileName.replace(/\.mp4$/i, '').slice(0, 80)
+      }
+      const dupBox = $('offDuplicateBanner')
+      if (res.duplicates?.length) {
+        dupBox.hidden = false
+        const d = res.duplicates[0]
+        dupBox.replaceChildren(
+          el('span', {text: `检测到同一视频已有记录《${d.course}》，可直接打开复用缓存：`}),
+          el('button', {className: 'btn-secondary btn-sm', text: '打开已有记录', onClick: () => openSessionInReader(d.sessionId)}),
+        )
+      } else {
+        dupBox.hidden = true
+      }
+      toast('本地视频探测完成', 'success')
+    } catch (err) { toast(err, 'error') }
+  })
+
+  $('offStartBtn').addEventListener('click', async () => {
+    const mode = $('offMode').value
+    const course = $('offCourse').value.trim()
+    if (!course) return toast('请填写课程名称', 'warning')
+    const common = {
+      course,
+      mode,
+      preset: $('offPreset').value || 'general',
+      templateId: $('offTemplate').value || state.config?.noteTemplate || 'standard',
+      timeRanges: $('offTimeRanges').value.trim() || null,
+      slideOffsetSec: Number($('offSlideOffset').value || 0),
+      slideInterval: Number($('offSlideInterval').value || 3),
+      slideDiffThreshold: Number($('offSlideDiff').value || 0.02),
+      enableOcr: $('offEnableOcr').checked,
+      enableFilter: $('offEnableFilter').checked,
+      vision: $('offVision').checked,
+      keepVideo: $('offKeepVideo').checked,
+      assets: {
+        audio: $('offAssetAudio').checked,
+        transcript: $('offAssetTranscript').checked,
+        slides: $('offAssetSlides').checked,
+        ocr: $('offAssetOcr').checked,
+      },
+      ...(mode !== 'assets_only' ? destinationPayload() : {}),
+    }
+    try {
+      if (state.dashEntry === 'cloud_offline') {
+        const tabId = $('offCloudTab').value
+        if (!tabId) return toast('请先打开云课堂并选择录播课标签页', 'warning')
+        await api('offline-enqueue', {
+          ...common,
+          sourceKind: 'cloud',
+          tabId,
+          audioTrackKey: $('offAudioSource').value || 'auto',
+          slideTrackKey: $('offSlideSource').value || 'auto',
+        })
+        toast(`已加入离线解析队列：《${course}》`, 'success')
+        navigate('tasks')
+        await pollNow()
+      } else if (state.dashEntry === 'local_mp4') {
+        if (state.offlineLocalFiles.length > 0) {
+          for (const f of state.offlineLocalFiles) {
+            const cName = state.offlineLocalFiles.length === 1 ? course : `${course} · ${f.name.replace(/\.mp4$/i, '')}`.slice(0, 90)
+            const res = await fetch('/api/offline-upload', {
+              method: 'POST',
+              body: f,
+              headers: {'X-Lecture': '1', 'X-Video': encodeURIComponent(JSON.stringify({...common, course: cName}))},
+            })
+            const body = await res.json()
+            if (!res.ok) throw new Error(body.error || '上传入队失败')
+          }
+          state.offlineLocalFiles = []
+          toast('本地视频已加入离线解析队列', 'success')
+          navigate('tasks')
+          await pollNow()
+        } else {
+          const raw = $('offLocalPathInput').value.trim()
+          const paths = raw ? raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean) : state.offlineLocalPaths
+          if (!paths.length) return toast('请选择本地 MP4 或输入本机文件路径', 'warning')
+          const aSel = $('offAudioSource').value
+          const sSel = $('offSlideSource').value
+          const pickPath = sel => {
+            const m = /^local-(\d+)$/.exec(sel || '')
+            return m ? (paths[Number(m[1]) - 1] || paths[0]) : paths[0]
+          }
+          await api('offline-enqueue', {
+            ...common,
+            sourceKind: 'local',
+            audioFilePath: pickPath(aSel),
+            slideFilePath: pickPath(sSel),
+          })
+          toast(`已开始本地直读解析：《${course}》`, 'success')
+          navigate('tasks')
+          await pollNow()
+        }
+      }
+    } catch (err) { toast(err, 'error') }
+  })
+
+  // Resource Policy buttons
+  for (const btn of qsa('#policySelector .seg-btn')) {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await api('resource-policy', {policyId: btn.dataset.policy})
+        renderResourcePolicySummary(res.active)
+        toast(`已切换至${res.active.name}`, 'success')
+      } catch (err) { toast(err, 'error') }
+    })
+  }
+  $('applyPolicyConcBtn').addEventListener('click', async () => {
+    try {
+      const res = await api('resource-policy', {
+        netConcurrency: Number($('policyNetConc').value),
+        cpuConcurrency: Number($('policyCpuConc').value),
+        aiConcurrency: Number($('policyAiConc').value),
+      })
+      renderResourcePolicySummary(res.active)
+      toast('并发限制已更新并生效', 'success')
+    } catch (err) { toast(err, 'error') }
+  })
+
+  // Reader Local Video Player & Filter Restore events
+  $('readerToggleVideoBtn').addEventListener('click', () => {
+    state.readerVideoOpen = !state.readerVideoOpen
+    if (state.currentSession) renderReaderVideoPlayer(state.currentSession)
+  })
+  $('readerCollapseVideoBtn').addEventListener('click', () => {
+    state.readerVideoOpen = false
+    $('readerVideoDock').hidden = true
+  })
+  $('readerSplitToggleBtn').addEventListener('click', () => {
+    state.readerVideoSplit = !state.readerVideoSplit
+    $('readerShell').classList.toggle('split-video', state.readerVideoSplit)
+    $('readerSplitToggleBtn').textContent = state.readerVideoSplit ? '退出分栏' : '分栏阅读'
+  })
+  $('readerVideoRate').addEventListener('change', e => {
+    $('readerVideo').playbackRate = Number(e.target.value) || 1
+  })
+  $('readerVideo').addEventListener('timeupdate', e => {
+    syncReaderWithVideoTime(e.target.currentTime || 0)
+  })
+  $('readerRelinkVideoBtn').addEventListener('click', async () => {
+    const s = state.currentSession
+    if (!s) return
+    const filePath = $('readerRelinkPathInput').value.trim()
+    if (!filePath) return toast('请输入本地 MP4 文件完整路径', 'warning')
+    try {
+      await api('session/media-link', {sessionId: s.session_id, filePath})
+      $('readerRelinkPathInput').value = ''
+      toast('本地视频已重新关联', 'success')
+      await openSessionData(s.session_id)
+      state.readerVideoOpen = true
+      renderReader()
+    } catch (err) { toast(err, 'error') }
+  })
+  $('readerRestoreAllFilterBtn').addEventListener('click', async () => {
+    const s = state.currentSession
+    if (!s) return
+    try {
+      await api('session/filter-restore', {sessionId: s.session_id, restoreAll: true})
+      toast('已恢复全部被过滤片段', 'success')
+      await openSessionData(s.session_id)
+      renderReader()
+    } catch (err) { toast(err, 'error') }
+  })
+  $('readerReprocessBtn').addEventListener('click', async () => {
+    const s = state.currentSession
+    if (!s) return
+    try {
+      await api('offline-reprocess', {
+        sessionId: s.session_id,
+        course: s.course,
+        mode: 'full_multimedia',
+        templateId: state.config?.noteTemplate || 'standard',
+        ...destinationPayload(),
+      })
+      toast(`已发起增量重算：《${s.course}》（将自动复用已有有效缓存）`, 'success')
+      navigate('tasks')
+      await pollNow()
+    } catch (err) { toast(err, 'error') }
+  })
+
+  // Storage Detail & Cleanup actions
+  $('refreshStorageDetailBtn').addEventListener('click', loadStorageDetail)
+  $('cleanTempFilesBtn').addEventListener('click', async () => {
+    try {
+      const res = await api('storage-clean-temp')
+      toast(`已清理 ${res.filesRemoved} 个临时文件，释放 ${formatBytes(res.bytesFreed)}`, 'success')
+      await loadStorageDetail()
+    } catch (err) { toast(err, 'error') }
+  })
+  $('cleanAudioCacheBtn').addEventListener('click', () => {
+    openConfirmModal(
+      '确认清理可再生音频缓存？',
+      '将清理非活跃课程的 WAV 音频缓存以释放磁盘空间。原始视频、下载视频、逐字稿、PPT 和 AI 笔记均不会受影响。',
+      async () => {
+        const res = await api('storage-clean-cache', {cleanAudio: true, cleanSlides: false})
+        toast(`已清理 ${res.filesRemoved} 个音频缓存，释放 ${formatBytes(res.bytesFreed)}`, 'success')
+        await loadStorageDetail()
+      },
+    )
+  })
+  $('saveStorageDirBtn').addEventListener('click', async () => {
+    try {
+      const detail = await api('storage-set-dir', {videosDir: $('storageVideosDirInput').value.trim()})
+      state.storageDetail = detail
+      renderStorageStats(detail)
+      toast('资料保存目录已更新', 'success')
+    } catch (err) { toast(err, 'error') }
+  })
 
   // Dashboard shortcuts & quick recording
   $('dashGoTasks').addEventListener('click', () => navigate('tasks'))
@@ -2799,6 +3522,7 @@ function bindEvents() {
 function activateSettingsTab(name) {
   for (const b of qsa('#settingsSubNav .snav-item')) b.classList.toggle('active', b.dataset.stab === name)
   for (const p of qsa('.stab-pane')) p.classList.toggle('active', p.id === 'stab-' + name)
+  if (name === 'storage') loadStorageDetail().catch(() => {})
 }
 
 async function boot() {
@@ -2809,11 +3533,14 @@ async function boot() {
   bindEvents()
   try {
     const data = await reloadInit()
-    for (const selId of ['dashPreset', 'taskPreset', 'screenPreset', 'importPreset']) {
+    for (const selId of ['dashPreset', 'taskPreset', 'screenPreset', 'importPreset', 'offPreset']) {
       const sel = $(selId)
+      if (!sel) continue
       sel.replaceChildren()
       for (const [id, label] of Object.entries(data.presets || {})) sel.add(new Option(label, id))
     }
+    setDashboardEntry('cloud_offline')
+    updateOfflineModeUI()
     await refreshLibrary()
     refreshWindows().catch(() => {})
     pollLoop()

@@ -255,7 +255,173 @@
             </div>
           </div>
 
-          <div class="dash-grid">
+          <!-- Three Primary Workflow Entries (Offline-First) -->
+          <div class="entry-hero mt-16" id="dashEntryHero">
+            <button class="entry-card active" data-entry="cloud_offline" id="entryCloudOfflineBtn">
+              <div class="entry-card-top">
+                <span class="badge accent">推荐 · 极速</span>
+                <svg class="icon accent"><use href="#ic-spark"/></svg>
+              </div>
+              <strong>云课堂快速生成笔记</strong>
+              <small>授权 MP4 离线高速解析，音频优先 + 稀疏 PPT 采样，无需实时挂机等待</small>
+            </button>
+            <button class="entry-card" data-entry="local_mp4" id="entryLocalMp4Btn">
+              <div class="entry-card-top">
+                <span class="badge">离线直读</span>
+                <svg class="icon"><use href="#ic-video"/></svg>
+              </div>
+              <strong>本地视频导入</strong>
+              <small>支持单个或批量导入本地 MP4、多机位对齐、自定义时间段与智能缓存复用</small>
+            </button>
+            <button class="entry-card" data-entry="realtime" id="entryRealtimeBtn">
+              <div class="entry-card-top">
+                <span class="badge">兼容模式</span>
+                <svg class="icon"><use href="#ic-record"/></svg>
+              </div>
+              <strong>实时后台挂课</strong>
+              <small>不支持离线解析或受保护课程时使用，完整保留单课 WASAPI 与实验性多课录制</small>
+            </button>
+          </div>
+
+          <!-- Streamlined Offline Processing Composer (Default View) -->
+          <div class="panel mt-16" id="offlineComposerPanel">
+            <div class="panel-head">
+              <div>
+                <h2 id="offComposerTitle">云课堂快速生成笔记（离线高速解析）</h2>
+                <p class="panel-desc" id="offComposerDesc">仅需确认课程名、处理模式与笔记模板即可开始；高级机位、时间段与采样参数按需展开。</p>
+              </div>
+              <div class="inline-gap">
+                <button class="btn-secondary btn-sm" id="offBrowserOpenBtn">
+                  <svg class="icon"><use href="#ic-browser"/></svg>
+                  <span>打开云课堂</span>
+                </button>
+                <button class="btn-secondary btn-sm" id="offDetectTracksBtn">检测离线机位</button>
+              </div>
+            </div>
+
+            <!-- Cloud Tab Picker (shown in cloud_offline entry) -->
+            <div class="inline-bar mt-10" id="offCloudSourceBar">
+              <select id="offCloudTab" class="flex-1" aria-label="选择云课堂课程标签页">
+                <option value="">等待在专用浏览器中打开已授权录播课…</option>
+              </select>
+              <span class="hint-inline" id="offTrackSummary">点击「检测离线机位」只读检查 MP4 与多机位</span>
+            </div>
+
+            <!-- Local MP4 Picker (shown in local_mp4 entry) -->
+            <div class="mt-10" id="offLocalSourceBar" hidden>
+              <div class="inline-bar">
+                <input id="offLocalFileInput" type="file" accept=".mp4,video/mp4" multiple hidden>
+                <button class="btn-secondary btn-sm" id="offPickLocalFileBtn">
+                  <svg class="icon"><use href="#ic-video"/></svg>
+                  <span>选择本地 MP4（可多选批量）</span>
+                </button>
+                <input id="offLocalPathInput" class="flex-1" placeholder="或粘贴本机 MP4 完整路径（直读免复制；多机位用 ; 分隔，如 C:\cam1.mp4;C:\cam2.mp4）">
+                <button class="btn-secondary btn-sm" id="offProbeLocalBtn">检测本地视频</button>
+              </div>
+              <p class="hint-text" id="offLocalSummary"></p>
+            </div>
+
+            <!-- Explicit Incompatibility Banner (never silent fallback) -->
+            <div class="warning-callout mt-10" id="offFallbackBanner" hidden>
+              <div class="inline-bar">
+                <span id="offFallbackText" class="flex-1"></span>
+                <button class="btn-secondary btn-sm" id="offSwitchRealtimeBtn">切换至实时后台挂课</button>
+              </div>
+            </div>
+
+            <!-- Duplicate Fingerprint Notice -->
+            <div class="info-callout mt-10" id="offDuplicateBanner" hidden></div>
+
+            <!-- Concise Default Fields: Course + Mode + Template + Start -->
+            <div class="form-grid mt-12">
+              <div class="field span-2">
+                <label for="offCourse">课程名称</label>
+                <input id="offCourse" maxlength="100" placeholder="例如：药理学 · 第八周">
+              </div>
+              <div class="field">
+                <label for="offMode">处理模式</label>
+                <select id="offMode">
+                  <option value="fast_text" selected>极速文字模式（推荐 · 音频优先）</option>
+                  <option value="full_multimedia">完整图文模式（含 PPT + OCR）</option>
+                  <option value="assets_only">仅保存素材模式（不调用付费模型）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="offTemplate">笔记模板</label>
+                <select id="offTemplate"></select>
+              </div>
+            </div>
+
+            <!-- Smart Mode Recommendation Strip (honest historical data only) -->
+            <div class="rec-strip mt-10" id="offRecommendStrip">
+              <span class="hint-inline" id="offRecHint">处理耗时估算：暂无足够历史数据（暂无法估算）</span>
+              <span class="hint-inline ml-auto" id="offCapacityHint"></span>
+            </div>
+
+            <!-- Assets-only granular checkboxes -->
+            <div class="inline-bar mt-10" id="offAssetsGroup" hidden>
+              <span class="hint-inline">保存素材项：</span>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetAudio" checked> 音频 WAV</label>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetTranscript" checked> 本地逐字稿</label>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetSlides" checked> PPT 关键帧</label>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetOcr"> 本地 OCR</label>
+            </div>
+
+            <!-- Collapsible Advanced Options -->
+            <details class="adv-details mt-12" id="offAdvancedDetails">
+              <summary>高级选项（多机位来源、自定义时间段、关键帧 / OCR 参数、过滤与视频保留）</summary>
+              <div class="form-grid mt-10">
+                <div class="field">
+                  <label for="offAudioSource">音频来源</label>
+                  <select id="offAudioSource">
+                    <option value="auto">自动识别</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="offSlideSource">PPT 画面来源</label>
+                  <select id="offSlideSource">
+                    <option value="auto">自动识别</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="offPreset">学科预设</label>
+                  <select id="offPreset"></select>
+                </div>
+                <div class="field">
+                  <label for="offSlideOffset">多机位时间偏移（秒）</label>
+                  <input id="offSlideOffset" type="number" step="0.5" value="0" placeholder="0">
+                </div>
+                <div class="field span-2">
+                  <label for="offTimeRanges">自定义处理时间段（留空为整节课，多段用逗号分隔）</label>
+                  <input id="offTimeRanges" placeholder="例如：00:10:00 - 00:35:00 或 00:05:00-00:20:00, 00:30:00-00:45:00">
+                </div>
+                <div class="field">
+                  <label for="offSlideInterval">PPT 基础采样间隔（秒）</label>
+                  <input id="offSlideInterval" type="number" min="1" max="30" step="0.5" value="3">
+                </div>
+                <div class="field">
+                  <label for="offSlideDiff">翻页差异阈值 (0.005-0.2)</label>
+                  <input id="offSlideDiff" type="number" min="0.005" max="0.2" step="0.005" value="0.02">
+                </div>
+              </div>
+              <div class="inline-bar mt-10">
+                <label class="checkbox-label compact"><input type="checkbox" id="offEnableOcr" checked> 启用本地 PPT OCR</label>
+                <label class="checkbox-label compact"><input type="checkbox" id="offEnableFilter" checked> 智能过滤课前静音/黑屏/重复（可恢复）</label>
+                <label class="checkbox-label compact"><input type="checkbox" id="offVision"> 完整图文模式附带视觉识图</label>
+                <label class="checkbox-label compact"><input type="checkbox" id="offKeepVideo" checked> 保留下载的本地视频（便于笔记联动播放）</label>
+              </div>
+            </details>
+
+            <div class="inline-bar mt-14">
+              <p class="hint-text flex-1" id="offPrivacyNote">默认本机解码与 SenseVoice 离线转写；仅在非「仅保存素材」模式下向已确认模型发送整理文本。</p>
+              <button class="btn-primary" id="offStartBtn">
+                <svg class="icon"><use href="#ic-spark"/></svg>
+                <span>开始处理</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="dash-grid mt-16" id="dashRealtimeGrid">
             <div class="panel">
               <div class="panel-head">
                 <div>
@@ -370,8 +536,46 @@
 
         <!-- VIEW 2: MULTI-COURSE RECORDING & TASK CENTER -->
         <section class="view" id="view-tasks" data-title="录制与任务中心">
+          <!-- Resource Policy & Concurrency Bar -->
+          <div class="panel mode-strip" id="resourcePolicyPanel">
+            <div class="mode-strip-info">
+              <div class="inline-gap">
+                <strong>资源与并发策略</strong>
+                <span class="badge accent" id="policyActiveBadge">均衡模式</span>
+              </div>
+              <p class="panel-desc" id="policyActiveDesc">实际控制网络下载、CPU 解码/转写与 AI 笔记生成的任务并发及线程上限。</p>
+            </div>
+            <div class="mode-strip-ctrl">
+              <div class="segmented" id="policySelector">
+                <button class="seg-btn" data-policy="eco">节能模式</button>
+                <button class="seg-btn active" data-policy="balanced">均衡模式</button>
+                <button class="seg-btn" data-policy="performance">性能模式</button>
+              </div>
+              <div class="inline-gap mt-8">
+                <label class="hint-inline">网络 <input id="policyNetConc" type="number" min="1" max="6" value="2" class="conc-input"></label>
+                <label class="hint-inline">CPU <input id="policyCpuConc" type="number" min="1" max="6" value="2" class="conc-input"></label>
+                <label class="hint-inline">AI <input id="policyAiConc" type="number" min="1" max="6" value="2" class="conc-input"></label>
+                <button class="btn-secondary btn-sm" id="applyPolicyConcBtn">应用并发</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Offline Fast Parsing Queue (Real Staged Progress) -->
+          <div class="panel mt-16" id="offlineQueuePanel">
+            <div class="panel-head">
+              <div>
+                <h2>离线解析任务队列</h2>
+                <p class="panel-desc">真实分阶段进度（媒体检测 → 音频提取 → 本地转写 → PPT 分析 → 本地 OCR → 内容整理 → 复习笔记），支持暂停、取消、续传与缓存复用。</p>
+              </div>
+              <span class="hint-inline" id="offlineQueueSummary">当前无离线解析任务</span>
+            </div>
+            <div id="offlineTaskList" class="task-list">
+              <p class="muted-empty">暂无离线解析任务。在工作台点击「快速生成笔记」或「导入本地视频」即可加入队列。</p>
+            </div>
+          </div>
+
           <!-- Audio Isolation & Mode Strip -->
-          <div class="panel mode-strip">
+          <div class="panel mode-strip mt-16">
             <div class="mode-strip-info">
               <div class="inline-gap">
                 <strong>音频采集模式</strong>
@@ -626,6 +830,11 @@
                 <div class="reader-meta" id="readerMeta"></div>
               </div>
               <div class="reader-actions">
+                <button class="btn-secondary btn-sm" id="readerToggleVideoBtn" hidden>
+                  <svg class="icon"><use href="#ic-video"/></svg>
+                  <span>视频联动</span>
+                </button>
+                <button class="btn-secondary btn-sm" id="readerReprocessBtn" title="使用缓存复用重新处理（修改模板/区间/OCR）">增量重算</button>
                 <button class="btn-secondary btn-sm" id="readerEditMetaBtn">元信息</button>
                 <button class="btn-primary btn-sm" id="readerGenerateBtn">
                   <svg class="icon"><use href="#ic-spark"/></svg>
@@ -635,6 +844,40 @@
                   <svg class="icon"><use href="#ic-edit"/></svg>
                   <span>编辑与导出</span>
                 </button>
+              </div>
+            </div>
+
+            <!-- Collapsible Local Video Player Dock (Registered MP4 Range Streaming) -->
+            <div class="panel video-dock mt-12" id="readerVideoDock" hidden>
+              <div class="video-dock-head">
+                <div class="inline-gap">
+                  <strong id="readerVideoTitle">本地课程视频联动播放</strong>
+                  <span class="tag-subtle" id="readerVideoClock">00:00 / 00:00</span>
+                  <span class="badge" id="readerSyncedSlideBadge" hidden>当前 PPT 第 1 页</span>
+                </div>
+                <div class="inline-gap">
+                  <label class="hint-inline">倍速
+                    <select id="readerVideoRate" class="input-sm">
+                      <option value="0.75">0.75×</option>
+                      <option value="1" selected>1×</option>
+                      <option value="1.25">1.25×</option>
+                      <option value="1.5">1.5×</option>
+                      <option value="2">2×</option>
+                    </select>
+                  </label>
+                  <button class="btn-secondary btn-sm" id="readerSplitToggleBtn">分栏阅读</button>
+                  <button class="btn-ghost btn-sm" id="readerCollapseVideoBtn">收起</button>
+                </div>
+              </div>
+              <div id="readerVideoPlayerWrap" class="video-player-wrap mt-8">
+                <video id="readerVideo" controls preload="metadata" playsinline></video>
+              </div>
+              <div id="readerVideoMissingBox" class="mt-8" hidden>
+                <p class="panel-desc" id="readerVideoMissingText">本地视频文件已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可重新关联本机 MP4 文件：</p>
+                <div class="inline-bar mt-8">
+                  <input id="readerRelinkPathInput" class="flex-1" placeholder="输入本地 MP4 完整路径，例如 D:\Courses\药理学.mp4">
+                  <button class="btn-secondary btn-sm" id="readerRelinkVideoBtn">重新关联视频</button>
+                </div>
               </div>
             </div>
 
@@ -661,7 +904,8 @@
                   <button class="tab-btn active" data-itab="transcript">逐字稿</button>
                   <button class="tab-btn" data-itab="slides">PPT 帧</button>
                   <button class="tab-btn" data-itab="emphasis">重点追踪</button>
-                  <button class="tab-btn" data-itab="reference">课件补充</button>
+                  <button class="tab-btn" data-itab="reference">课件/OCR</button>
+                  <button class="tab-btn" data-itab="filter">过滤记录</button>
                 </div>
                 <div class="inspector-pane active" id="ipane-transcript">
                   <input id="transcriptFilterInput" type="search" class="input-sm full-w mb-8" placeholder="在当前逐字稿内筛选…">
@@ -675,6 +919,13 @@
                 </div>
                 <div class="inspector-pane" id="ipane-reference">
                   <div id="readerReferenceBox" class="reference-view"></div>
+                </div>
+                <div class="inspector-pane" id="ipane-filter">
+                  <div class="inline-bar mb-8">
+                    <span class="hint-inline" id="readerFilterSummary">未检测到过滤片段</span>
+                    <button class="btn-secondary btn-sm ml-auto" id="readerRestoreAllFilterBtn" hidden>全部恢复</button>
+                  </div>
+                  <div id="readerFilterList" class="transcript-list"></div>
                 </div>
               </aside>
             </div>
@@ -1028,13 +1279,36 @@
                 <div class="panel">
                   <div class="panel-head">
                     <div>
-                      <h2>本地存储管理</h2>
-                      <p class="panel-desc">仅清理模型目录与临时下载缓存，绝不自动删除您的课程录音、PPT 截图、笔记或未完成断点。</p>
+                      <h2>本地存储空间管理</h2>
+                      <p class="panel-desc">分类展示原始视频、下载视频、音频缓存、PPT 图片、OCR/逐字稿、AI 笔记、本地模型与临时文件。手动导入的原始视频绝不自动删除，删除下载视频绝不连带删除笔记。</p>
                     </div>
-                    <button class="btn-secondary btn-sm" id="previewCleanupBtn">预览可清理缓存</button>
+                    <div class="inline-gap">
+                      <button class="btn-secondary btn-sm" id="refreshStorageDetailBtn">刷新统计</button>
+                      <button class="btn-secondary btn-sm" id="cleanTempFilesBtn">清理临时文件</button>
+                      <button class="btn-secondary btn-sm" id="cleanAudioCacheBtn">清理可再生音频缓存</button>
+                      <button class="btn-secondary btn-sm" id="previewCleanupBtn">预览模型缓存清理</button>
+                    </div>
                   </div>
                   <div id="storageStatsGrid" class="storage-grid mt-12"></div>
+
+                  <div class="subcard mt-14">
+                    <h3>自定义视频保存目录</h3>
+                    <p class="panel-desc">更改云课堂下载视频及上传导入视频的默认存放位置（留空恢复默认 data/videos）。</p>
+                    <div class="inline-bar mt-8">
+                      <input id="storageVideosDirInput" class="flex-1" placeholder="默认：data/videos">
+                      <button class="btn-secondary btn-sm" id="saveStorageDirBtn">保存目录设置</button>
+                    </div>
+                  </div>
+
                   <div id="cleanupPreviewBox" class="subcard mt-14" hidden></div>
+
+                  <div class="subcard mt-14">
+                    <h3>各门课程空间占用</h3>
+                    <p class="panel-desc">可按课程单独清理可再生音频缓存，或在明确确认后仅删除云端下载的视频（完整保留笔记与逐字稿）。</p>
+                    <div id="storagePerCourseList" class="task-list mt-10">
+                      <p class="muted-empty">正在加载课程存储统计…</p>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="panel mt-16">
