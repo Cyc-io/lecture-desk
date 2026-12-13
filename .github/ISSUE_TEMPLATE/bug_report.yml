@@ -1,0 +1,38 @@
+name: 问题反馈（Bug Report）
+description: 报告程序异常、报错或界面问题（请先导出脱敏诊断包，切勿上传密钥或课程隐私）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先在界面顶栏「更多 → 一键导出诊断日志」或「设置与诊断」导出脱敏报告。
+        **严禁上传** API Key、Cookie、学校登录凭据、`data/config.json` 或真实课堂音视频/PPT。
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本与运行方式
+      placeholder: "例如：v1.0.0-rc.1 Windows 便携版 / 安装版 / 源码模式"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统
+      placeholder: "例如：Windows 11 24H2 x64"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: "1. 打开工作台...\n2. 点击...\n3. 出现报错..."
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际现象与报错信息
+      placeholder: "请粘贴界面提示或脱敏日志中的关键报错"
+    validations:
+      required: true
