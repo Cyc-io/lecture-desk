@@ -17,6 +17,14 @@
 3. `feat(ui)`: 按 Notion/Linear/Obsidian 风格全面重构七大核心页面与深浅色设计系统
 4. `fix(qa)`: 修复 Windows 端口独占绑定、导出中文文件名头、Toast 遮挡与移动端布局并更新打包清单
 5. `docs(release)`: 更新 README 并补充集成报告、测试报告与 GitHub 发布交接文档
+6. `feat`: 合并云课堂离线下载模块（`codex/lecture-offline`）
+7. `feat(offline)`: 升级为离线高速解析优先架构（音频独立解码/Range 按需读取、稀疏 PPT、WinRT OCR、多机位、时间区间、内容过滤、多阶段缓存、本地视频联动播放、资源策略与独立存储管理）
+8. `docs(offline)`: 补充离线处理使用说明、API 契约、轻量化性能测试报告并更新打包白名单
+
+### 交给 Codex 做最终发布验收的注意事项
+- 确认 `git status` 干净，且 `pack.py` 生成的 `dist/lecture-desk-source.zip` 包含所有新模块（`fast_media.py`、`multicam.py`、`content_filter.py`、`stage_cache.py`、`media_registry.py`、`benchmarks.py`、`ocr.py`、`offline_pipeline.py`、`offline_video.py`、`download-course.cmd`）并严格排除 `data/`、`.venv/`、`node_modules/`。
+- 在发布说明中如实标注：离线快速解析、按需 Range 与多机位对齐目前基于本地合成短样本验证，尚未完成真实完整 90 分钟课程端到端验收；下载器默认仍仅允许已验证的学校 HTTPS MP4 主机且不传递浏览器凭据。
+- 若需对真实云课堂做最终冒烟，请严格遵守只读探测与极小预算原则，或交由用户本人在本地实际录播课上自行验收。
 
 ---
 

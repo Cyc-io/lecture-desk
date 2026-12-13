@@ -8,9 +8,12 @@
 
 ## 核心特性
 
-- **本地录制与防崩溃恢复**：支持专用浏览器后台倍速挂课（自动跟踪有声主视频与双时间轴记录）、桌面窗口/框选区域录屏、本地/已授权公网 MP4 导入；内置录制健康监控（卡顿/缓冲/黑屏/静音/登录失效检测）、15 秒原子断点续录、PCM WAV 自动修复、Windows 防自动休眠（`PowerRequestSystemRequired`）、磁盘空间预警停录与 Windows/网页通知。
-- **多课程任务中心与零串音保护**：统一管理活跃录制、AI 生成队列、断点恢复与模型下载任务。默认采用单课稳定模式（WASAPI 系统环回）；提供显式开启的**实验性多课独立音轨并行模式**（`captureStream()`，上限 3 路，严格隔离且不支持时失败关闭，绝不静默退回系统混音）。
-- **本地离线语音识别与可信模型管理**：基于 `sherpa-onnx` 与 [SenseVoice INT8 模型](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/main) 在 CPU 离线转写中文，音频始终留在本机。内置断点续传、暂停/恢复/取消、可信源白名单、SHA-256 完整性校验与离线模型文件导入。
+- **离线高速解析优先 + 实时挂课兼容**：工作台提供「云课堂快速生成笔记（推荐）」「本地视频导入」「实时后台挂课」三大入口；支持「极速文字模式」（音频独立解码 + 本地 ASR，跳过视频帧解码与 OCR）、「完整图文模式」（流水线并行音频转写 + 关键帧稀疏 PPT 采样 + 本地 Windows WinRT/RapidOCR + 音画对齐）与「仅保存素材模式」（绝不调用付费模型）。不支持离线解析时明确告知原因并引导至实时挂课，绝不静默切换。
+- **多机位智能识别、自定义处理区间与无损内容过滤**：支持多路视频的音频来源与 PPT 画面来源独立选择及时间偏移校正（不下载未选机位，不单凭分辨率或静音断言 PPT 机位）；支持单段/多段自定义处理区间（如 `00:10:00 - 00:35:00`）并完整保留原视频时间坐标；内置可选本地轻量级 VAD、黑屏与 ASR 重复过滤，不删除原视频、不误删正常停顿与静态 PPT，支持随时逐段查看与恢复。
+- **本地视频联动阅读与多阶段智能缓存**：沉浸式阅读器内置可折叠本地视频播放器（基于已登记白名单 MP4 的 HTTP 206 Range 流式播放，禁止任意路径读取），支持倍速、断点记忆、点击逐字稿/笔记时间戳/PPT 跳转及实时联动高亮；原视频移动或删除后笔记仍正常使用，支持重新关联。内置 8 阶段缓存清单（文件指纹、音频、ASR、PPT、OCR、对齐、摘要、笔记），换模板/换模型/改 OCR 参数自动增量复用，重复导入自动提示。
+- **统一任务队列、资源策略与独立存储管理**：支持批量加入离线任务、独立调节网络/CPU/AI 并发与节能/均衡/性能三种真实资源策略、暂停/恢复/取消/异常中断续传；独立存储管理页面分类展示 8 类占用与单课占用、自定义保存目录、任务前容量预估、安全清理临时与可再生缓存，手动导入原始视频受保护禁止自动删除，删除下载视频不连带删除笔记。
+- **本地录制与防崩溃恢复（兼容模式）**：保留专用浏览器后台倍速挂课、桌面窗口/框选区域录屏、录制健康监控、15 秒原子断点续录、PCM WAV 修复、Windows 防自动休眠、磁盘空间预警与实验性多课独立音轨并行模式（`captureStream()`，上限 3 路）。
+- **本地离线语音识别、本地 OCR 与可信模型管理**：基于 `sherpa-onnx` 与 [SenseVoice INT8 模型](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/main) 离线转写（单例复用免重复加载），Windows 下内置零额外依赖的 WinRT 本地 PPT OCR（如已安装 `rapidocr-onnxruntime` 则优先启用）。
 - **可追溯 AI 笔记增强**：内置 6 套笔记模板（标准、详细精讲、考前速记、康奈尔、药学专业、数理推导）并支持自定义模板管理；长课自动分段与有界分层合并（保留课程尾部内容）、失败分段独立重试、实时取消、明确区分「老师明确强调 / 老师明确排除 / AI 推测重点 / 待核对」、来源引用校验与单课 Token/费用核算。
 - **本地课程资料库、版本历史与多格式离线导出**：基于 SQLite WAL + FTS5 trigram 的连续中文全文搜索（支持笔记、逐字稿、课件/OCR、课程、教师、标签、时间范围筛选）；分屏 Markdown + KaTeX 公式编辑、乐观锁冲突保护（防覆盖手动编辑）、历史版本预览与无损恢复、回收站软删除与二次确认彻底删除；离线导出 **Markdown / Obsidian ZIP**（单课与整门课合集）、**Word (.docx，含原生 OMML 公式)**、**A4 PDF**（本机无头 Edge/Chrome 隔离打印）与**独立离线 HTML**。
 - **安全与隐私优先**：服务仅监听 `127.0.0.1` 并严格校验 `Host`/`Origin`/`X-Lecture` 与 CSP；API Key 在 Windows 上由当前用户 **DPAPI** 加密保存（更换 Base URL 时 fail-closed 不复用旧密钥，支持旧版明文配置显式一键迁移）；结构化 JSONL 脱敏日志与固定白名单脱敏诊断 ZIP 导出。
@@ -38,7 +41,8 @@
 - **API Key 保护**：Windows 环境下新保存或迁移后的密钥以 DPAPI 当前用户密文（`apiKeyEncrypted` + `apiKeyEndpoint`）保存，不再写入明文 `apiKey`。
 - **数据发送确认**：仅在您主动触发或明确勾选自动生成时，才将逐字稿、打点、课件文字（及可选开启视觉时的最多 8 张压缩关键帧）发送至您配置的模型地址；音频始终留在本机。
 - **当前限制说明**：
-  - 本地自动截图 OCR 引擎尚未实现，目前可通过「课件/OCR 补充文本」录入讲义，或开启视觉模型识图补充板书公式。
+  - 离线快速解析、按需 HTTP Range 音频读取、多机位对齐与稀疏 PPT 提取均基于本地合成短样本 MP4 与模拟 HTTP 服务完成验证，**尚未进行完整 90 分钟真实课程端到端下载与转写实测**（详见 [性能测试报告](docs/PERFORMANCE_REPORT.md) 与 [离线处理使用说明](docs/OFFLINE_PROCESSING_GUIDE.md)）。
+  - Windows 本地 PPT OCR 默认调用系统内置 WinRT `OcrEngine`（需系统已安装对应语言包，如简体中文）；非 Windows 平台需另行安装 `rapidocr-onnxruntime` 或在「课件/OCR 补充文本」中手工粘贴。
   - 实验性多课独立音轨模式仅通过本地合成双标签页隔离验证，尚未在真实校园录播播放器中长期验证，默认关闭。
 
 ---
@@ -49,12 +53,8 @@
 # 1. 运行 Windows 一键启动离线集成测试（25 项）
 start.bat --smoke
 
-# 2. 运行全部单元测试与端到端集成测试
-.\.venv\Scripts\python.exe -X utf8 -m unittest -v tests.test_integration tests.library.test_library tests.exporters.test_exporters
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/security -v
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/downloads -v
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/diagnostics -v
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests/intelligence -v
+# 2. 运行全部单元测试与离线解析合成测试（52 项）
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 
 # 3. 验证实验性播放器音频隔离（仅使用本地合成音轨）
 .\.venv\Scripts\python.exe -X utf8 audio_isolation_smoke.py
