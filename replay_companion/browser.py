@@ -4,12 +4,14 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import re
 import subprocess
 import sys
 import threading
 import time
 import uuid
+import wave
 from urllib.parse import quote, urlsplit
 
 from websockets.sync.client import connect
@@ -19,8 +21,11 @@ import cv2
 import httpx
 import numpy as np
 
-from .capture import Board, Capture
+from .capture import Board, Capture, open_exclusive_media
 from .provider import DEFAULT_BROWSER_URL, Problem
+from .timeline import TimelineTracker, load_timeline
+
+_PLAYER_AUDIO_JS = (Path(__file__).resolve().parent / "player_audio.js").read_text(encoding="utf-8")
 
 STUDENT_HOME = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/home.htm"
 
@@ -287,6 +292,32 @@ class BrowserManager:
                 raise Problem("请先打开云课堂并选择录播页")
             return self._tabs_unlocked(tab_id)
 
+    def probe_tab(self, tab_id):
+        """Read-only probe for video playback state and captureStream() support."""
+        ws_url = self.resolve(tab_id)
+        client = CDPClient(ws_url, timeout=5)
+        try:
+            client.enable()
+            val = client.player(0, probe=True)
+            if not val or not client.selected:
+                return dict(hasVideo=False, isolatedSupported=False, busy=False)
+            sid, ctx = client.selected
+            script = _PLAYER_AUDIO_JS.replace("__ARGS__", json.dumps(
+                {"op": "probe", "id": "", "index": val["index"]}, separators=(",", ":")
+            ), 1)
+            res = client.call("Runtime.evaluate", dict(expression=script, contextId=ctx,
+                                                       returnByValue=True), sid)
+            info = res.get("result", {}).get("value")
+            if isinstance(info, dict):
+                return info
+            return dict(hasVideo=True, isolatedSupported=False, busy=False,
+                        currentTime=val.get("currentTime", 0), duration=val.get("duration", 0),
+                        rate=val.get("rate", 1), paused=bool(val.get("paused")), muted=bool(val.get("muted")))
+        except (OSError, WebSocketException, KeyError, ValueError, Problem):
+            raise Problem("探测课程播放器失败，请确认标签页未关闭且未最小化") from None
+        finally:
+            client.close()
+
 
 class CommandFailed(Problem):
     pass
@@ -415,6 +446,8 @@ class BrowserCapture(Capture):
         self.ready_state = 0
         self.buffering = False
         self.player_state = "missing"
+        self.isolated = False
+        self.timeline = TimelineTracker(load_timeline(directory) if elapsed_offset > 0 else None)
 
     def observe(self, val):
         self.decoded_frames = val.get("decoded")
@@ -425,6 +458,7 @@ class BrowserCapture(Capture):
         self.ready_state = val.get("ready", 0)
         self.buffering = not self.paused and self.ready_state <= 2 and val.get("network") == 2
         self.player_state = "ready"
+        self.timeline.record(self.elapsed(), self.video_time, self.actual_rate, self.paused)
         if self.paused:
             self.warning = "主视频已暂停，录制计时仍在继续"
         elif val["muted"]:
@@ -507,3 +541,193 @@ class BrowserCapture(Capture):
                 client, self.client = self.client, None
                 if client:
                     client.close()
+
+
+class PlayerAudioBrowserCapture(BrowserCapture):
+    """Experimental per-player isolated audio+video capture using captureStream().
+
+    Never falls back to WASAPI system loopback so parallel tasks cannot mix audio.
+    """
+
+    def __init__(self, directory, ws_url, speed=2, elapsed_offset=0, board_count=0, resume_time=None):
+        super().__init__(directory, ws_url, speed, elapsed_offset, board_count, resume_time)
+        self.isolated = True
+        self._commands: queue.Queue = queue.Queue()
+
+    def cancel(self):
+        # Signal loop to exit cleanly so player_audio.js op="close" releases AudioContext.
+        self.stop.set()
+
+    def request_pause(self):
+        self._commands.put(("pause", None))
+
+    def request_resume(self):
+        self._commands.put(("resume", None))
+
+    def request_rate(self, speed):
+        if type(speed) not in (int, float) or speed not in (1, 1.5, 2):
+            raise Problem("无效倍速（支持 1×、1.5×、2×）")
+        self.requested_speed = speed
+        self._commands.put(("rate", speed))
+
+    def audio(self):
+        # Audio PCM is pulled directly from the player tab via CDP in video().
+        # Never open WASAPI system loopback here.
+        while not self.stop.is_set() and not self.ready[0].is_set():
+            self.stop.wait(0.1)
+        self.stop.wait()
+
+    @staticmethod
+    def _eval_player_audio(cdp, pair, args):
+        sid, context = pair
+        expression = _PLAYER_AUDIO_JS.replace("__ARGS__", json.dumps(args, separators=(",", ":")), 1)
+        response = cdp.call("Runtime.evaluate", dict(
+            expression=expression, contextId=context, userGesture=True, returnByValue=True
+        ), sid)
+        if "exceptionDetails" in response:
+            raise Problem("播放器独立采集脚本执行失败，请切回单课模式")
+        value = response.get("result", {}).get("value")
+        if not isinstance(value, dict):
+            raise Problem("播放器独立采集返回无效响应，请切回单课模式")
+        if value.get("error"):
+            raise Problem(str(value["error"]) + "（未回退到系统环回，请切回单课模式）")
+        return value
+
+    def video(self):
+        board = Board()
+        self.restore_board(board)
+        wav_file = None
+        wav_raw = None
+        wav_frames = 0
+        wav_rate = 16000
+        selected_pair = None
+        started_audio = False
+        try:
+            self.client = cdp = CDPClient(self.ws_url)
+            if self.stop.is_set():
+                return
+            cdp.session = self.session_id
+            cdp.enable()
+            missing = time.monotonic()
+            val = None
+            while not self.stop.is_set():
+                val = cdp.player(self.requested_speed, probe=True, resume_time=self.resume_time)
+                if val and cdp.selected:
+                    break
+                self.player_state = "login" if cdp.login_state() else "missing"
+                if time.monotonic() - missing > 7:
+                    self.error_kind = "login_expired" if self.player_state == "login" else "player_missing"
+                    raise Problem("课程页登录可能已失效，请重新登录并选择课程页" if self.player_state == "login"
+                                  else "未发现课程播放器，请检查标签页并重新选择课程页")
+                self.stop.wait(0.4)
+            if self.stop.is_set() or not val or not cdp.selected:
+                return
+            if val.get("ended"):
+                raise Problem("视频已结束，请从头播放后再挂课")
+            selected_pair = cdp.selected
+            index = val["index"]
+            self._eval_player_audio(cdp, selected_pair, {
+                "op": "reserve", "id": self.session_id, "index": index,
+                "speed": self.requested_speed or val.get("rate") or 1,
+            })
+            res = self._eval_player_audio(cdp, selected_pair, {
+                "op": "start", "id": self.session_id, "index": index,
+                "speed": self.requested_speed or val.get("rate") or 1,
+            })
+            started_audio = True
+            sample_rate = int(res.get("sampleRate") or 16000)
+            if sample_rate <= 0:
+                raise Problem("播放器独立音轨采样率无效，请切回单课模式")
+            wav_rate = sample_rate
+            self.ready[0].set()
+            last_shot = 0.0
+            limit_frames = min(wav_rate * 120, 10_000_000)
+
+            def flush_chunks(chunks):
+                nonlocal wav_file, wav_raw, wav_frames
+                if not chunks:
+                    self.level = 0
+                    return
+                pcm_parts = [base64.b64decode(item, validate=True) for item in chunks]
+                pcm_bytes = b"".join(pcm_parts)
+                if not pcm_bytes:
+                    return
+                samples = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float64)
+                if samples.size:
+                    self.level = round(min(1.0, float(np.sqrt(np.mean(samples ** 2))) / 8192.0), 3)
+                    self.last_audio_at = time.monotonic()
+                if wav_file is None or wav_frames >= limit_frames:
+                    if wav_file is not None:
+                        wav_file.close()
+                        wav_raw.close()
+                        wav_file = wav_raw = None
+                        wav_frames = 0
+                    start = max(self.elapsed_offset, self.elapsed() - len(samples) / wav_rate)
+                    _, wav_raw = open_exclusive_media(self.directory, "audio", int(start * 1000), ".wav")
+                    wav_file = wave.open(wav_raw, "wb")
+                    wav_file.setparams((1, 2, wav_rate, 0, "NONE", "NONE"))
+                wav_file.writeframes(pcm_bytes)
+                wav_frames += len(samples)
+
+            self.observe(res)
+            flush_chunks(res.get("chunks") or [])
+            while not self.stop.is_set():
+                op = "pull"
+                speed_arg = None
+                try:
+                    cmd, arg = self._commands.get_nowait()
+                    op, speed_arg = cmd, arg
+                except queue.Empty:
+                    pass
+                payload = {"op": op, "id": self.session_id}
+                if speed_arg is not None:
+                    payload["speed"] = speed_arg
+                res = self._eval_player_audio(cdp, selected_pair, payload)
+                self.observe(res)
+                flush_chunks(res.get("chunks") or [])
+                if res.get("ended"):
+                    if not self.ready[1].is_set():
+                        raise Problem("视频已结束，请从头播放后再挂课")
+                    self.ended = True
+                    self.stop.set()
+                    return
+                now = time.monotonic()
+                shot_interval = 1.0 / max(1.0, min(4.0, float(self.actual_rate or 1.0)))
+                if now - last_shot >= shot_interval:
+                    shot = cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 90})
+                    raw = base64.b64decode(shot["data"])
+                    frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    if frame is None:
+                        raise ValueError("screenshot decode failed")
+                    self.sample(board, frame)
+                    last_shot = now
+                    self.ready[1].set()
+                self.stop.wait(0.25)
+        except (OSError, WebSocketException, ValueError, KeyError, cv2.error, Problem) as exc:
+            if not self.stop.is_set():
+                self.error = str(exc) if isinstance(exc, Problem) else "独立音轨采集或截图失败，请切回单课模式后重试"
+                if self.error_kind is None:
+                    self.error_kind = "audio_device"
+                self.stop.set()
+        finally:
+            if wav_file is not None:
+                try:
+                    wav_file.close()
+                except Exception:
+                    pass
+            if wav_raw is not None:
+                try:
+                    wav_raw.close()
+                except Exception:
+                    pass
+            client, self.client = self.client, None
+            if client:
+                if started_audio and selected_pair:
+                    try:
+                        self._eval_player_audio(client, selected_pair, {"op": "close", "id": self.session_id})
+                    except Exception:
+                        pass
+                try:
+                    client.close()
+                except Exception:
+                    pass

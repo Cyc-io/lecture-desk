@@ -1,3 +1,6 @@
+"""Unified lecture recording, crash recovery, local ASR, and AI note generation engine."""
+from __future__ import annotations
+
 import base64
 import json
 import os
@@ -7,20 +10,56 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Callable, Optional
 
 import cv2
 import numpy as np
 
 from .asr import transcribe
-from .browser import BrowserCapture
+from .browser import BrowserCapture, PlayerAudioBrowserCapture
 from .capture import Board, Capture, read_board
 from .health import HealthMonitor
+from .intelligence import (
+    CancellationToken,
+    GenerationResult,
+    NoteGenerator,
+    SummaryCache,
+    TemplateError,
+    TemplateRegistry,
+    from_engine_payload,
+)
+from .library import Library, LibraryError, NoteConflict, SessionNotFound
 from .notifications import NotificationManager
 from .power import PowerManager
 from .presets import PRESETS
-from .provider import DEFAULTS, ImagesRejected, Problem, create_provider
+from .provider import (
+    DEFAULTS,
+    ImagesRejected,
+    Problem,
+    UsageCompletionAdapter,
+    create_provider,
+)
 from .recovery import clean_metadata, repair_session_wavs, safe_session_id, scan_recoveries, sessions
 from .storage_monitor import StorageMonitor
+from .timeline import (
+    enrich_frames_with_timeline,
+    enrich_transcript_with_timeline,
+    load_timeline,
+    save_timeline,
+)
+
+
+class NoteConflictProblem(Problem):
+    """Raised when AI generation completes after the user manually edited the note."""
+
+    def __init__(self, expected_revision: str, current_revision: str, *,
+                 current_markdown: str, generated_markdown: str, session_id: str) -> None:
+        super().__init__("生成期间检测到手动编辑冲突，请选择保留手改版本或采用新生成笔记")
+        self.expected_revision = expected_revision
+        self.current_revision = current_revision
+        self.current_markdown = current_markdown
+        self.generated_markdown = generated_markdown
+        self.session_id = session_id
 
 
 def save(path, data):
@@ -45,9 +84,9 @@ def course_name(value):
 
 
 def summarize(ai, model, prompt, material, images=()):
-    # Reduce long lectures and entire courses without dropping the tail.
+    """Legacy fallback summarizer kept for direct unit callers."""
     while len(material) > 32000:
-        parts = [ai.complete(model, "压缩到 1500 字以内，保留公式和时间点。\n" + material[i:i+30000])
+        parts = [ai.complete(model, "压缩到 1500 字以内，保留公式和时间点。\n" + material[i:i + 30000])
                  for i in range(0, len(material), 30000)]
         reduced = "\n".join(parts)
         if len(reduced) >= len(material):
@@ -57,8 +96,21 @@ def summarize(ai, model, prompt, material, images=()):
 
 
 class Engine:
-    def __init__(self, root: Path, settings, storage_monitor=None, power_manager=None,
-                 health_monitor=None, notification_manager=None):
+    def __init__(
+        self,
+        root: Path,
+        settings: dict[str, Any],
+        storage_monitor=None,
+        power_manager=None,
+        health_monitor=None,
+        notification_manager=None,
+        *,
+        library: Optional[Library] = None,
+        templates: Optional[TemplateRegistry] = None,
+        key_resolver: Optional[Callable[[dict[str, Any]], str]] = None,
+        logger: Any = None,
+        active_sessions_provider: Optional[Callable[[], set[str]]] = None,
+    ):
         root.mkdir(parents=True, exist_ok=True)
         self.root, self.settings = root, settings
         self.lock = threading.RLock()
@@ -72,13 +124,72 @@ class Engine:
         self.power = power_manager or PowerManager()
         self.health = health_monitor or HealthMonitor()
         self.notification = notification_manager or NotificationManager()
+        self._library = library
+        self.templates = templates or TemplateRegistry()
+        self._templates_path = root.parent / "templates.json"
+        if templates is None and self._templates_path.is_file():
+            try:
+                self.templates.load(self._templates_path)
+            except TemplateError:
+                pass
+        self.summary_cache = SummaryCache()
+        self.key_resolver = key_resolver
+        self.logger = logger
+        self.active_sessions_provider = active_sessions_provider
         self.health_state = dict(state="healthy", alerts=[])
         try:
             self.storage_state = self.storage.snapshot()
         except OSError:
             self.storage_state = dict(freeBytes=0, categories={}, writeBytesPerSecond=0,
                                       estimatedSeconds=None, state="unknown")
-        self._last_checkpoint = 0
+        self._last_checkpoint = 0.0
+        self._active_gen: dict[str, Any] | None = None
+        self._retry_contexts: dict[str, dict[str, Any]] = {}
+        self._conflicts: dict[str, dict[str, Any]] = {}
+
+    @property
+    def library(self) -> Library:
+        if self._library is None:
+            self._library = Library(self.root)
+        return self._library
+
+    @library.setter
+    def library(self, value: Optional[Library]) -> None:
+        self._library = value
+
+    def _log(self, level: str, message: str, *, task_id: str | None = None, details: dict | None = None) -> None:
+        if self.logger is None:
+            return
+        try:
+            fn = getattr(self.logger, level, self.logger.info)
+            extra: dict[str, Any] = {}
+            if task_id:
+                extra["task_id"] = task_id
+            if details:
+                extra["details"] = details
+            fn(message, extra=extra)
+        except Exception:
+            pass
+
+    def _emit_notifications(self, items: list[tuple[str, str, str]]) -> None:
+        for title, message, kind in items:
+            try:
+                self.notification.emit(title, message, kind)
+            except Exception:
+                pass
+
+    def _active_session_ids(self) -> set[str]:
+        ids: set[str] = set()
+        if self.session and self.capture:
+            sid = self.session.get("sessionId")
+            if sid:
+                ids.add(sid)
+        if self.active_sessions_provider:
+            try:
+                ids.update(self.active_sessions_provider())
+            except Exception:
+                pass
+        return ids
 
     def start(self, course, captureRegion, defaultPreset="math"):
         if not (isinstance(captureRegion, list) and len(captureRegion) == 4
@@ -142,7 +253,6 @@ class Engine:
                 resume_offset = max(recorded_duration, repaired["duration"]) + 1
                 board_count = len(list(directory.glob("board-*.jpg")))
                 self.session = recovery.copy()
-                # A WAV can contain audio written since the last periodic checkpoint.
                 if (recovery.get("playbackTime") is not None and recovery.get("playing")
                         and repaired["audio_end"] > recorded_duration):
                     tail = repaired["audio_end"] - recorded_duration
@@ -194,15 +304,19 @@ class Engine:
                 capture.auto_config = None
                 self.stop()
                 raise
+            self._log("info", "recording_started", task_id=sid, details={
+                "source": self.session["source"], "resumed": bool(recovery),
+            })
             return self.status()
 
     def _watch(self, capture):
         while not capture.stop.wait(1):
+            pending_notifications: list[tuple[str, str, str]] = []
             with self.lock:
                 if self.capture is not capture:
                     return
                 try:
-                    self._monitor_capture(capture)
+                    pending_notifications = self._monitor_capture(capture)
                 except Exception:
                     self.storage_state = dict(freeBytes=0, categories={}, writeBytesPerSecond=0,
                                               estimatedSeconds=None, state="unknown")
@@ -212,7 +326,7 @@ class Engine:
                     break
                 if self.storage_state["state"] == "critical":
                     capture.error = "磁盘空间不足，录制已安全停止"
-                    capture.error_kind = "disk"
+                    capture.error_kind = "disk_critical"
                     capture.stop.set()
                     break
                 if time.monotonic() - self._last_checkpoint >= 15:
@@ -224,21 +338,30 @@ class Engine:
                         capture.error_kind = "storage_write"
                         capture.stop.set()
                         break
+            if pending_notifications:
+                self._emit_notifications(pending_notifications)
+        pending_notifications = []
+        should_stop = False
         with self.lock:
             if self.capture is capture:
+                should_stop = True
                 try:
-                    self._monitor_capture(capture)
+                    pending_notifications = self._monitor_capture(capture)
                 except Exception:
                     self.storage_state = dict(freeBytes=0, categories={}, writeBytesPerSecond=0,
                                               estimatedSeconds=None, state="unknown")
                     capture.error = capture.error or "录制健康监控失败，录制已安全停止"
                     capture.error_kind = capture.error_kind or "monitor_failure"
-                try:
-                    self.stop()
-                except (OSError, Problem):
+        if pending_notifications:
+            self._emit_notifications(pending_notifications)
+        if should_stop:
+            try:
+                self.stop()
+            except (OSError, Problem):
+                with self.lock:
                     self.last_error = "停录或保存失败，请检查设备和磁盘空间"
 
-    def _monitor_capture(self, capture):
+    def _monitor_capture(self, capture) -> list[tuple[str, str, str]]:
         self.storage_state = self.storage.snapshot(capture.elapsed())
         sample = dict(source="browser" if isinstance(capture, BrowserCapture) else "screen",
                       paused=getattr(capture, "paused", False),
@@ -253,12 +376,14 @@ class Engine:
         result = self.health.update(sample)
         self.health_state = {"state": result["state"], "alerts": result["alerts"]}
         if sample["terminal_error"]:
-            return  # stop() emits the final notification after releasing power.
+            return []  # stop() emits the final notification after releasing power.
+        pending: list[tuple[str, str, str]] = []
         for event in result["events"]:
             if event["kind"] == "alert":
-                self.notification.emit("录制健康提醒", event["message"], event["severity"])
+                pending.append(("录制健康提醒", event["message"], event["severity"]))
             elif event["kind"] == "recovered":
-                self.notification.emit("录制状态已恢复", event["message"], "info")
+                pending.append(("录制状态已恢复", event["message"], "info"))
+        return pending
 
     def _automatic(self, course, sid, config):
         try:
@@ -278,6 +403,10 @@ class Engine:
             self.session["speed"] = self.capture.actual_rate
             self.session["playbackTime"] = self.capture.video_time
             self.session["playing"] = not (self.capture.paused or self.capture.buffering)
+            points = self.capture.timeline.snapshot()
+            if points:
+                save_timeline(self.capture.directory, points)
+                self.session["hasTimeline"] = True
         self.session.update(duration=self.capture.elapsed(), boardCount=self.capture.board_count,
                             recordingState=state, checkpointAt=datetime.now().astimezone().isoformat(),
                             audioIndex=sorted(path.name for path in self.capture.directory.glob("audio-*.wav")),
@@ -285,6 +414,9 @@ class Engine:
         save(self.capture.directory / "session.json", self.session)
 
     def stop(self):
+        pending_notifications: list[tuple[str, str, str]] = []
+        rescan = False
+        stopped_sid = None
         with self.lock:
             capture = self.capture
             if capture:
@@ -302,44 +434,74 @@ class Engine:
                 self.last_error = capture.error
                 try:
                     if capture.initialized:
+                        stopped_sid = self.session.get("sessionId") if self.session else None
                         self.persist("recording" if capture.error else "stopped")
+                        rescan = True
                     elif capture.preserve_on_failed_start:
-                        # The last successful checkpoint is still authoritative.
                         self.session = None
                     else:
-                        for pattern in ("audio-*.wav", "board-*.jpg", "session.tmp", "session.json"):
+                        for pattern in ("audio-*.wav", "board-*.jpg", "session.tmp", "session.json", "timeline.json", "timeline.tmp"):
                             for path in capture.directory.glob(pattern):
                                 path.unlink(missing_ok=True)
                         capture.directory.rmdir()
                         self.session = None
                 except OSError:
                     self.last_error = "停录保存失败，已保留上次可用断点和本地素材"
-                    self.notification.emit("录制异常停止", self.last_error, "error")
+                    pending_notifications.append(("录制异常停止", self.last_error, "error"))
+                    self.capture = None
+                    self._emit_notifications(pending_notifications)
                     raise
                 finally:
                     self.capture = None
                 if capture.initialized:
+                    if rescan and self._library is not None:
+                        try:
+                            self._library.scan()
+                        except Exception:
+                            pass
                     if capture.error:
-                        self.notification.emit("录制异常停止", capture.error, "error")
+                        pending_notifications.append(("录制异常停止", capture.error, "error"))
+                        self._log("warning", "recording_stopped_error", task_id=stopped_sid,
+                                  details={"error_kind": capture.error_kind})
                     else:
-                        self.notification.emit("录制完成", f"《{self.session['course']}》录制已保存", "success")
+                        pending_notifications.append(("录制完成", f"《{self.session['course']}》录制已保存", "success"))
+                        self._log("info", "recording_stopped", task_id=stopped_sid)
                 if capture.auto_config and getattr(capture, "ended", False) and not capture.error:
                     self.auto_generating = True
                     args = (self.session["course"], self.session["sessionId"], capture.auto_config)
                     threading.Thread(target=self._automatic, args=args, daemon=True).start()
-            return self.status()
+            result = self.status()
+        if pending_notifications:
+            self._emit_notifications(pending_notifications)
+        return result
 
     def status(self):
         with self.lock:
             is_browser = isinstance(self.capture, BrowserCapture)
             session = dict(self.session, bookmarks=list(self.session["bookmarks"])) if self.session else None
-            if is_browser:
+            if is_browser and session:
                 session["speed"] = self.capture.actual_rate
             try:
                 self.storage_state = self.storage.snapshot(self.capture.elapsed() if self.capture else 0)
             except OSError:
                 self.storage_state = dict(freeBytes=0, categories={}, writeBytesPerSecond=0,
                                           estimatedSeconds=None, state="unknown")
+            active_ids = self._active_session_ids()
+            recoveries = ([] if self.capture or self.generation.locked()
+                          else [item for item in scan_recoveries(self.root) if item["sessionId"] not in active_ids])
+            gen_info = None
+            if self._active_gen:
+                gen_info = {
+                    "taskId": self._active_gen["taskId"],
+                    "sessionId": self._active_gen["sessionId"],
+                    "course": self._active_gen["course"],
+                    "templateId": self._active_gen["templateId"],
+                    "event": self._active_gen.get("event", "starting"),
+                    "current": self._active_gen.get("current", 0),
+                    "total": self._active_gen.get("total", 0),
+                    "progress": self._active_gen.get("progress", 0.0),
+                    "cancelled": self._active_gen["token"].cancelled,
+                }
             return dict(recording=bool(self.capture), error=self.last_error,
                         volume=self.capture.level if self.capture else 0,
                         boardCount=self.capture.board_count if self.capture else 0,
@@ -352,10 +514,11 @@ class Engine:
                         videoDuration=self.capture.video_duration if is_browser else 0,
                         autoGenerating=self.auto_generating,
                         autoError=self.auto_error, progress=self.progress,
+                        generation=gen_info,
                         warning=(self.capture.warning if is_browser else "")
                                 or (session.get("powerWarning", "") if session else ""),
                         health=self.health_state, storage=self.storage_state,
-                        recoveries=[] if self.capture or self.generation.locked() else scan_recoveries(self.root),
+                        recoveries=recoveries,
                         notificationsEnabled=self.notification.enabled,
                         notificationMode="native" if self.notification.native_available else "web")
 
@@ -372,6 +535,8 @@ class Engine:
             raise Problem("正在录制或生成笔记，请稍后恢复")
         if not safe_session_id(session_id):
             raise Problem("恢复任务编号无效")
+        if session_id in self._active_session_ids():
+            raise Problem("该课程正在录制中")
         for session in sessions(self.root):
             if (session["sessionId"] == session_id and session.get("recordingState") == "recording"
                     and not session.get("noteCompleted")):
@@ -390,6 +555,10 @@ class Engine:
                            recoveryDecision="preserve_and_generate",
                            recoveredAt=datetime.now().astimezone().isoformat())
             save(directory / "session.json", session)
+        try:
+            self.library.scan()
+        except Exception:
+            pass
         return self.generate(session["course"], session_id)
 
     def abandon_recovery(self, session_id):
@@ -398,12 +567,41 @@ class Engine:
             session.update(recordingState="abandoned", recoveryDecision="abandoned",
                            abandonedAt=datetime.now().astimezone().isoformat())
             save(self.root / session_id / "session.json", session)
-            return dict(kept=True, sessionId=session_id,
-                        message="恢复已放弃；原始录音、关键帧和笔记数据均保留")
+        try:
+            self.library.scan()
+        except Exception:
+            pass
+        return dict(kept=True, sessionId=session_id,
+                    message="恢复已放弃；原始录音、关键帧和笔记数据均保留")
 
     def courses(self):
-        return sorted(sessions(self.root),
-                      key=lambda s: s["createdAt"], reverse=True)
+        try:
+            self.library.scan()
+            indexed = {item["session_id"]: item for item in self.library.list_sessions(include_deleted=False)}
+            deleted_ids = {item["session_id"] for item in self.library.list_trash()}
+        except Exception:
+            indexed = {}
+            deleted_ids = set()
+        raw_list = [s for s in sessions(self.root) if s["sessionId"] not in deleted_ids]
+        merged = []
+        for s in raw_list:
+            sid = s["sessionId"]
+            lib_item = indexed.get(sid)
+            if lib_item:
+                s = {
+                    **s,
+                    "teacher": lib_item.get("teacher"),
+                    "semester": lib_item.get("semester"),
+                    "week": lib_item.get("week"),
+                    "section": lib_item.get("section"),
+                    "tags": lib_item.get("tags", []),
+                    "favorite": lib_item.get("favorite", False),
+                    "noteStatus": lib_item.get("note_status", "empty"),
+                    "noteVersion": lib_item.get("note_version", 0),
+                    "missingFiles": bool(lib_item.get("missing_files")),
+                }
+            merged.append(s)
+        return sorted(merged, key=lambda s: s["createdAt"], reverse=True)
 
     def detail(self, course, sessionId):
         if not isinstance(sessionId, str) or not re.fullmatch("[a-f0-9]{32}", sessionId):
@@ -412,16 +610,43 @@ class Engine:
         path = directory / "session.json"
         if not path.exists() or (session := read(path))["course"] != course_name(course):
             raise Problem("未找到录课")
-        note = directory / "note.json"
-        if not note.exists() and (directory / "transcript.json").exists():
+        note_path = directory / "note.json"
+        note = read(note_path) if note_path.exists() else None
+        if note is None and (directory / "transcript.json").exists():
             session["transcript"] = read(directory / "transcript.json")
-        return {**clean_metadata(session), "note": read(note) if note.exists() else None}
+        timeline = load_timeline(directory)
+        source_type = session.get("source", "")
+        result = {**clean_metadata(session), "note": note, "timeline": timeline}
+        try:
+            self.library.scan()
+            lib_item = self.library.get_session(sessionId)
+            result.update({
+                "teacher": lib_item.get("teacher"),
+                "semester": lib_item.get("semester"),
+                "week": lib_item.get("week"),
+                "section": lib_item.get("section"),
+                "tags": lib_item.get("tags", []),
+                "favorite": lib_item.get("favorite", False),
+                "noteStatus": lib_item.get("note_status", "empty"),
+                "noteVersion": lib_item.get("note_version", 0),
+                "revision": lib_item.get("note_revision", ""),
+                "referenceText": self.library.get_reference(sessionId),
+                "hasRetryableChunks": sessionId in self._retry_contexts,
+                "hasPendingConflict": sessionId in self._conflicts,
+            })
+        except (LibraryError, OSError):
+            pass
+        if result.get("transcript") and not note:
+            result["transcriptAligned"] = enrich_transcript_with_timeline(result["transcript"], timeline, source_type)
+        elif isinstance(note, dict) and note.get("transcript"):
+            result["transcriptAligned"] = enrich_transcript_with_timeline(note["transcript"], timeline, source_type)
+        return result
 
     def _boards(self, sessionId):
         files = sorted(p for p in (self.root / sessionId).glob("board-*.jpg")
                        if re.fullmatch(r"board-[0-9]{1,12}\.jpg", p.name))
         result, thumbnails = [], []
-        for i in np.linspace(0, len(files)-1, min(8, len(files)), dtype=int):
+        for i in np.linspace(0, len(files) - 1, min(8, len(files)), dtype=int):
             path = files[i]
             image = read_board(path)
             if image is None:
@@ -441,15 +666,103 @@ class Engine:
                                jpegBase64=base64.b64encode(jpeg).decode()))
         return result
 
-    def generate(self, course, sessionId, config=None):
+    def cancel_generation(self, session_id: str | None = None) -> dict[str, Any]:
+        with self.lock:
+            active = self._active_gen
+            if not active:
+                return {"cancelled": False, "message": "当前没有正在进行的笔记生成任务"}
+            if session_id and active["sessionId"] != session_id:
+                raise Problem("指定的生成任务未在运行")
+            active["token"].cancel()
+            return {"cancelled": True, "taskId": active["taskId"], "sessionId": active["sessionId"]}
+
+    def get_conflict(self, session_id: str) -> dict[str, Any] | None:
+        return self._conflicts.get(session_id)
+
+    def resolve_conflict(self, session_id: str, choice: str, *, merged_markdown: str | None = None) -> dict[str, Any]:
+        conflict = self._conflicts.get(session_id)
+        if not conflict:
+            raise Problem("未找到待处理的笔记冲突")
+        if choice == "keep_mine":
+            self._conflicts.pop(session_id, None)
+            state = self.library.note_state(session_id)
+            return {"resolved": "keep_mine", **state}
+        if choice == "use_generated":
+            state = self.library.note_state(session_id)
+            saved = self.library.save_generated_note(
+                session_id,
+                conflict["generatedMarkdown"],
+                expected_revision=state["revision"],
+                frames=conflict["frames"],
+                transcript=conflict["transcript"],
+                warning=conflict["warning"],
+                intelligence=conflict["intelligence"],
+            )
+            self._conflicts.pop(session_id, None)
+            return {"resolved": "use_generated", **saved}
+        if choice == "save_merged":
+            if not isinstance(merged_markdown, str):
+                raise Problem("请提供合并后的 Markdown 正文")
+            state = self.library.note_state(session_id)
+            saved = self.library.save_generated_note(
+                session_id,
+                merged_markdown,
+                expected_revision=state["revision"],
+                frames=conflict["frames"],
+                transcript=conflict["transcript"],
+                warning=conflict["warning"],
+                intelligence=conflict["intelligence"],
+            )
+            self._conflicts.pop(session_id, None)
+            return {"resolved": "save_merged", **saved}
+        raise Problem("无效的冲突处理选项")
+
+    def _resolve_key(self, config: dict[str, Any]) -> str:
+        if self.key_resolver is not None:
+            return self.key_resolver(config)
+        return str(config.get("apiKey") or "")
+
+    def generate(
+        self,
+        course,
+        sessionId,
+        config=None,
+        *,
+        template_id: Optional[str] = None,
+        chunk_strategy: Optional[str] = None,
+        user_requirements: Optional[str] = None,
+        expected_revision: Optional[str] = None,
+        cancellation: Optional[CancellationToken] = None,
+        task_id: Optional[str] = None,
+        progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
+        force_refresh: bool = False,
+    ):
         with self.lock:
             if self.capture or (self.auto_generating and config is None) or not self.generation.acquire(False):
                 raise Problem("正在录制或生成笔记，请稍后重试")
             self.auto_error = None
+        gen_task_id = task_id or uuid.uuid4().hex
+        token = cancellation or CancellationToken()
         try:
-            config = config or self.settings.copy()
+            config = dict(config or self.settings)
             session = self.detail(course, sessionId)
             directory = self.root / sessionId
+            self.library.scan()
+            note_state = self.library.note_state(sessionId)
+            target_rev = expected_revision if expected_revision is not None else note_state["revision"]
+            try:
+                base_snapshot = self.library.before_generation(sessionId, target_rev)
+            except NoteConflict as conflict:
+                raise NoteConflictProblem(
+                    conflict.expected_revision,
+                    conflict.current_revision,
+                    current_markdown=note_state["markdown"],
+                    generated_markdown="",
+                    session_id=sessionId,
+                ) from None
+            except LibraryError as exc:
+                raise Problem(str(exc)) from None
+
             cache = directory / "transcript.json"
             audio_state = repair_session_wavs(directory)
             files = [item["path"] for item in audio_state["usable"]]
@@ -466,48 +779,292 @@ class Engine:
                     warning += str(exc)
                 if transcript:
                     save(cache, transcript)
-            self.progress = "正在整理 PPT 关键帧…"
-            frames = self._boards(sessionId)
-            images = frames if config["vision"] else []
+
+            self.progress = "正在整理 PPT 关键帧与双时间轴…"
+            timeline = load_timeline(directory)
+            source_type = session.get("source", "")
+            raw_frames = self._boards(sessionId)
+            frames = enrich_frames_with_timeline(raw_frames, timeline, source_type)
+            enriched_transcript = enrich_transcript_with_timeline(transcript, timeline, source_type)
+            images_enabled = bool(config.get("vision"))
             reference = directory / "reference.txt"
-            material = "\n".join(transcript)
-            if reference.exists():
-                material += "\n参考课件：" + reference.read_text("utf8")
-            if not transcript:
+            reference_text = reference.read_text("utf-8-sig") if reference.is_file() else None
+            has_text_material = bool(enriched_transcript) or bool(reference_text and reference_text.strip())
+            if not enriched_transcript:
                 warning = (warning or "未识别出语音，请检查音量和播放设备") + "。"
-                if not images and not material:
+                if not (images_enabled and frames) and not has_text_material:
                     raise Problem(warning + "录制已保留，可重试或启用视觉模型根据关键帧生成")
                 warning += "本次仅根据可用的图片或课件生成。"
-            prompt = (f"为《{course}》生成 Markdown 课堂复习笔记。按时间分节，列出疑点和自测题，"
-                      f"保留录制时间 [秒数s]，重点标记（秒）：{session['bookmarks']}。"
-                      f"{PRESETS[session['preset']][1]} 不要输出 HTML 或图片链接。")
-            if not config["apiKey"] and config["baseURL"] == DEFAULTS["baseURL"]:
+
+            api_key = self._resolve_key(config)
+            if not api_key and config["baseURL"] == DEFAULTS["baseURL"]:
                 raise Problem(warning + "请先配置对话模型和 API Key，本地素材已保留")
-            ai = create_provider(config)
+
+            tpl_id = template_id or config.get("noteTemplate") or "standard"
+            try:
+                self.templates.get(tpl_id)
+            except TemplateError as exc:
+                raise Problem(str(exc)) from None
+            strategy = chunk_strategy or config.get("chunkStrategy") or "hybrid"
+            req_text = user_requirements if user_requirements is not None else config.get("noteRequirements", "")
+            material = from_engine_payload(
+                course,
+                enriched_transcript,
+                frames,
+                session.get("bookmarks") or (),
+                subject_preset=session.get("preset", "general"),
+                recorded_at=session.get("createdAt"),
+                reference_text=reference_text,
+                user_requirements=req_text,
+                source_id=sessionId,
+            )
+
+            if force_refresh:
+                self.summary_cache.clear()
+            cache_namespace = f"{sessionId}:{config['baseURL']}:{config['model']}"
+            self._active_gen = {
+                "taskId": gen_task_id,
+                "sessionId": sessionId,
+                "course": course,
+                "templateId": tpl_id,
+                "token": token,
+                "event": "starting",
+                "current": 0,
+                "total": 0,
+                "progress": 0.0,
+            }
+            self._log("info", "note_generation_started", task_id=gen_task_id, details={
+                "session_id": sessionId, "template_id": tpl_id, "vision": images_enabled,
+            })
+
+            def on_progress(event: dict[str, Any]) -> None:
+                if self._active_gen:
+                    self._active_gen.update({
+                        "event": event.get("event", ""),
+                        "current": event.get("current", 0),
+                        "total": event.get("total", 0),
+                        "progress": event.get("progress", 0.0),
+                    })
+                label_map = {
+                    "chunk_started": "分段整理",
+                    "chunk_success": "分段完成",
+                    "chunk_cached": "命中摘要缓存",
+                    "chunk_failed": "分段失败",
+                    "merge_progress": "分层合并",
+                    "generation_complete": "笔记生成完成",
+                    "generation_partial": "部分分段待重试",
+                }
+                stage = label_map.get(event.get("event", ""), event.get("event", "处理中"))
+                cur, tot = event.get("current", 0), event.get("total", 0)
+                self.progress = f"{stage} ({cur}/{tot})" if tot else stage
+                if progress_callback:
+                    progress_callback(event)
+
+            ai = create_provider({**config, "apiKey": api_key})
             with ai.client:
                 self.progress = warning + "正在生成复习笔记…"
-                try:
-                    visual = ""
-                    if images:
-                        visual = "结合所附 PPT、板书与公式，图片录制秒数依次为：" + str(
-                            [frame["timestampMs"]/1000 for frame in images])
-                    report = summarize(ai, config["model"], prompt + visual, material, images)
-                except ImagesRejected as exc:
-                    if not material:
-                        raise Problem(f"{exc}，没有逐字稿可回退。" + warning) from None
-                    warning += f"{exc}，已回退至纯文本模式。"
-                    self.progress = warning + "正在重新生成…"
-                    report = summarize(ai, config["model"], prompt, material)
-            note = dict(transcript=transcript, frames=frames, report=report, warning=warning)
-            save(directory / "note.json", note)
+                adapter = UsageCompletionAdapter(ai)
+                generator = NoteGenerator(
+                    adapter,
+                    config["model"],
+                    templates=self.templates,
+                    cache=self.summary_cache,
+                    prices=config.get("notePrices"),
+                )
+                result = generator.generate(
+                    material,
+                    template_id=tpl_id,
+                    chunk_strategy=strategy,
+                    images_enabled=images_enabled,
+                    task_id=gen_task_id,
+                    cache_namespace=cache_namespace,
+                    cancellation=token,
+                    progress=on_progress,
+                )
+
+            if not result.report.strip() and not result.complete:
+                err_detail = result.warnings[-1] if result.warnings else "所有分段均生成失败"
+                raise Problem(f"笔记生成失败：{err_detail}")
+
+            combined_warning = "\n".join(item for item in [warning, *result.warnings] if item)
+            intelligence_data = result.to_dict()
+
+            if not result.complete:
+                self._retry_contexts[sessionId] = {
+                    "generator": generator,
+                    "result": result,
+                    "config": {k: v for k, v in config.items() if k != "apiKey"},
+                    "frames": frames,
+                    "transcript": transcript,
+                    "warning": warning,
+                    "expected_revision": base_snapshot["revision"],
+                    "course": course,
+                }
+                if base_snapshot["markdown"].strip():
+                    # Never overwrite an existing confirmed note with an incomplete/cancelled draft.
+                    self._log("warning", "note_generation_partial_preserved", task_id=gen_task_id,
+                              details={"session_id": sessionId, "cancelled": result.cancelled})
+                    return {
+                        "transcript": transcript,
+                        "frames": frames,
+                        "report": result.report,
+                        "warning": combined_warning,
+                        "intelligence": intelligence_data,
+                        "partial": True,
+                        "preservedExisting": True,
+                        "revision": base_snapshot["revision"],
+                        "version": base_snapshot["version"],
+                    }
+            else:
+                self._retry_contexts.pop(sessionId, None)
+
+            try:
+                saved = self.library.save_generated_note(
+                    sessionId,
+                    result.report,
+                    expected_revision=base_snapshot["revision"],
+                    frames=frames,
+                    transcript=transcript,
+                    warning=combined_warning,
+                    intelligence=intelligence_data,
+                )
+            except NoteConflict as conflict:
+                latest_state = self.library.note_state(sessionId)
+                self._conflicts[sessionId] = {
+                    "sessionId": sessionId,
+                    "expectedRevision": conflict.expected_revision,
+                    "currentRevision": conflict.current_revision,
+                    "currentMarkdown": latest_state["markdown"],
+                    "generatedMarkdown": result.report,
+                    "frames": frames,
+                    "transcript": transcript,
+                    "warning": combined_warning,
+                    "intelligence": intelligence_data,
+                }
+                raise NoteConflictProblem(
+                    conflict.expected_revision,
+                    conflict.current_revision,
+                    current_markdown=latest_state["markdown"],
+                    generated_markdown=result.report,
+                    session_id=sessionId,
+                ) from None
+
             session_path = directory / "session.json"
             session_meta = clean_metadata(read(session_path))
-            session_meta.update(recordingState="completed", noteCompleted=True,
-                                completedAt=datetime.now().astimezone().isoformat())
+            session_meta.update(
+                recordingState="completed" if result.complete else session_meta.get("recordingState", "stopped"),
+                noteCompleted=bool(result.complete),
+                completedAt=datetime.now().astimezone().isoformat(),
+            )
             save(session_path, session_meta)
-            self.notification.emit("笔记生成完成", f"《{course}》的复习笔记已生成", "success")
-            return note
+            try:
+                self.library.scan()
+            except Exception:
+                pass
+            self._log("info", "note_generation_finished", task_id=gen_task_id, details={
+                "session_id": sessionId,
+                "complete": result.complete,
+                "requests": result.usage.get("request_count"),
+            })
+            if result.complete:
+                self._emit_notifications([("笔记生成完成", f"《{course}》的复习笔记已生成", "success")])
+            return {
+                "transcript": transcript,
+                "frames": frames,
+                "report": result.report,
+                "warning": combined_warning,
+                "intelligence": intelligence_data,
+                "revision": saved["revision"],
+                "version": saved["version"],
+                "partial": not result.complete,
+            }
         finally:
+            self._active_gen = None
+            self.progress = ""
+            self.generation.release()
+
+    def retry_failed_chunks(self, session_id: str, chunk_ids: Optional[list[str]] = None) -> dict[str, Any]:
+        ctx = self._retry_contexts.get(session_id)
+        if not ctx:
+            raise Problem("该课程没有可重试的失败分段，请点击重新生成")
+        with self.lock:
+            if self.capture or not self.generation.acquire(False):
+                raise Problem("正在录制或生成笔记，请稍后重试")
+        token = CancellationToken()
+        try:
+            config = dict(ctx["config"])
+            api_key = self._resolve_key(config)
+            generator: NoteGenerator = ctx["generator"]
+            prev_result: GenerationResult = ctx["result"]
+            self._active_gen = {
+                "taskId": prev_result.task_id,
+                "sessionId": session_id,
+                "course": ctx["course"],
+                "templateId": prev_result.template_id,
+                "token": token,
+                "event": "retrying",
+                "current": 0,
+                "total": len(chunk_ids or prev_result.failed_chunks or prev_result.pending_chunks),
+                "progress": 0.0,
+            }
+            ai = create_provider({**config, "apiKey": api_key})
+            with ai.client:
+                generator.client = UsageCompletionAdapter(ai)
+                result = generator.retry_failed(prev_result, chunk_ids, cancellation=token)
+            combined_warning = "\n".join(item for item in [ctx["warning"], *result.warnings] if item)
+            intelligence_data = result.to_dict()
+            if result.complete:
+                self._retry_contexts.pop(session_id, None)
+            state = self.library.note_state(session_id)
+            expected_rev = ctx["expected_revision"]
+            if expected_rev != state["revision"]:
+                self._conflicts[session_id] = {
+                    "sessionId": session_id,
+                    "expectedRevision": expected_rev,
+                    "currentRevision": state["revision"],
+                    "currentMarkdown": state["markdown"],
+                    "generatedMarkdown": result.report,
+                    "frames": ctx["frames"],
+                    "transcript": ctx["transcript"],
+                    "warning": combined_warning,
+                    "intelligence": intelligence_data,
+                }
+                raise NoteConflictProblem(
+                    expected_rev,
+                    state["revision"],
+                    current_markdown=state["markdown"],
+                    generated_markdown=result.report,
+                    session_id=session_id,
+                )
+            saved = self.library.save_generated_note(
+                session_id,
+                result.report,
+                expected_revision=expected_rev,
+                frames=ctx["frames"],
+                transcript=ctx["transcript"],
+                warning=combined_warning,
+                intelligence=intelligence_data,
+            )
+            ctx["expected_revision"] = saved["revision"]
+            if result.complete:
+                session_path = self.root / session_id / "session.json"
+                session_meta = clean_metadata(read(session_path))
+                session_meta.update(recordingState="completed", noteCompleted=True,
+                                    completedAt=datetime.now().astimezone().isoformat())
+                save(session_path, session_meta)
+                self._emit_notifications([("分段重试完成", f"《{ctx['course']}》完整笔记已更新", "success")])
+            return {
+                "transcript": ctx["transcript"],
+                "frames": ctx["frames"],
+                "report": result.report,
+                "warning": combined_warning,
+                "intelligence": intelligence_data,
+                "revision": saved["revision"],
+                "version": saved["version"],
+                "partial": not result.complete,
+            }
+        finally:
+            self._active_gen = None
             self.progress = ""
             self.generation.release()
 

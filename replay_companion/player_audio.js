@@ -2,6 +2,22 @@
   const key = Symbol.for('lectureDesk.audio')
   let state = window[key]
   const fail = error => ({error})
+  if (op === 'probe') {
+    const v = [...document.querySelectorAll('video')].filter(v => v.currentSrc || v.src || v.srcObject)[index]
+    if (!v) return {supported: false, hasVideo: false}
+    return {
+      hasVideo: true,
+      supported: typeof v.captureStream === 'function',
+      busy: Boolean(state && state.id !== id),
+      currentTime: v.currentTime,
+      duration: Number.isFinite(v.duration) ? v.duration : 0,
+      ended: v.ended,
+      paused: v.paused,
+      muted: v.muted || !v.volume,
+      rate: v.playbackRate,
+      ready: v.readyState,
+    }
+  }
   if (op === 'reserve') {
     const v = [...document.querySelectorAll('video')].filter(v => v.currentSrc || v.src || v.srcObject)[index]
     if (!v || v.ended) return fail('请先打开尚未播完的录播课')
@@ -69,5 +85,7 @@
   if (!state.ended && !v.ended && state.track?.readyState === 'ended') return fail('课程音轨已断开')
   return {currentTime:v.currentTime, duration:Number.isFinite(v.duration) ? v.duration : 0,
           ended:state.ended || v.ended, paused:v.paused, muted:v.muted || !v.volume,
-          rate:v.playbackRate, sampleRate:state.ctx?.sampleRate || 0, chunks:state.chunks.splice(0)}
+          rate:v.playbackRate, ready:v.readyState, network:v.networkState, seeking:v.seeking,
+          decoded:v.getVideoPlaybackQuality?.().totalVideoFrames ?? v.webkitDecodedFrameCount ?? null,
+          sampleRate:state.ctx?.sampleRate || 0, chunks:state.chunks.splice(0)}
 })(__ARGS__)

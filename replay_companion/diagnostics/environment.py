@@ -92,6 +92,8 @@ class EnvironmentDoctor:
         "av": ("av", True),
         "sherpa_onnx": ("sherpa-onnx", True),
         "websockets": ("websockets", True),
+        "docx": ("python-docx", True),
+        "PIL": ("Pillow", True),
         "pyaudiowpatch": ("PyAudioWPatch", os.name == "nt"),
     }
 
@@ -288,7 +290,12 @@ class EnvironmentDoctor:
             None if cache_ok else "检查模型缓存目录权限或可用磁盘空间。",
             directory=str(self.cache_dir), error=cache_error))
         try:
-            usage = shutil.disk_usage(self.data_dir if data_ok else self.project_root)
+            disk_target = self.data_dir
+            while not disk_target.exists() and disk_target != disk_target.parent:
+                disk_target = disk_target.parent
+            if not disk_target.exists():
+                disk_target = self.project_root
+            usage = shutil.disk_usage(disk_target)
             disk = {"free_bytes": usage.free, "total_bytes": usage.total}
             findings.append(_result(PASS if usage.free >= 512 * 1024 * 1024 else WARNING,
                 "剩余磁盘空间充足。" if usage.free >= 512 * 1024 * 1024 else "剩余磁盘空间低于 512 MiB。",
@@ -296,6 +303,20 @@ class EnvironmentDoctor:
         except OSError:
             disk = {"free_bytes": None, "total_bytes": None}
             findings.append(_result(WARNING, "无法读取剩余磁盘空间。"))
+
+        try:
+            katex_js = self.project_root / "node_modules/katex/dist/katex.min.js"
+            md_js = self.project_root / "node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"
+            if not frozen:
+                assets_ok = katex_js.is_file() and md_js.is_file()
+                findings.append(_result(
+                    PASS if assets_ok else WARNING,
+                    "前端离线渲染资源（KaTeX / markdown-it）已就绪。" if assets_ok else "缺少前端离线渲染资源（node_modules）。",
+                    None if assets_ok else "运行 start.bat 或 npm ci 安装 KaTeX 与 markdown-it 离线包。",
+                    katex=katex_js.is_file(), markdown_it=md_js.is_file(),
+                ))
+        except OSError:
+            pass
 
         hardware = {"processor": platform.processor() or None, "logical_cpu_count": os.cpu_count()} if self.include_hardware else None
         overall = ERROR if any(item["status"] == ERROR for item in findings) else WARNING if any(item["status"] == WARNING for item in findings) else PASS

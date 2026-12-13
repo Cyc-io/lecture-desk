@@ -31,7 +31,10 @@ def _model_files(root):
 
 
 def _temporary(path):
-    return path.suffix.lower() in (".part", ".tmp") or (path.name.startswith("tmp") and not path.suffix)
+    lower = path.name.lower()
+    if lower.endswith(".lock"):
+        return False
+    return lower.endswith((".part", ".part.json", ".tmp")) or (path.name.startswith("tmp") and not path.suffix)
 
 
 class StorageMonitor:
@@ -95,6 +98,8 @@ class StorageMonitor:
         models = self.data_root / "models"
         candidates = []
         for path in _model_files(models):
+            if path.name.lower().endswith(".lock"):
+                continue
             if (_temporary(path) or path.suffix.lower() in (".onnx", ".tokens")
                     or path.relative_to(models).as_posix() == "sensevoice/tokens.txt"):
                 stat = path.stat()

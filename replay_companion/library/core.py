@@ -768,11 +768,62 @@ class Library:
 
     def save_generated_note(self, session_id: str, markdown: str, *, expected_revision: str,
                             frames: list | None = None, transcript: list | None = None,
-                            warning: str | None = None) -> dict[str, Any]:
+                            warning: str | None = None, intelligence: dict | None = None) -> dict[str, Any]:
         """Accept the engine's result in memory, before it writes note.json."""
-        extra = {k: v for k, v in dict(frames=frames, transcript=transcript, warning=warning).items()
+        extra = {k: v for k, v in dict(frames=frames, transcript=transcript, warning=warning,
+                                       intelligence=intelligence).items()
                  if v is not None}
         return self._save(session_id, markdown, expected_revision, "generated", extra)
+
+    def get_reference(self, session_id: str) -> str:
+        directory = self._session_directory(session_id)
+        path = directory / "reference.txt"
+        self._check_file(path)
+        if not path.is_file():
+            return ""
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            raise LibraryError("无法读取课件补充文本") from exc
+
+    def save_reference(self, session_id: str, text: str) -> dict[str, Any]:
+        if not isinstance(text, str):
+            raise TypeError("课件补充文本必须是字符串")
+        if len(text) > 500_000:
+            raise ValueError("课件补充文本过长（最多 50 万字符）")
+        self.get_session(session_id)
+        directory = self._session_directory(session_id)
+        path = directory / "reference.txt"
+        self._check_file(path)
+        with self._write_db() as connection:
+            row = connection.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+            if not row or not (directory / "session.json").is_file():
+                raise SessionNotFound("未找到本地课程资料")
+            if row["deleted_at"]:
+                raise LibraryError("请先从回收站恢复课程")
+            if text.strip():
+                temporary: Path | None = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                                     prefix=".reference.txt.", suffix=".tmp",
+                                                     dir=directory, delete=False) as stream:
+                        temporary = Path(stream.name)
+                        stream.write(text)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    temporary.replace(path)
+                except Exception:
+                    if temporary:
+                        temporary.unlink(missing_ok=True)
+                    raise
+            elif path.exists():
+                path.unlink()
+            record = self._load_record(directory)
+            self._apply_managed(record, row)
+            self._replace_search_docs(connection, record, self._tags_for(connection, session_id))
+            connection.execute("UPDATE sessions SET file_signature=?, updated_at=? WHERE session_id=?",
+                               (record["signature"], _now(), session_id))
+        return {"sessionId": session_id, "characters": len(text)}
 
     def _save(self, session_id, markdown, expected_revision, source, extra):
         if not isinstance(markdown, str):

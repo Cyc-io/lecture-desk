@@ -41,7 +41,7 @@ if errorlevel 1 (
 if not exist ".venv\ready.txt" goto install_py
 fc /b requirements.txt .venv\ready.txt >nul 2>&1
 if errorlevel 1 goto install_py
-"%PY%" -c "import sherpa_onnx,websockets.sync.client,av,pyaudiowpatch" >nul 2>&1
+"%PY%" -c "import sherpa_onnx,websockets.sync.client,av,pyaudiowpatch,docx,PIL" >nul 2>&1
 if not errorlevel 1 goto check_web_deps
 
 :install_py

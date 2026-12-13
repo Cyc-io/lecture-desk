@@ -133,30 +133,38 @@ class Smoke(unittest.TestCase):
         self.assertFalse(api("stop")["recording"])
         ref = dict(course="Demo", sessionId=api("courses")[0]["sessionId"])
         note = api("generate", **ref, baseURL=url, model="summary", vision=settings["vision"])
-        self.assertEqual(note["report"], "# Result\n\n$x^2$")
-        self.assertEqual(api("detail", **ref)["note"], note)
-        self.assertEqual(len(stub.calls), 1)
+        self.assertIn("# Result\n\n$x^2$", note["report"])
+        self.assertIn("intelligence", note)
+        self.assertEqual(api("detail", **ref)["note"]["report"], note["report"])
+        self.assertGreaterEqual(len(stub.calls), 2)
         self.assertTrue(note["frames"][0]["jpegBase64"])
         self.assertNotIn(b"image_url", stub.calls[0][2])
+        self.assertIn(b"speech", stub.calls[0][2])
         self.assertEqual(api("models", baseURL=url)["models"], ["summary"])
         settings.update(apiKey="", vision=True)
         api("settings", **settings)
-        api("generate", **ref, baseURL=url, model="summary", vision=settings["vision"])
-        self.assertIn(b"data:image/jpeg;base64,", stub.calls[1][2])
+        calls_before_vision = len(stub.calls)
+        api("generate", **ref, baseURL=url, model="summary", vision=settings["vision"], forceRefresh=True)
+        self.assertTrue(any(b"data:image/jpeg;base64," in body for _, _, body in stub.calls[calls_before_vision:]))
         stub.reject = True
-        fallback = api("generate", **ref, baseURL=url, model="summary", vision=settings["vision"])
-        self.assertIn("回退", fallback["warning"])
-        self.assertIn(b"image_url", stub.calls[2][2])
-        self.assertNotIn(b"image_url", stub.calls[3][2])
+        calls_before_reject = len(stub.calls)
+        fallback = api("generate", **ref, baseURL=url, model="summary", vision=settings["vision"], forceRefresh=True)
+        self.assertRegex(fallback["warning"], r"回退|退回")
+        self.assertTrue(any(b"image_url" in body for _, _, body in stub.calls[calls_before_reject:]))
+        self.assertTrue(any(b"image_url" not in body for _, _, body in stub.calls[calls_before_reject:]))
         local_asr.assert_called_once()
         for path, auth, body in stub.calls:
             self.assertEqual(path, "/custom/v1/chat/completions")
             self.assertEqual(auth, "Bearer dummy-secret")
             self.assertEqual(json.loads(body)["model"], "summary")
-            self.assertIn(b"speech", body)
             self.assertNotIn(b"audio", body)
+        saved_with_key = read(home / "config.json")
+        self.assertNotIn("apiKey", saved_with_key)
+        self.assertTrue(saved_with_key.get("apiKeyEncrypted"))
         api("settings", **{**settings, "apiKey": "", "baseURL": url + "/other"})
-        self.assertEqual(read(home / "config.json")["apiKey"], "")
+        saved_cleared = read(home / "config.json")
+        self.assertEqual(saved_cleared.get("apiKey", ""), "")
+        self.assertNotIn("apiKeyEncrypted", saved_cleared)
         headers = {"X-Video": json.dumps({"course": "Film", "preset": "general"})}
         self.assertEqual(client.post("/api/file", headers=headers, content=b"bad").status_code, 400)
         for url in ["https://127.0.0.1/test", "http://example.org/", "https://example.org/#ticket"]:
@@ -174,7 +182,6 @@ class Smoke(unittest.TestCase):
             res.status, res.length, res.read.side_effect = 200, len(movie), io.BytesIO(movie).read
             api("link", course="Remote", preset="math", url="https://example.org/sample.mp4")
         self.assertEqual(len(api("courses")), 3)
-        self.assertEqual(len(stub.calls), 4)
 
     def test_migration(self):
         for bad in INVALID_ENTRIES:
@@ -183,9 +190,26 @@ class Smoke(unittest.TestCase):
                 save(path, dict(baseURL="https://example.org/v1", textModel="old", browserUrl=bad,
                                 asrApiKey="unused", vlApiKey="unused", apiKey="keep"))
                 server, _, _ = make_server(path.parent, 0)
-                server.server_close()
-                self.assertEqual(read(path), dict(baseURL="https://example.org/v1", model="old",
-                                                 vision=False, apiKey="keep", browserUrl=DEFAULT_BROWSER_URL))
+                try:
+                    migrated = read(path)
+                    self.assertEqual(migrated["baseURL"], "https://example.org/v1")
+                    self.assertEqual(migrated["model"], "old")
+                    self.assertEqual(migrated["vision"], False)
+                    self.assertEqual(migrated["browserUrl"], DEFAULT_BROWSER_URL)
+                    self.assertNotIn("textModel", migrated)
+                    self.assertNotIn("asrApiKey", migrated)
+                    self.assertNotIn("vlApiKey", migrated)
+                    # Legacy plaintext apiKey is preserved until explicit user migration.
+                    self.assertEqual(migrated["apiKey"], "keep")
+                    if server.key_store is not None:
+                        self.assertTrue(server.key_store.public_status()["needsMigration"])
+                        server.key_store.migrate_legacy_config()
+                        after = read(path)
+                        self.assertNotIn("apiKey", after)
+                        self.assertTrue(after["apiKeyEncrypted"])
+                        self.assertEqual(server.key_store.read(), "keep")
+                finally:
+                    server.server_close()
 
     def test_portal_transitions(self):
         from replay_companion.browser import BrowserManager

@@ -1,24 +1,69 @@
+"""Local HTTP console server wiring recording, tasks, AI intelligence, library, security and diagnostics."""
+from __future__ import annotations
+
 import argparse
 import base64
 import ctypes
+import importlib.metadata
 import json
+import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
+from .asr import sensevoice_model_files
 from .browser import BrowserManager
-from .engine import Engine, read, save
+from .diagnostics import DiagnosticReportExporter, EnvironmentDoctor
+from .diagnostics.report import ReportExportError
+from .engine import Engine, NoteConflictProblem, read, save
+from .exporters import (
+    export_docx,
+    export_markdown_course,
+    export_markdown_session,
+    export_pdf,
+)
+from .exporters.common import ExportError
+from .intelligence import TemplateError, TemplateRegistry
+from .library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
 from .presets import PRESETS
-from .provider import DEFAULTS, Problem, configure, create_provider, entry_url, validate_endpoint
+from .provider import (
+    APP_VERSION,
+    DEFAULTS,
+    Problem,
+    configure,
+    create_provider,
+    entry_url,
+    persistable_settings,
+    public_settings,
+    resolve_api_key,
+    validate_endpoint,
+)
+from .security import ApiKeyStore, ApiKeyStoreError, get_structured_logger
+from .tasks import TaskCoordinator
+from .timeline import enrich_transcript_with_timeline, load_timeline
 from .video import import_video
 from .windows import list_windows
 
 ROOT = Path(__file__).resolve().parents[1]
+LARGE_BODY_ACTIONS = frozenset({
+    "library/note-save",
+    "library/reference-save",
+    "generate-resolve-conflict",
+    "template-save",
+})
+DEFAULT_PREFERENCES = {
+    "notificationsEnabled": True,
+    "theme": "system",
+    "onboardingCompleted": False,
+    "experimentalMultiCourse": False,
+}
 
 
 def assets():
@@ -43,15 +88,50 @@ def assets():
     }
 
 
-def hotkeys(engine, state, shutdown):
+def _close_logger(logger) -> None:
+    if logger is None:
+        return
+    base = logger.logger if hasattr(logger, "logger") else logger
+    for handler in list(getattr(base, "handlers", [])):
+        try:
+            base.removeHandler(handler)
+            handler.close()
+        except Exception:
+            pass
+
+
+def _installed_dependencies() -> dict[str, str]:
+    packages = (
+        "httpx", "numpy", "opencv-python-headless", "mss", "av",
+        "sherpa-onnx", "websockets", "python-docx", "Pillow", "PyAudioWPatch",
+    )
+    resolved: dict[str, str] = {}
+    for pkg in packages:
+        try:
+            resolved[pkg] = importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            resolved[pkg] = "not-installed"
+    return resolved
+
+
+def _sanitize_library_item(item: dict) -> dict:
+    cleaned = dict(item)
+    cleaned.pop("path", None)
+    cleaned.pop("directory", None)
+    cleaned.pop("session_path", None)
+    return cleaned
+
+
+def hotkeys(coordinator: TaskCoordinator, state, shutdown):
     from ctypes import wintypes
     user = ctypes.windll.user32
     msg = wintypes.MSG()
     active = False
     try:
         while not shutdown.wait(.08):
-            if bool(engine.capture) != active:
-                active = bool(engine.capture)
+            recording = coordinator.has_active_recording()
+            if recording != active:
+                active = recording
                 if active:
                     state["globalF9"] = bool(user.RegisterHotKey(None, 1, 0x4000, 0x78))
                 elif state["globalF9"]:
@@ -59,7 +139,12 @@ def hotkeys(engine, state, shutdown):
                     state["globalF9"] = False
             while user.PeekMessageW(ctypes.byref(msg), None, 0x312, 0x312, 1):
                 try:
-                    engine.bookmark()
+                    if coordinator.engine.capture:
+                        coordinator.engine.bookmark()
+                    else:
+                        active_ids = sorted(coordinator.active_session_ids())
+                        if active_ids:
+                            coordinator.control_isolated(active_ids[-1], "bookmark")
                 except (Problem, OSError):
                     pass
     finally:
@@ -68,36 +153,121 @@ def hotkeys(engine, state, shutdown):
 
 def make_server(home, port):
     static = assets()
+    home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
-    path = home / "config.json"
-    old = read(path) if path.exists() else DEFAULTS.copy()
-    settings = configure(DEFAULTS, old)
-    if settings != old:
-        save(path, settings)
+    config_path = home / "config.json"
+    use_dpapi = os.name == "nt"
+    key_store = ApiKeyStore(config_path) if use_dpapi else None
+
+    raw_old = read(config_path) if config_path.exists() else {}
+    if not isinstance(raw_old, dict):
+        raw_old = {}
+    has_encrypted = isinstance(raw_old.get("apiKeyEncrypted"), str) and bool(raw_old.get("apiKeyEncrypted"))
+    has_legacy_plain = isinstance(raw_old.get("apiKey"), str) and bool(raw_old.get("apiKey").strip())
+    settings = configure(DEFAULTS, raw_old if raw_old else DEFAULTS)
+
+    # Never auto-migrate legacy plaintext API key on startup; only normalize non-key fields.
+    # Never write plaintext apiKey when encrypted blob already exists.
+    normalized_disk = persistable_settings(settings, keep_legacy_key=(not use_dpapi) or (has_legacy_plain and not has_encrypted))
+    if has_encrypted:
+        normalized_disk["apiKeyEncrypted"] = raw_old["apiKeyEncrypted"]
+        if raw_old.get("apiKeyEndpoint"):
+            normalized_disk["apiKeyEndpoint"] = raw_old["apiKeyEndpoint"]
+    if not config_path.exists() or normalized_disk != raw_old:
+        save(config_path, normalized_disk)
+    if use_dpapi:
+        # Keep plaintext key out of long-lived in-memory settings dict.
+        settings["apiKey"] = ""
+
     preferences_path = home / "preferences.json"
     try:
-        preferences = read(preferences_path)
+        loaded_prefs = read(preferences_path)
+        if not isinstance(loaded_prefs, dict):
+            loaded_prefs = {}
     except (OSError, ValueError):
-        preferences = {"notificationsEnabled": True}
-    if not isinstance(preferences, dict):
-        preferences = {"notificationsEnabled": True}
-    engine = Engine(home / "notes", settings)
-    engine.notification.enabled = preferences.get("notificationsEnabled") is not False
+        loaded_prefs = {}
+    preferences = {**DEFAULT_PREFERENCES, **{k: v for k, v in loaded_prefs.items() if k in DEFAULT_PREFERENCES}}
+    preferences["notificationsEnabled"] = preferences.get("notificationsEnabled") is not False
+
+    templates_path = home / "templates.json"
+    templates = TemplateRegistry()
+    if templates_path.is_file():
+        try:
+            templates.load(templates_path)
+        except TemplateError:
+            pass
+
+    log_dir = home / "logs"
+    logger_name = f"lecture-desk-{secrets.token_hex(4)}"
+    app_logger = get_structured_logger(logger_name, log_dir, rotation="size")
+
+    library = Library(home / "notes")
+    try:
+        library.scan()
+    except Exception:
+        pass
+
+    def key_resolver_fn(cfg: dict) -> str:
+        return resolve_api_key(key_store, cfg, endpoint=cfg.get("baseURL"))
+
+    engine = Engine(
+        home / "notes",
+        settings,
+        library=library,
+        templates=templates,
+        key_resolver=key_resolver_fn if use_dpapi else None,
+        logger=app_logger,
+    )
+    engine.notification.enabled = bool(preferences["notificationsEnabled"])
     browser = BrowserManager(home / "browser_profile")
+    coordinator = TaskCoordinator(engine, browser, home)
+
     busy = threading.Lock()
     picking = threading.Lock()
-    notification_lock = threading.Lock()
+    prefs_lock = threading.Lock()
+    export_lock = threading.Lock()
+    export_tokens: dict[str, tuple[Path, str, float]] = {}
     state = {"globalF9": False}
+
+    def register_download(path: Path, mime: str) -> str:
+        token = secrets.token_urlsafe(24)
+        now = time.time()
+        with export_lock:
+            # Prune expired or excessive tokens
+            expired = [k for k, (_, _, ts) in export_tokens.items() if now - ts > 3600]
+            for k in expired:
+                export_tokens.pop(k, None)
+            while len(export_tokens) >= 40:
+                export_tokens.pop(next(iter(export_tokens)), None)
+            export_tokens[token] = (path.resolve(), mime, now)
+        return f"/api/export-download/{token}"
+
+    def current_key_status(endpoint: str | None = None) -> dict:
+        target = endpoint or engine.settings["baseURL"]
+        if key_store is not None:
+            try:
+                return key_store.public_status(target)
+            except ApiKeyStoreError as exc:
+                return {"hasKey": False, "protected": False, "endpointMatches": None,
+                        "needsMigration": False, "reason": str(exc)}
+        has_k = bool(engine.settings.get("apiKey"))
+        return {"hasKey": has_k, "protected": False, "endpointMatches": True if has_k else None,
+                "needsMigration": False, "reason": None}
 
     def check_destination(data):
         for key in ("baseURL", "vision", "model"):
             if data.get(key) != engine.settings[key]:
                 raise Problem("模型设置已更改，请刷新后确认发送范围")
 
+    def serialize_templates() -> list[dict]:
+        return [tpl.to_dict() for tpl in templates.list()]
+
     def dispatch(action, data):
-        if action in ("start", "browser-start", "settings", "generate", "recovery-notes",
-                      "recovery-continue", "recovery-continue-screen", "recovery-abandon",
-                      "storage-preview", "storage-clear"):
+        if action in (
+            "start", "browser-start", "settings", "generate", "recovery-notes",
+            "recovery-continue", "recovery-continue-screen", "recovery-abandon",
+            "storage-preview", "storage-clear", "key-migrate",
+        ):
             if not busy.acquire(False):
                 raise Problem("请等待当前任务完成")
             try:
@@ -107,28 +277,175 @@ def make_server(home, port):
         return run(action, data)
 
     def run(action, data):
+        # --------------------------------------------------------------
+        # Init, Settings, Security & Preferences
+        # --------------------------------------------------------------
         if action == "init":
-            config = engine.settings.copy()
-            config.pop("browserUrl", None)
-            config["hasKey"] = bool(config.pop("apiKey", ""))
-            return dict(settings=config, presets={k: v[0] for k, v in PRESETS.items()})
+            ks = current_key_status()
+            return dict(
+                appVersion=APP_VERSION,
+                settings=public_settings(engine.settings, ks),
+                keyStatus=ks,
+                presets={k: v[0] for k, v in PRESETS.items()},
+                templates=serialize_templates(),
+                preferences=dict(preferences),
+                modelStatus=coordinator.model_status(verify_hash=False),
+            )
+
+        if action == "settings":
+            if coordinator.has_active_recording() or engine.auto_generating or engine.generation.locked():
+                raise Problem("录制或生成期间不能更改设置")
+            old_url = engine.settings["baseURL"]
+            updated = configure(engine.settings, data)
+            submitted_key = (data.get("apiKey") or "").strip() if isinstance(data.get("apiKey"), str) else ""
+            clear_key = bool(data.get("clearKey"))
+            url_changed = updated["baseURL"] != old_url
+            if key_store is not None:
+                # Preserve existing DPAPI blob only when endpoint unchanged and user did not clear/replace key.
+                raw_disk = read(config_path) if config_path.exists() else {}
+                disk_payload = persistable_settings(updated, keep_legacy_key=False)
+                if not submitted_key and not clear_key and not url_changed:
+                    if raw_disk.get("apiKeyEncrypted"):
+                        disk_payload["apiKeyEncrypted"] = raw_disk["apiKeyEncrypted"]
+                        if raw_disk.get("apiKeyEndpoint"):
+                            disk_payload["apiKeyEndpoint"] = raw_disk["apiKeyEndpoint"]
+                    elif raw_disk.get("apiKey"):
+                        disk_payload["apiKey"] = raw_disk["apiKey"]
+                save(config_path, disk_payload)
+                if submitted_key:
+                    try:
+                        key_store.save(submitted_key, endpoint=updated["baseURL"])
+                    except ApiKeyStoreError as exc:
+                        raise Problem(str(exc)) from None
+                elif clear_key or url_changed:
+                    try:
+                        key_store.delete()
+                    except ApiKeyStoreError as exc:
+                        raise Problem(str(exc)) from None
+                updated["apiKey"] = ""
+            else:
+                save(config_path, updated)
+            if url_changed or updated["model"] != engine.settings["model"]:
+                engine.summary_cache.clear()
+            engine.settings = updated
+            return run("init", {})
+
+        if action == "key-migrate":
+            if key_store is None:
+                raise Problem("当前操作系统不支持 Windows DPAPI")
+            try:
+                res = key_store.migrate_legacy_config(endpoint=engine.settings["baseURL"])
+            except ApiKeyStoreError as exc:
+                raise Problem(str(exc)) from None
+            return {
+                "migrated": res.migrated,
+                "hasKey": res.has_key,
+                "message": res.message,
+                "keyStatus": current_key_status(),
+            }
+
+        if action == "key-test":
+            raw_url = data.get("baseURL") or engine.settings["baseURL"]
+            url, _ = validate_endpoint(engine.settings, {"baseURL": raw_url, "apiKey": ""})
+            key = resolve_api_key(
+                key_store,
+                engine.settings,
+                endpoint=url,
+                override_key=data.get("apiKey", ""),
+                clear_key=bool(data.get("clearKey")),
+            )
+            model = (data.get("model") or engine.settings.get("model") or "").strip()
+            ai = create_provider({"baseURL": url, "apiKey": key})
+            with ai.client:
+                return ai.test_connection(model)
+
         if action == "models":
-            url, key = validate_endpoint(engine.settings, data)
+            url, _ = validate_endpoint(engine.settings, {"baseURL": data.get("baseURL", ""), "apiKey": ""})
+            key = resolve_api_key(
+                key_store,
+                engine.settings,
+                endpoint=url,
+                override_key=data.get("apiKey", ""),
+                clear_key=bool(data.get("clearKey")),
+            )
             ai = create_provider({"baseURL": url, "apiKey": key})
             with ai.client:
                 return {"models": ai.list_models()}
+
+        if action == "notifications":
+            if type(data.get("enabled")) is not bool:
+                raise Problem("通知选项无效")
+            with prefs_lock:
+                preferences["notificationsEnabled"] = data["enabled"]
+                save(preferences_path, preferences)
+                engine.notification.enabled = data["enabled"]
+            return {"notificationsEnabled": engine.notification.enabled}
+
+        if action == "preferences":
+            with prefs_lock:
+                if "notificationsEnabled" in data:
+                    if type(data["notificationsEnabled"]) is not bool:
+                        raise Problem("通知选项无效")
+                    preferences["notificationsEnabled"] = data["notificationsEnabled"]
+                    engine.notification.enabled = data["notificationsEnabled"]
+                if "theme" in data:
+                    if data["theme"] not in ("system", "light", "dark"):
+                        raise Problem("主题模式无效")
+                    preferences["theme"] = data["theme"]
+                if "onboardingCompleted" in data:
+                    if type(data["onboardingCompleted"]) is not bool:
+                        raise Problem("引导状态无效")
+                    preferences["onboardingCompleted"] = data["onboardingCompleted"]
+                if "experimentalMultiCourse" in data:
+                    if type(data["experimentalMultiCourse"]) is not bool:
+                        raise Problem("并行开关无效")
+                    preferences["experimentalMultiCourse"] = data["experimentalMultiCourse"]
+                save(preferences_path, preferences)
+            return {"preferences": dict(preferences)}
+
+        # --------------------------------------------------------------
+        # Recording, Multi-Course Task Center & Recovery
+        # --------------------------------------------------------------
+        if action == "status":
+            cursor = data.get("notificationCursor", 0)
+            if type(cursor) is not int or cursor < 0:
+                raise Problem("通知游标无效")
+            return {
+                **coordinator.snapshot(),
+                **state.copy(),
+                "notificationEvents": engine.notification.since(cursor),
+            }
+
         if action == "windows":
             return {"windows": list_windows()}
+
         if action == "browser-open":
             return browser.open(entry_url(engine.settings["browserUrl"]))
+
         if action == "browser-tabs":
             return browser.tabs()
+
+        if action == "browser-probe":
+            tab_id = data.get("tabId")
+            if not isinstance(tab_id, str) or not tab_id.strip():
+                raise Problem("请先选择需要探测的课程标签页")
+            return browser.probe_tab(tab_id.strip())
+
         if action == "browser-start":
-            if sys.platform != "win32":
-                raise Problem("系统环回音频录制需要 Windows")
             if data.get("autoGenerate") is True:
                 check_destination(data)
             course = data.get("course") or "课堂实录"
+            if data.get("isolated") is True:
+                return coordinator.start_isolated_browser(
+                    course,
+                    data["tabId"],
+                    data.get("preset", "math"),
+                    data.get("speed", 2),
+                    data.get("autoGenerate") is True,
+                )
+            if sys.platform != "win32":
+                raise Problem("系统环回音频录制需要 Windows")
+            coordinator.assert_single_mode_allowed()
             return engine.start_browser(
                 course,
                 browser.resolve(data["tabId"]),
@@ -136,14 +453,56 @@ def make_server(home, port):
                 data.get("speed", 2),
                 data.get("autoGenerate") is True,
             )
-        if action == "status":
-            cursor = data.get("notificationCursor", 0)
-            if type(cursor) is not int or cursor < 0:
-                raise Problem("通知游标无效")
-            return {**engine.status(), **state.copy(),
-                    "notificationEvents": engine.notification.since(cursor)}
-        if action in ("recovery-continue", "recovery-continue-screen") and sys.platform != "win32":
-            raise Problem("系统环回录制需要 Windows")
+
+        if action == "start":
+            if sys.platform != "win32":
+                raise Problem("系统环回录制需要 Windows")
+            coordinator.assert_single_mode_allowed()
+            return engine.start(data["course"], data["region"], data["preset"])
+
+        if action == "stop":
+            task_id = data.get("taskId")
+            if task_id:
+                return coordinator.stop_isolated(task_id)
+            return engine.stop()
+
+        if action == "bookmark":
+            task_id = data.get("taskId")
+            if task_id:
+                return coordinator.control_isolated(task_id, "bookmark")
+            return engine.bookmark()
+
+        if action == "task-stop":
+            return coordinator.stop_isolated(data["taskId"])
+
+        if action == "task-pause":
+            return coordinator.control_isolated(data["taskId"], "pause")
+
+        if action == "task-resume":
+            return coordinator.control_isolated(data["taskId"], "resume")
+
+        if action == "task-rate":
+            return coordinator.control_isolated(data["taskId"], "rate", speed=data.get("speed"))
+
+        if action == "task-bookmark":
+            return coordinator.control_isolated(data["taskId"], "bookmark")
+
+        if action == "select":
+            if sys.platform != "win32" or not picking.acquire(False):
+                raise Problem("请在 Windows 上完成当前框选")
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-m", "replay_companion.region"],
+                    cwd=ROOT, capture_output=True, timeout=120, check=True,
+                )
+                return json.loads(result.stdout) if result.stdout else None
+            finally:
+                picking.release()
+
+        if action in ("recovery-continue", "recovery-continue-screen"):
+            if sys.platform != "win32":
+                raise Problem("系统环回录制需要 Windows")
+            coordinator.assert_single_mode_allowed()
         if action == "recovery-continue":
             return engine.resume_browser(data["sessionId"], browser.resolve(data["tabId"]))
         if action == "recovery-continue-screen":
@@ -153,76 +512,380 @@ def make_server(home, port):
             return engine.recovery_to_notes(data["sessionId"])
         if action == "recovery-abandon":
             return engine.abandon_recovery(data["sessionId"])
-        if action == "notifications":
-            if type(data.get("enabled")) is not bool:
-                raise Problem("通知选项无效")
-            preferences = {"notificationsEnabled": data["enabled"]}
-            with notification_lock:
-                save(preferences_path, preferences)
-                engine.notification.enabled = data["enabled"]
-            return {"notificationsEnabled": engine.notification.enabled}
+
+        # --------------------------------------------------------------
+        # AI Note Generation, Templates, Cancel, Retry & Conflicts
+        # --------------------------------------------------------------
+        if action == "generate":
+            check_destination(data)
+            return engine.generate(
+                data["course"],
+                data["sessionId"],
+                template_id=data.get("templateId"),
+                chunk_strategy=data.get("chunkStrategy"),
+                user_requirements=data.get("userRequirements"),
+                expected_revision=data.get("expectedRevision"),
+                force_refresh=bool(data.get("forceRefresh")),
+            )
+
+        if action == "generate-start":
+            check_destination(data)
+            return coordinator.start_generation_task(
+                data["course"],
+                data["sessionId"],
+                template_id=data.get("templateId"),
+                chunk_strategy=data.get("chunkStrategy"),
+                user_requirements=data.get("userRequirements"),
+                expected_revision=data.get("expectedRevision"),
+                force_refresh=bool(data.get("forceRefresh")),
+            )
+
+        if action == "generate-cancel":
+            return engine.cancel_generation(data.get("sessionId"))
+
+        if action == "generate-retry-chunks":
+            chunk_ids = data.get("chunkIds")
+            if chunk_ids is not None and (not isinstance(chunk_ids, list) or not all(isinstance(x, str) for x in chunk_ids)):
+                raise Problem("分段 ID 列表格式无效")
+            return engine.retry_failed_chunks(data["sessionId"], chunk_ids)
+
+        if action == "generate-resolve-conflict":
+            return engine.resolve_conflict(
+                data["sessionId"],
+                data.get("choice", ""),
+                merged_markdown=data.get("markdown"),
+            )
+
+        if action == "templates":
+            return {"templates": serialize_templates()}
+
+        if action == "template-save":
+            tid = str(data.get("id", "")).strip()
+            name = str(data.get("name", "")).strip()
+            instructions = str(data.get("instructions", "")).strip()
+            description = str(data.get("description", "")).strip()
+            sections = data.get("required_sections") or data.get("requiredSections") or []
+            tags = data.get("tags") or ["custom"]
+            if not isinstance(sections, list) or not isinstance(tags, list):
+                raise Problem("模板栏目和标签必须是数组")
+            try:
+                existing = next((t for t in templates.list() if t.id == tid), None)
+                if existing and not existing.builtin:
+                    templates.update_custom(
+                        tid, name=name, description=description, instructions=instructions,
+                        required_sections=[str(s).strip() for s in sections if str(s).strip()],
+                        tags=[str(t).strip() for t in tags if str(t).strip()],
+                    )
+                else:
+                    templates.create_custom(
+                        tid, name, instructions, description=description,
+                        required_sections=[str(s).strip() for s in sections if str(s).strip()],
+                        tags=[str(t).strip() for t in tags if str(t).strip()],
+                    )
+                templates.save(templates_path)
+            except TemplateError as exc:
+                raise Problem(str(exc)) from None
+            return {"templates": serialize_templates()}
+
+        if action == "template-delete":
+            tid = str(data.get("id", "")).strip()
+            try:
+                templates.remove_custom(tid)
+                templates.save(templates_path)
+            except TemplateError as exc:
+                raise Problem(str(exc)) from None
+            return {"templates": serialize_templates()}
+
+        # --------------------------------------------------------------
+        # Library, Full-Text Search, Editing, Versions & Exports
+        # --------------------------------------------------------------
+        if action == "courses":
+            return engine.courses()
+
+        if action == "detail":
+            return engine.detail(data["course"], data["sessionId"])
+
+        if action == "library/sessions":
+            library.scan()
+            course_filter = data.get("course") or None
+            include_deleted = bool(data.get("includeDeleted"))
+            items = [_sanitize_library_item(item) for item in library.list_sessions(
+                include_deleted=include_deleted, course=course_filter
+            )]
+            return {"sessions": items}
+
+        if action == "library/session":
+            sid = data["sessionId"]
+            item = _sanitize_library_item(library.get_session(sid))
+            directory = engine.root / sid
+            timeline = load_timeline(directory)
+            source_type = item.get("source_type", "")
+            transcript_raw = item.get("transcript") or []
+            item["timeline"] = timeline
+            item["transcriptAligned"] = enrich_transcript_with_timeline(transcript_raw, timeline, source_type)
+            item["referenceText"] = library.get_reference(sid)
+            item["versions"] = library.list_versions(sid)
+            item["hasRetryableChunks"] = sid in engine._retry_contexts
+            conflict = engine.get_conflict(sid)
+            if conflict:
+                item["conflict"] = {
+                    "expectedRevision": conflict["expectedRevision"],
+                    "currentRevision": conflict["currentRevision"],
+                    "currentMarkdown": conflict["currentMarkdown"],
+                    "generatedMarkdown": conflict["generatedMarkdown"],
+                }
+            return item
+
+        if action == "library/metadata":
+            sid = data["sessionId"]
+            allowed = ("semester", "teacher", "week", "section", "tags", "favorite")
+            changes = {k: data[k] for k in allowed if k in data}
+            if not changes:
+                raise Problem("请至少提供一个需要更新的元数据字段")
+            updated = library.update_metadata(sid, **changes)
+            return _sanitize_library_item(updated)
+
+        if action == "library/search":
+            query = str(data.get("query") or "")
+            hits = library.search(
+                query,
+                course=data.get("course") or None,
+                start=data.get("start") or None,
+                end=data.get("end") or None,
+                tags=data.get("tags") or None,
+                session_id=data.get("sessionId") or None,
+                fields=data.get("fields") or None,
+                limit=int(data.get("limit") or 50),
+                include_deleted=bool(data.get("includeDeleted")),
+            )
+            return {"hits": hits, "total": len(hits)}
+
+        if action == "library/note-save":
+            sid = data["sessionId"]
+            markdown = data.get("markdown")
+            expected_rev = data.get("expectedRevision")
+            if not isinstance(markdown, str):
+                raise Problem("笔记内容必须是字符串")
+            if not isinstance(expected_rev, str) or not expected_rev:
+                raise Problem("缺少笔记版本校验码（expectedRevision）")
+            saved = library.save_note(sid, markdown, expected_revision=expected_rev)
+            return saved
+
+        if action == "library/reference-save":
+            sid = data["sessionId"]
+            text = data.get("text", "")
+            return library.save_reference(sid, text)
+
+        if action == "library/versions":
+            sid = data["sessionId"]
+            return {"versions": library.list_versions(sid)}
+
+        if action == "library/version":
+            sid = data["sessionId"]
+            ver = int(data["version"])
+            return library.get_version(sid, ver)
+
+        if action == "library/version-restore":
+            sid = data["sessionId"]
+            ver = int(data["version"])
+            expected_rev = data.get("expectedRevision")
+            if not isinstance(expected_rev, str) or not expected_rev:
+                raise Problem("缺少当前版本校验码（expectedRevision）")
+            return library.restore_version(sid, ver, expected_revision=expected_rev)
+
+        if action == "library/delete":
+            sid = data["sessionId"]
+            if sid in engine._active_session_ids() or (engine._active_gen and engine._active_gen["sessionId"] == sid):
+                raise Problem("正在录制或生成笔记的课程不能删除")
+            return _sanitize_library_item(library.soft_delete(sid))
+
+        if action == "library/trash":
+            items = [_sanitize_library_item(item) for item in library.list_trash()]
+            return {"sessions": items}
+
+        if action == "library/trash-restore":
+            return _sanitize_library_item(library.restore_session(data["sessionId"]))
+
+        if action == "library/trash-purge":
+            sid = data["sessionId"]
+            if sid in engine._active_session_ids():
+                raise Problem("活动录制中的课程不能彻底删除")
+            if data.get("confirmed") is not True:
+                raise Problem("永久删除需要明确二次确认（confirmed=true）")
+            library.purge_session(sid, confirmed=True)
+            return {"purged": True, "sessionId": sid}
+
+        if action == "library/scan":
+            return library.scan()
+
+        if action == "library/rebuild":
+            return library.rebuild_index()
+
+        if action == "library/export":
+            fmt = str(data.get("format", "")).strip().lower()
+            exports_dir = home / "exports"
+            exports_dir.mkdir(parents=True, exist_ok=True)
+            if fmt == "markdown_session":
+                zip_bundle = data.get("zip", True) is not False
+                out = export_markdown_session(
+                    library, data["sessionId"], exports_dir,
+                    include_front_matter=data.get("includeFrontMatter", True) is not False,
+                    zip_bundle=zip_bundle,
+                )
+                download_url = register_download(out, "application/zip") if zip_bundle else None
+                return {"format": fmt, "fileName": out.name, "downloadUrl": download_url, "isDirectory": not zip_bundle}
+            if fmt == "markdown_course":
+                zip_bundle = data.get("zip", True) is not False
+                out = export_markdown_course(
+                    library, data["course"], exports_dir,
+                    include_front_matter=data.get("includeFrontMatter", True) is not False,
+                    zip_bundle=zip_bundle,
+                )
+                download_url = register_download(out, "application/zip") if zip_bundle else None
+                return {"format": fmt, "fileName": out.name, "downloadUrl": download_url, "isDirectory": not zip_bundle}
+            if fmt == "docx":
+                out = export_docx(library, data["sessionId"], exports_dir)
+                mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                return {"format": fmt, "fileName": out.name, "downloadUrl": register_download(out, mime)}
+            if fmt == "pdf":
+                out = export_pdf(library, data["sessionId"], exports_dir)
+                return {"format": fmt, "fileName": out.name, "downloadUrl": register_download(out, "application/pdf")}
+            raise Problem("不支持的导出格式（支持 markdown_session / markdown_course / docx / pdf）")
+
+        # --------------------------------------------------------------
+        # Local Models, Storage & Environment Diagnostics
+        # --------------------------------------------------------------
+        if action == "models-local":
+            return coordinator.model_status(verify_hash=bool(data.get("verify")))
+
+        if action == "model-download-start":
+            return coordinator.start_model_download(replace_existing=bool(data.get("replaceExisting")))
+
+        if action == "model-download-pause":
+            return coordinator.pause_model_download()
+
+        if action == "model-download-resume":
+            return coordinator.resume_model_download()
+
+        if action == "model-download-cancel":
+            return coordinator.cancel_model_download()
+
+        if action == "model-import":
+            return coordinator.import_offline_model(
+                str(data.get("name") or ""),
+                str(data.get("sourcePath") or ""),
+                replace_existing=bool(data.get("replaceExisting")),
+            )
+
         if action == "storage-preview":
             return engine.storage.preview_cleanup()
+
         if action == "storage-clear":
-            if engine.capture or engine.generation.locked() or engine.auto_generating:
-                raise Problem("录制或笔记生成期间不能清理缓存")
+            if coordinator.is_busy_for_cleanup():
+                raise Problem("录制、笔记生成或模型下载期间不能清理缓存")
             try:
                 return engine.storage.clear_preview(data.get("token"))
             except ValueError as exc:
                 raise Problem(str(exc)) from None
-        if action == "courses":
-            return engine.courses()
-        if action == "detail":
-            return engine.detail(data["course"], data["sessionId"])
-        if action == "select":
-            if sys.platform != "win32" or not picking.acquire(False):
-                raise Problem("请在 Windows 上完成当前框选")
+
+        if action == "diagnostics":
+            doctor = EnvironmentDoctor(
+                project_root=ROOT,
+                data_dir=home,
+                cache_dir=home / "models",
+                model_files=sensevoice_model_files(home / "models/sensevoice"),
+                app_version=APP_VERSION,
+                include_hardware=True,
+            )
+            report = doctor.run()
+            # Scrub local paths from UI display payload as well
+            from .security.logging import sanitize_data
+            return sanitize_data(report)
+
+        if action == "diagnostics-export":
+            doctor = EnvironmentDoctor(
+                project_root=ROOT,
+                data_dir=home,
+                cache_dir=home / "models",
+                model_files=sensevoice_model_files(home / "models/sensevoice"),
+                app_version=APP_VERSION,
+                include_hardware=True,
+            )
+            env_report = doctor.run()
+            diag_dir = home / "diagnostics"
+            diag_dir.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            dest = diag_dir / f"lecture-desk-diagnostics-{stamp}.zip"
             try:
-                result = subprocess.run([sys.executable, "-m", "replay_companion.region"],
-                                        cwd=ROOT, capture_output=True, timeout=120, check=True)
-                return json.loads(result.stdout) if result.stdout else None
-            finally:
-                picking.release()
-        if action == "start":
-            if sys.platform != "win32":
-                raise Problem("系统环回录制需要 Windows")
-            return engine.start(data["course"], data["region"], data["preset"])
-        if action == "stop":
-            return engine.stop()
-        if action == "bookmark":
-            return engine.bookmark()
-        if action == "settings":
-            if engine.capture or engine.auto_generating:
-                raise Problem("录制或生成期间不能更改设置")
-            updated = configure(engine.settings, data)
-            save(path, updated)
-            engine.settings = updated
-            return run("init", {})
-        if action == "generate":
-            check_destination(data)
-            return engine.generate(data["course"], data["sessionId"])
+                archive = DiagnosticReportExporter().export(
+                    dest,
+                    app_version=APP_VERSION,
+                    environment=env_report,
+                    dependencies=_installed_dependencies(),
+                    diagnostics={"overall": env_report["overall"], "findings": env_report["findings"]},
+                    log_dir=log_dir,
+                )
+            except ReportExportError as exc:
+                raise Problem(str(exc)) from None
+            return {
+                "fileName": archive.name,
+                "sizeBytes": archive.stat().st_size,
+                "downloadUrl": register_download(archive, "application/zip"),
+            }
+
         raise Problem("未知操作")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def reply(self, code, body, mime="application/json"):
+        def reply(self, code, body, mime="application/json", extra_headers=None):
             if mime == "application/json":
-                body = json.dumps(body).encode()
+                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", mime + "; charset=utf-8")
+            content_type = mime if mime.startswith(("application/zip", "application/pdf", "application/vnd.")) else mime + "; charset=utf-8"
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
-                             "style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
-                             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'self'; "
+                "style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            )
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.headers.get("Host") != host or self.path not in static:
+            if self.headers.get("Host") != host:
+                return self.reply(404, {})
+            if self.path.startswith("/api/export-download/"):
+                token = self.path.removeprefix("/api/export-download/")
+                with export_lock:
+                    entry = export_tokens.get(token)
+                if not entry:
+                    return self.reply(404, {"error": "下载链接已失效，请重新导出"})
+                file_path, mime, _ = entry
+                allowed_roots = ((home / "exports").resolve(), (home / "diagnostics").resolve())
+                try:
+                    resolved = file_path.resolve(strict=True)
+                    if not resolved.is_file() or not any(resolved.is_relative_to(r) for r in allowed_roots):
+                        return self.reply(404, {"error": "导出文件不可用"})
+                    payload = resolved.read_bytes()
+                except OSError:
+                    return self.reply(404, {"error": "无法读取导出文件"})
+                encoded_name = quote(resolved.name)
+                return self.reply(
+                    200,
+                    payload,
+                    mime,
+                    extra_headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"},
+                )
+            if self.path not in static:
                 return self.reply(404, {})
             mime, content = static[self.path]
             self.reply(200, content, mime)
@@ -237,7 +900,7 @@ def make_server(home, port):
                     if not busy.acquire(False):
                         raise Problem("请等待当前任务完成")
                     try:
-                        if engine.status()["recording"] or engine.auto_generating:
+                        if coordinator.has_active_recording() or engine.auto_generating:
                             raise Problem("请先停止录制")
                         state["importing"] = "正在读取视频…"
                         if self.path == "/api/file":
@@ -248,17 +911,42 @@ def make_server(home, port):
                             if not 0 < size <= 16384:
                                 raise Problem("链接长度无效")
                             result = import_video(engine, json.loads(self.rfile.read(size)), state)
+                        try:
+                            library.scan()
+                        except Exception:
+                            pass
                         return self.reply(200, result)
                     finally:
                         state.pop("importing", None)
                         busy.release()
-                if not 0 < size <= 32768:
+                action = self.path[5:]
+                max_size = 4 * 1024 * 1024 if action in LARGE_BODY_ACTIONS else 65536
+                if not 0 < size <= max_size:
                     raise Problem("请求大小无效")
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise Problem("请求格式无效")
-                result = dispatch(self.path[5:], data)
-            except Problem as exc:
+                result = dispatch(action, data)
+            except NoteConflictProblem as conflict:
+                return self.reply(409, {
+                    "error": str(conflict),
+                    "code": "note_conflict",
+                    "sessionId": conflict.session_id,
+                    "expectedRevision": conflict.expected_revision,
+                    "currentRevision": conflict.current_revision,
+                    "currentMarkdown": conflict.current_markdown,
+                    "generatedMarkdown": conflict.generated_markdown,
+                })
+            except NoteConflict as conflict:
+                return self.reply(409, {
+                    "error": str(conflict),
+                    "code": "note_conflict",
+                    "expectedRevision": conflict.expected_revision,
+                    "currentRevision": conflict.current_revision,
+                })
+            except SessionNotFound as exc:
+                return self.reply(404, {"error": str(exc)})
+            except (Problem, ExportError, UnsafeSessionPath, LibraryError) as exc:
                 return self.reply(400, {"error": str(exc)})
             except (KeyError, ValueError, TypeError):
                 return self.reply(400, {"error": "参数或数据格式错误"})
@@ -266,7 +954,21 @@ def make_server(home, port):
                 return self.reply(500, {"error": "操作失败，请检查设备、文件权限或模型服务"})
             self.reply(200, result)
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class LectureServer(ThreadingHTTPServer):
+        def server_close(self):
+            try:
+                coordinator.shutdown()
+            except Exception:
+                pass
+            try:
+                super().server_close()
+            finally:
+                _close_logger(app_logger)
+
+    server = LectureServer(("127.0.0.1", port), Handler)
+    server.coordinator = coordinator
+    server.library = library
+    server.key_store = key_store
     host = f"127.0.0.1:{server.server_port}"
     return server, engine, state
 
@@ -280,7 +982,7 @@ if __name__ == "__main__":
     server, engine, state = make_server(args.home, args.port)
     shutdown = threading.Event()
     if sys.platform == "win32":
-        threading.Thread(target=hotkeys, args=(engine, state, shutdown), daemon=True).start()
+        threading.Thread(target=hotkeys, args=(server.coordinator, state, shutdown), daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     print(url, flush=True)
     if not args.headless:
@@ -292,7 +994,3 @@ if __name__ == "__main__":
     finally:
         shutdown.set()
         server.server_close()
-        try:
-            engine.stop()
-        finally:
-            engine.power.close()

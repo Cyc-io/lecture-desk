@@ -267,7 +267,7 @@ def export_docx(library, session_id: str, destination: str | Path) -> Path:
         from docx.enum.text import WD_ALIGN_PARAGRAPH
         from docx.shared import Inches, Pt
     except ImportError as exc:
-        raise ExportError("Word 导出需要安装 requirements-library.txt") from exc
+        raise ExportError("Word 导出需要安装 python-docx（请运行 start.bat 或 pip install -r requirements.txt）") from exc
 
     session = library.get_session(session_id)
     if session.get("deleted_at"):

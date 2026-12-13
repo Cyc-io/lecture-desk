@@ -8,6 +8,18 @@ import cv2
 import numpy as np
 
 
+def open_exclusive_media(directory, prefix, stamp_ms, suffix):
+    """Create a uniquely timestamped media file exclusively without overwriting."""
+    base_ms = max(0, int(stamp_ms))
+    for delta in range(1000):
+        path = directory / f"{prefix}-{base_ms + delta:012}{suffix}"
+        try:
+            return path, path.open("xb")
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"无法为 {prefix}-{base_ms:012}{suffix} 分配唯一文件名")
+
+
 class Board:
     """Keep the sharpest stable view. Ignore brief overlays and loss of detail."""
     def __init__(self):
@@ -71,8 +83,8 @@ class Capture:
         result = board.sample(frame, self.elapsed())
         if result:
             stamp, best = result
-            path = self.directory / f"board-{int(stamp*1000):012}.jpg"
-            with path.open("xb") as output:
+            _, output = open_exclusive_media(self.directory, "board", int(stamp * 1000), ".jpg")
+            with output:
                 output.write(cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes())
             self.board_count += 1
 
@@ -136,9 +148,9 @@ class Capture:
                         if not stream.is_active():
                             raise OSError("loopback disconnected")
                         continue
-                    start = max(0, stamp - len(data) / (2 * channels * rate))
-                    path = self.directory / f"audio-{int(start*1000):012}.wav"
-                    with path.open("xb") as raw, wave.open(raw, "wb") as out:
+                    start = max(self.elapsed_offset, stamp - len(data) / (2 * channels * rate))
+                    _, raw = open_exclusive_media(self.directory, "audio", int(start * 1000), ".wav")
+                    with raw, wave.open(raw, "wb") as out:
                         out.setparams((1, 2, rate, 0, "NONE", "NONE"))
                         while True:
                             samples = np.frombuffer(data, dtype=np.int16).reshape(-1, channels)
