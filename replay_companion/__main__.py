@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -77,6 +78,7 @@ from .provider import (
     validate_endpoint,
 )
 from .security import ApiKeyStore, ApiKeyStoreError, get_structured_logger
+from .runtime import default_data_dir, is_frozen, resource_root, runtime_mode
 from .slide_deck import (
     DECK_MANIFEST_NAME,
     export_slide_deck_pdf,
@@ -87,10 +89,12 @@ from .slide_deck import (
 from .stage_cache import StageCache, compute_media_fingerprint
 from .tasks import TaskCoordinator
 from .timeline import enrich_transcript_with_timeline, load_timeline
+from .updater import check_for_updates
+from .version import GITHUB_RELEASES_URL
 from .video import LIMIT as VIDEO_LIMIT, import_video
 from .windows import list_windows
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = resource_root()
 LARGE_BODY_ACTIONS = frozenset({
     "library/note-save",
     "library/reference-save",
@@ -104,6 +108,8 @@ DEFAULT_PREFERENCES = {
     "experimentalMultiCourse": False,
     "resourcePolicy": "balanced",
     "videosDir": "",
+    "checkUpdatesOnStartup": False,
+    "includePrereleaseUpdates": False,
 }
 
 
@@ -119,7 +125,9 @@ def assets():
     css = re.sub(r"src:url\(fonts/([\w-]+\.woff2)\)[^}]+", embed, css)
     if "url(fonts/" in css:
         raise RuntimeError("Failed to embed fonts")
-    return {
+    ico = ROOT / "packaging/assets/lecture-desk.ico"
+    favicon = ico.read_bytes() if ico.is_file() else b""
+    items = {
         "/": ("text/html", (ROOT / "web/index.html").read_bytes()),
         "/app.js": ("text/javascript", (ROOT / "web/app.js").read_bytes()),
         "/style.css": ("text/css", (ROOT / "web/style.css").read_bytes()),
@@ -127,6 +135,9 @@ def assets():
         "/math.js": ("text/javascript", (katex / "katex.min.js").read_bytes()),
         "/md.js": ("text/javascript", (modules / "markdown-it/dist/browser/markdown-it.umd.min.js").read_bytes()),
     }
+    if favicon:
+        items["/favicon.ico"] = ("image/x-icon", favicon)
+    return items
 
 
 def _close_logger(logger) -> None:
@@ -335,6 +346,8 @@ def make_server(home, port):
             ks = current_key_status()
             return dict(
                 appVersion=APP_VERSION,
+                runtimeMode=runtime_mode(),
+                releasesUrl=GITHUB_RELEASES_URL,
                 settings=public_settings(engine.settings, ks),
                 keyStatus=ks,
                 presets={k: v[0] for k, v in PRESETS.items()},
@@ -344,6 +357,10 @@ def make_server(home, port):
                 resourcePolicy=coordinator.get_resource_policy(),
                 ocrStatus=shared_ocr().status(),
             )
+
+        if action == "update-check":
+            include_pre = bool(data.get("includePrerelease", preferences.get("includePrereleaseUpdates", False)))
+            return check_for_updates(current_version=APP_VERSION, include_prerelease=include_pre)
 
         if action == "settings":
             if coordinator.has_active_recording() or engine.auto_generating or engine.generation.locked():
@@ -453,6 +470,14 @@ def make_server(home, port):
                     if type(data["experimentalMultiCourse"]) is not bool:
                         raise Problem("并行开关无效")
                     preferences["experimentalMultiCourse"] = data["experimentalMultiCourse"]
+                if "checkUpdatesOnStartup" in data:
+                    if type(data["checkUpdatesOnStartup"]) is not bool:
+                        raise Problem("自动检查更新选项无效")
+                    preferences["checkUpdatesOnStartup"] = data["checkUpdatesOnStartup"]
+                if "includePrereleaseUpdates" in data:
+                    if type(data["includePrereleaseUpdates"]) is not bool:
+                        raise Problem("预发布版本选项无效")
+                    preferences["includePrereleaseUpdates"] = data["includePrereleaseUpdates"]
                 save(preferences_path, preferences)
             return {"preferences": dict(preferences)}
 
@@ -544,8 +569,9 @@ def make_server(home, port):
             if sys.platform != "win32" or not picking.acquire(False):
                 raise Problem("请在 Windows 上完成当前框选")
             try:
+                cmd = [sys.executable, "--region-picker"] if is_frozen() else [sys.executable, "-m", "replay_companion.region"]
                 result = subprocess.run(
-                    [sys.executable, "-m", "replay_companion.region"],
+                    cmd,
                     cwd=ROOT, capture_output=True, timeout=120, check=True,
                 )
                 return json.loads(result.stdout) if result.stdout else None
@@ -1842,21 +1868,89 @@ def make_server(home, port):
     return server, engine, state
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+def _smoke_boot_check(home: Path) -> int:
+    """Self-test offline boot, static assets, and core API endpoints without opening a browser."""
+    import urllib.request
+
+    server, _, _ = make_server(home, 0)
+    host = f"127.0.0.1:{server.server_port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for path in ("/", "/app.js", "/style.css", "/math.css", "/md.js", "/math.js"):
+            req = urllib.request.Request(f"http://{host}{path}", headers={"Host": host})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status != 200 or not resp.read():
+                    raise RuntimeError(f"Static asset check failed: {path}")
+        for action in ("init", "diagnostics", "storage-detail"):
+            req = urllib.request.Request(
+                f"http://{host}/api/{action}",
+                data=b"{}",
+                headers={
+                    "Host": host,
+                    "Origin": f"http://{host}",
+                    "X-Lecture": "1",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+                if resp.status != 200 or not isinstance(payload, dict):
+                    raise RuntimeError(f"API check failed: {action}")
+        print(f"SMOKE_BOOT_OK v{APP_VERSION} ({runtime_mode()})", flush=True)
+        return 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="LectureDesk", description="Lecture Desk 本地优先课堂实录工作台")
     parser.add_argument("--headless", action="store_true", help="do not open browser")
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--home", type=Path, default=ROOT / "data")
-    args = parser.parse_args()
+    parser.add_argument("--home", type=Path, default=None)
+    parser.add_argument("--version", action="store_true", help="print version and exit")
+    parser.add_argument("--region-picker", action="store_true", help="internal screen region picker")
+    parser.add_argument("--smoke-boot", action="store_true", help="run offline boot self-check and exit")
+    args = parser.parse_args(argv)
+
+    if args.version:
+        print(f"Lecture Desk v{APP_VERSION} ({runtime_mode()})", flush=True)
+        return 0
+    if args.region_picker:
+        from .region import run_region_picker
+        return run_region_picker()
+
+    home = (args.home.expanduser().resolve() if args.home else default_data_dir())
+    if args.smoke_boot:
+        return _smoke_boot_check(home)
+
     try:
-        server, engine, state = make_server(args.home, args.port)
+        server, engine, state = make_server(home, args.port)
     except Problem as exc:
         print(str(exc), file=sys.stderr, flush=True)
-        sys.exit(1)
+        return 1
+
     shutdown = threading.Event()
     if sys.platform == "win32":
         threading.Thread(target=hotkeys, args=(server.coordinator, state, shutdown), daemon=True).start()
+
+    def _request_stop(*_args):
+        shutdown.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _request_stop)
+            except (ValueError, OSError):
+                pass
+
     url = f"http://127.0.0.1:{server.server_port}"
+    print(f"Lecture Desk v{APP_VERSION} ({runtime_mode()})", flush=True)
+    print(f"数据目录: {home}", flush=True)
     print(url, flush=True)
     if not args.headless:
         webbrowser.open(url)
@@ -1867,3 +1961,8 @@ if __name__ == "__main__":
     finally:
         shutdown.set()
         server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

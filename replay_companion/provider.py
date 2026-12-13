@@ -19,7 +19,7 @@ from .security.api_keys import (
     UnsupportedPlatformError,
 )
 
-APP_VERSION = "1.0.0-rc1"
+from .version import APP_VERSION
 
 _TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _VALID_STRATEGIES = {"hybrid", "time", "topic", "source"}

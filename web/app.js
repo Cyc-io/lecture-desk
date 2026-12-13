@@ -230,7 +230,7 @@ md.renderer.rules.math = (tokens, i) => window.katex.renderToString(tokens[i].co
 function renderMarkdownSafe(target, markdown, {interactiveCitations = false} = {}) {
   target.innerHTML = md.render(markdown || '')
   if (!interactiveCitations) return
-  const citeRe = /(\[(?:课堂|PPT|用户打点|课件|OCR)\s+[^\]\n]+\])/g
+  const citeRe = /(\[(?:课堂|PPT|用户打点|参考课件|课件|OCR)\s+[^\]\n]+\])/g
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
   const nodes = []
   while (walker.nextNode()) {
@@ -1992,7 +1992,7 @@ function jumpToCitation(raw) {
     }
     return
   }
-  if (left.startsWith('课件') || left.startsWith('OCR')) {
+  if (left.startsWith('课件') || left.startsWith('参考课件') || left.startsWith('OCR')) {
     activateInspectorTab('reference')
     return
   }
@@ -2620,6 +2620,19 @@ function populateTemplateSelects() {
 
 function applyInitPayload(data) {
   state.appVersion = data.appVersion || ''
+  state.runtimeMode = data.runtimeMode || 'source'
+  state.releasesUrl = data.releasesUrl || 'https://github.com/Cyc-io/lecture-desk/releases'
+  if ($('sidebarVersionLabel') && state.appVersion) {
+    $('sidebarVersionLabel').textContent = `v${state.appVersion}`
+  }
+  if ($('updateCurrentLabel') && state.appVersion) {
+    const modeMap = {portable: 'Windows 便携版', installed: 'Windows 安装版', source: '源码运行模式'}
+    $('updateCurrentLabel').textContent =
+      `当前版本：v${state.appVersion}（${modeMap[state.runtimeMode] || state.runtimeMode}）· 仅做只读版本检查，不会自动下载或执行远程安装程序，离线环境下不受影响。`
+  }
+  if ($('openReleasesLink') && state.releasesUrl) $('openReleasesLink').href = state.releasesUrl
+  if ($('prefCheckUpdateStartup')) $('prefCheckUpdateStartup').checked = Boolean(data.preferences?.checkUpdatesOnStartup)
+  if ($('prefIncludePrerelease')) $('prefIncludePrerelease').checked = Boolean(data.preferences?.includePrereleaseUpdates)
   state.config = data.settings
   state.keyStatus = data.keyStatus || data.settings?.keyStatus
   state.presets = data.presets || {}
@@ -3719,6 +3732,20 @@ function bindEvents() {
       toast(`脱敏诊断包已导出：${res.fileName} (${formatBytes(res.sizeBytes)})`, 'success')
     } catch (err) { toast(err, 'error') }
   })
+  $('checkUpdateBtn')?.addEventListener('click', () => runUpdateCheck(false))
+  $('prefCheckUpdateStartup')?.addEventListener('change', async e => {
+    try {
+      const res = await api('preferences', {checkUpdatesOnStartup: e.target.checked})
+      state.preferences = res.preferences
+      toast(e.target.checked ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新')
+    } catch (err) { toast(err, 'error') }
+  })
+  $('prefIncludePrerelease')?.addEventListener('change', async e => {
+    try {
+      const res = await api('preferences', {includePrereleaseUpdates: e.target.checked})
+      state.preferences = res.preferences
+    } catch (err) { toast(err, 'error') }
+  })
 
   // Modal Forms: Generate, Metadata, Conflict, Confirm, Onboarding
   $('generateForm').addEventListener('submit', async e => {
@@ -4218,6 +4245,51 @@ function bindPhase2Events() {
   $('reviewRunOfflineBtn')?.addEventListener('click', () => runCourseReviewGeneration(true))
 }
 
+async function runUpdateCheck(silent = false) {
+  const box = $('updateStatusBox')
+  const logBox = $('updateChangelogBox')
+  if (box && !silent) {
+    box.hidden = false
+    box.textContent = '正在向 GitHub Releases 检查最新版本…'
+  }
+  if (logBox && !silent) logBox.hidden = true
+  try {
+    const includePrerelease = Boolean($('prefIncludePrerelease')?.checked || state.preferences.includePrereleaseUpdates)
+    const res = await api('update-check', {includePrerelease})
+    if (box) {
+      box.hidden = false
+      box.replaceChildren(el('span', {text: res.message || '检查完成'}))
+      if (res.hasUpdate && res.releasesUrl) {
+        box.append(
+          document.createTextNode(' '),
+          el('a', {
+            href: res.releasesUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            className: 'text-btn',
+            text: `前往下载 ${res.latest?.tag || ''}`,
+          }),
+        )
+      }
+    }
+    if (logBox) {
+      if (res.latest?.notes) {
+        logBox.hidden = false
+        logBox.textContent = `${res.latest.name || res.latest.tag} (${(res.latest.publishedAt || '').slice(0, 10)})\n\n${res.latest.notes}`
+      } else {
+        logBox.hidden = true
+      }
+    }
+    if (silent && res.hasUpdate) {
+      toast(res.message, 'info')
+    } else if (!silent) {
+      toast(res.message, res.hasUpdate ? 'info' : (res.ok ? 'success' : 'warning'))
+    }
+  } catch (err) {
+    if (!silent) toast(err, 'error')
+  }
+}
+
 async function boot() {
   for (const selId of ['setProviderPreset', 'onbPreset']) {
     const sel = $(selId)
@@ -4237,6 +4309,9 @@ async function boot() {
     await refreshLibrary()
     refreshWindows().catch(() => {})
     pollLoop()
+    if (state.preferences.checkUpdatesOnStartup) {
+      runUpdateCheck(true).catch(() => {})
+    }
     if (!state.preferences.onboardingCompleted && state.sessions.length === 0) {
       openOnboarding(1)
     }

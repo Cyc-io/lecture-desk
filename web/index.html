@@ -130,7 +130,7 @@
         <div class="brand-mark"><svg class="icon"><use href="#ic-logo"/></svg></div>
         <div class="brand-text">
           <strong>Lecture Desk</strong>
-          <span>课堂实录工作台</span>
+          <span id="sidebarVersionLabel">课堂实录工作台</span>
         </div>
         <button class="icon-btn mobile-only" id="closeSidebar" aria-label="收起导航">
           <svg class="icon"><use href="#ic-close"/></svg>
@@ -1467,6 +1467,25 @@
                   <div id="diagnosticsResult" class="diag-list mt-14">
                     <p class="muted-empty">点击「运行环境检查」查看详细体检结果。</p>
                   </div>
+                </div>
+
+                <div class="panel mt-16" id="updatePanel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>版本与更新检查</h2>
+                      <p class="panel-desc" id="updateCurrentLabel">当前版本检测中… 仅做只读版本检查，不会自动下载或执行远程安装程序，离线环境下完全不影响使用。</p>
+                    </div>
+                    <div class="inline-gap">
+                      <button type="button" class="btn-secondary btn-sm" id="checkUpdateBtn">检查更新</button>
+                      <a class="btn-ghost btn-sm" id="openReleasesLink" href="https://github.com/Cyc-io/lecture-desk/releases" target="_blank" rel="noopener noreferrer">官方 Releases</a>
+                    </div>
+                  </div>
+                  <div class="inline-bar mt-10" style="flex-wrap:wrap">
+                    <label class="checkbox-label compact"><input type="checkbox" id="prefCheckUpdateStartup"> 启动时自动检查更新（离线自动跳过）</label>
+                    <label class="checkbox-label compact"><input type="checkbox" id="prefIncludePrerelease"> 包含预发布版（rc / beta）</label>
+                  </div>
+                  <div id="updateStatusBox" class="info-callout mt-12" hidden></div>
+                  <pre id="updateChangelogBox" class="mt-10" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, rgba(127,127,127,0.04))" hidden></pre>
                 </div>
               </div>
             </div>
