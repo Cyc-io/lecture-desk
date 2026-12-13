@@ -1,0 +1,20 @@
+name: Build and verify Windows artifacts
+description: Isolate the decoder build, verify the ZIP and test the frozen application
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        python -m venv .venv
+        $builder = '.\.venv\Scripts\python.exe'
+        & $builder -m pip install --only-binary=:all: -r packaging/windows-requirements.txt
+        & $builder -m pip check
+        & $builder -X utf8 packaging/build_windows.py
+        & $builder -X utf8 packaging/audit_windows.py
+        python -X utf8 packaging/smoke_windows.py
+        python -X utf8 pack.py
+        $source = Get-Item dist/lecture-desk-source.zip
+        $hash = (Get-FileHash $source.FullName).Hash.ToLowerInvariant()
+        "$hash  $($source.Name)" | Add-Content dist/SHA256SUMS.txt -Encoding utf8

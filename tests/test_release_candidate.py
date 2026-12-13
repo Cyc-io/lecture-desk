@@ -62,16 +62,21 @@ def _rss_mib() -> float:
     return 0.0
 
 
-def _make_synthetic_video(path: Path, *, duration_sec: int = 20, fps: int = 10) -> None:
-    """Create a synthetic H.264 + AAC MP4 with 4 distinct slides and a 440 Hz tone."""
+def _make_synthetic_video(path: Path, *, duration_sec: int = 20, fps: int = 10,
+                          video_codec: str = "mpeg4", audio_codec: str = "aac") -> None:
+    """Create a local synthetic video with four distinct slides and a 440 Hz tone."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with av.open(str(path), mode="w") as container:
-        vstream = container.add_stream("mpeg4", rate=fps)
+        vstream = container.add_stream(video_codec, rate=fps)
+        vstream.gop_size = fps
+        if video_codec == "libvpx-vp9":
+            vstream.options = {"deadline": "realtime", "cpu-used": "8"}
         vstream.width = 960
         vstream.height = 540
         vstream.pix_fmt = "yuv420p"
 
-        astream = container.add_stream("aac", rate=16000)
+        sr = 48000 if audio_codec == "libopus" else 16000
+        astream = container.add_stream(audio_codec, rate=sr)
         astream.layout = "mono"
 
         total_frames = duration_sec * fps
@@ -91,8 +96,6 @@ def _make_synthetic_video(path: Path, *, duration_sec: int = 20, fps: int = 10) 
         for pkt in vstream.encode():
             container.mux(pkt)
 
-        # Write 16 kHz mono 440 Hz tone
-        sr = 16000
         chunk = 1024
         for offset in range(0, duration_sec * sr, chunk):
             n = min(chunk, duration_sec * sr - offset)

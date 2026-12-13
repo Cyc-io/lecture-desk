@@ -6,8 +6,8 @@
 
 ## 一、分支与提交状态
 
-- **最终发布候选工作树路径**：`C:\Users\cyc\Desktop\lecture-desk-release`
-- **发布候选分支名**：`codex/lecture-release`（基于 `codex/lecture-integration` `8560dcc1cec4bb16e086c6ce1a31bed6e25e29ae` 派生）
+- 本地验证工作树为 `lecture-desk-lgpl`。旧目录保留原包。
+- `codex/ffmpeg-lgpl-compliance` 从 `codex/lecture-release` 的 `9a09af49d1fd82836fda537f30447bdc05d25f4d` 派生。
 - **原始分支保护状态**：`codex/preview`、`codex/lecture-integration`、`codex/recording-reliability`、`codex/lecture-intelligence`、`codex/lecture-security`、`codex/lecture-library`、`codex/lecture-offline` 及其各自工作树均未改动。
 - **建议发布版本 / Tag**：`v1.0.0-rc.1`（Pre-release 候选版；经真实校园课堂人工冒烟后再升级正式版 `v1.0.0`）
 
@@ -25,7 +25,7 @@
 
 ### 交给 Codex / 发布流程做最终验收的注意事项
 - 确认 `git status` 干净，且 `pack.py` 生成的 `dist/lecture-desk-source.zip` 包含所有 Phase 1、Phase 2 与 Astra 可选直传模块（`astra_video.py`、`chapters.py`、`subtitles.py`、`slide_deck.py`、`courseware.py`、`review.py`、`errors.py` 及全部离线/资料库模块）并严格排除 `data/`、`.venv/`、`node_modules/`。
-- **二进制发布阻塞提示**：Windows 便携 ZIP / 安装包因捆绑 `av==18.1.1` 内置的 FFmpeg（`--enable-version3 --enable-libx264 --enable-libx265`）与 `libx264`/`libx265`/`libiconv` DLL，在补齐 GPL-3.0/LGPL-3.0/GPL-2.0/LGPL-2.1 全文及精确 Corresponding Source 归档（或替换为 LGPL-only / 固定源码归档构建）前，**请勿公开发布 Windows 二进制资产**。
+- Windows 产物仅使用[构建指南](BUILD_GUIDE.md)中的方案 A。保留测试环境的 PyPI 编码器用于造样，禁止将该环境用于 PyInstaller。旧轮子版没有对应源码证据，禁止混发。
 - 依赖变更：`requirements.txt` 仅新增 1 项轻量纯 Python 依赖 `pypdf>=5,<8`（用于解析参考 PDF 课件，`.pptx` 使用标准库 `zipfile` + XML 零外部依赖解析，不依赖 Microsoft Office）。
 - 在发布说明中如实标注：离线解析、提取课件、参考课件匹配与跨课次总结均基于本地合成短样本与 Mock AI 完成验证，尚未执行真实完整 90 分钟课堂或真实付费 API 实测；「提取课件」明确标注为视频画面整理版而非可编辑 PPT。
 
@@ -46,14 +46,16 @@
   ```powershell
   Get-FileHash .\dist\lecture-desk-source.zip -Algorithm SHA256
   ```
-- [ ] **决定分支合并策略**：确定是否将 `codex/lecture-integration` 合并至 `main` / `codex/preview` 再推送，并评估是否清理旧功能 worktree。
+- [ ] 发布获授权后，在包含合规改造的目标提交上手动运行 `release.yml`。使用已指向该提交的同版标签。工作流调用 `.github/actions/windows-package` 构建并审计，上传前重新核对哈希，仅创建草稿。按[检查单](RELEASE_CHECKLIST.md)核对同页源码与二进制。
 
 ---
 
-## 三、建议 GitHub Release 说明草稿（`v1.0.0-rc1`）
+## 三、建议 GitHub Release 说明草稿（`v1.0.0-rc.1`）
 
 ```markdown
-## Lecture Desk v1.0.0-rc1 · 课堂实录统一集成候选版
+## Lecture Desk v1.0.0-rc.1 · 课堂实录统一集成候选版
+
+Windows 版动态使用 FFmpeg 8.1.3（LGPL-2.1-or-later）。同页 `LectureDesk-1.0.0-rc.1-third-party-corresponding-source.zip` 提供 FFmpeg 与 PyAV 18.1.1 的对应源码、配置和构建脚本。替换方法见 `THIRD_PARTY_NOTICES.md`。
 
 面向大学生的 Windows 10/11 本地优先课堂录播整理、中文离线语音识别与可追溯复习笔记工具。
 

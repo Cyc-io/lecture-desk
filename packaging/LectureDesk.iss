@@ -18,6 +18,7 @@ DefaultDirName={localappdata}\Programs\LectureDesk
 DefaultGroupName=Lecture Desk
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
+InfoBeforeFile=..\THIRD_PARTY_NOTICES.md
 OutputDir=..\dist
 OutputBaseFilename=LectureDesk-{#AppVersion}-windows-x64-setup
 SetupIconFile=assets\lecture-desk.ico
@@ -37,7 +38,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a desktop shortcut (Lecture Desk)"; GroupDescription: "Additional shortcuts:"
 
 [Files]
-Source: "..\dist\LectureDesk\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "portable.marker,data\*"
+Source: "..\dist\LectureDesk\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "portable.marker,data\*,THIRD_PARTY_LICENSES\*"
+Source: "..\dist\LectureDesk\THIRD_PARTY_LICENSES\*"; DestDir: "{app}\THIRD_PARTY_LICENSES"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "installed.marker"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

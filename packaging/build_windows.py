@@ -4,7 +4,7 @@ Builds:
   1. dist/LectureDesk/LectureDesk.exe (PyInstaller onedir portable bundle)
   2. dist/LectureDesk-<version>-windows-x64-portable.zip
   3. dist/LectureDesk-<version>-windows-x64-setup.exe (when Inno Setup 6 ISCC.exe is installed)
-  4. dist/SHA256SUMS.txt
+  4. Matching third-party corresponding source, audit report and SHA256SUMS.txt
 
 Security invariants:
   - Never bundles user data/, models/, .env, browser_profile/, logs/, or .git/.
@@ -14,12 +14,13 @@ Security invariants:
 """
 from __future__ import annotations
 
-import hashlib
 import importlib.metadata
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -28,6 +29,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from generate_icon import generate_assets  # noqa: E402
+from build_media import DLLS, build, sha256  # noqa: E402
+from audit_windows import audit, artifact_paths  # noqa: E402
 from replay_companion.version import APP_NAME, APP_VERSION, APP_VERSION_TUPLE  # noqa: E402
 
 
@@ -68,14 +71,6 @@ VSVersionInfo(
     return target
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _find_iscc() -> Path | None:
     found = shutil.which("iscc")
     if found:
@@ -96,7 +91,6 @@ def _collect_third_party_licenses(bundle_dir: Path) -> int:
     target_root.mkdir(parents=True, exist_ok=True)
     runtime_pkgs = {
         "anyio",
-        "av",
         "certifi",
         "h11",
         "httpcore",
@@ -117,7 +111,11 @@ def _collect_third_party_licenses(bundle_dir: Path) -> int:
         "typing_extensions",
         "websockets",
     }
-    copied = 0
+    native = target_root / "native"
+    shutil.copytree(ROOT / "packaging/licenses", native)
+    shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", native / "Python.txt")
+    shutil.copyfile(Path(sys.base_prefix) / "tcl/tk8.6/license.terms", native / "Tk.txt")
+    copied = len(list(native.iterdir()))
     for dist in importlib.metadata.distributions():
         raw_name = (dist.metadata.get("Name") or "").strip()
         norm = raw_name.lower().replace("_", "-")
@@ -148,21 +146,24 @@ def _collect_third_party_licenses(bundle_dir: Path) -> int:
 
 
 def _build_portable_zip(bundle_dir: Path, zip_path: Path) -> Path:
-    if zip_path.exists():
-        zip_path.unlink()
-    forbidden = {"data", ".git", ".venv", "__pycache__"}
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for file_path in sorted(bundle_dir.rglob("*")):
+            if file_path.is_symlink() or file_path.is_junction():
+                raise ValueError(f"Link in bundle: {file_path}")
             if not file_path.is_file():
                 continue
             rel = file_path.relative_to(bundle_dir)
-            if any(part in forbidden for part in rel.parts):
-                continue
             zf.write(file_path, Path("LectureDesk") / rel)
     return zip_path
 
 
 def main() -> int:
+    if importlib.util.find_spec("av") is not None:
+        raise SystemExit("Use a clean build venv without av: pip install -r packaging/windows-requirements.txt")
+    for line in (ROOT / "packaging/windows-requirements.txt").read_text().splitlines():
+        name, version = line.split("==")
+        if importlib.metadata.version(name) != version:
+            raise SystemExit(f"Expected {line}")
     katex_dir = ROOT / "node_modules" / "katex" / "dist"
     md_dir = ROOT / "node_modules" / "markdown-it" / "dist" / "browser"
     if not (katex_dir / "katex.min.js").is_file() or not (md_dir / "markdown-it.umd.min.js").is_file():
@@ -172,7 +173,37 @@ def main() -> int:
     build_dir = ROOT / "build" / "pyinstaller"
     dist_dir = ROOT / "dist"
     version_file = _write_version_file(build_dir / "file_version_info.txt")
-    (ROOT / "packaging" / "installed.marker").write_text("installed\n", encoding="utf-8")
+    dist_dir.mkdir(exist_ok=True)
+    zip_path, source_path, report_path = artifact_paths(dist_dir)
+    setup_exe = dist_dir / f"LectureDesk-{APP_VERSION}-windows-x64-setup.exe"
+    with tempfile.TemporaryDirectory(dir=build_dir) as temp:
+        runtime = Path(temp) / "runtime"
+        candidate = Path(temp) / source_path.name
+        build(ROOT / "build/media", runtime, candidate)
+        freeze(ico_path, build_dir, dist_dir, version_file, runtime, katex_dir, md_dir)
+        bundle_dir = dist_dir / "LectureDesk"
+        portable = _build_portable_zip(bundle_dir, Path(temp) / zip_path.name)
+        audit(portable, candidate, Path(temp) / report_path.name, bundle_dir)
+        for path in (zip_path, source_path, report_path):
+            (Path(temp) / path.name).replace(path)
+
+    artifacts = [zip_path, source_path, report_path]
+    iscc = _find_iscc()
+    setup_exe.unlink(missing_ok=True)
+    if iscc is not None:
+        subprocess.run([iscc, "/Qp", f"/DAppVersion={APP_VERSION}", ROOT / "packaging/LectureDesk.iss"],
+                       cwd=ROOT, check=True)
+        artifacts.append(setup_exe)
+    else:
+        print("Inno Setup not found, skipping setup.exe", flush=True)
+    sums = "".join(f"{sha256(path)}  {path.name}\n" for path in artifacts)
+    (dist_dir / "SHA256SUMS.txt").write_text(sums, encoding="utf-8")
+    print(sums, flush=True)
+    return 0
+
+
+def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
+           runtime: Path, katex_dir: Path, md_dir: Path) -> None:
 
     # Clean old LectureDesk bundle dir to prevent stale binaries
     bundle_dir = dist_dir / "LectureDesk"
@@ -205,7 +236,8 @@ def main() -> int:
         "--workpath", str(build_dir / "work"),
         "--specpath", str(build_dir),
         "--collect-all", "sherpa_onnx",
-        "--collect-all", "av",
+        "--paths", str(runtime),
+        "--additional-hooks-dir", str(ROOT / "packaging/hooks"),
         "--collect-binaries", "cv2",
         "--collect-data", "docx",
         "--collect-submodules", "pypdf",
@@ -220,10 +252,15 @@ def main() -> int:
     ]
     for item in add_data:
         cmd.extend(["--add-data", item])
+    for name in DLLS:
+        cmd.extend(["--add-binary", f"{runtime / name}{sep}."])
+    for path in sorted((runtime / "av").rglob("*.pyd")):
+        cmd.extend(["--hidden-import", ".".join(path.relative_to(runtime).with_suffix("").parts)])
     cmd.append(str(ROOT / "launcher.py"))
 
     print("Running PyInstaller:", " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=str(ROOT), check=True)
+    env = {**os.environ, "PATH": str(runtime) + os.pathsep + os.environ["PATH"], "PYTHONPATH": str(runtime)}
+    subprocess.run(cmd, cwd=str(ROOT), env=env, check=True)
 
     exe_path = bundle_dir / "LectureDesk.exe"
     if not exe_path.is_file():
@@ -237,7 +274,9 @@ def main() -> int:
         "2. 便携版默认将笔记、配置与模型保存在本目录下的 data\\ 文件夹中。\n"
         "3. 升级新版本时，请勿删除或覆盖已有 data\\ 文件夹。\n"
         "4. 如 Windows SmartScreen 弹出未签名提示，请确认文件来源为官方 GitHub Releases 并核对 SHA-256。\n"
-        "5. 首次使用离线语音转写时，请在「设置与诊断 → 本地语音模型」下载或离线导入 SenseVoice 模型。\n",
+        "5. 首次使用离线语音转写时，请在「设置与诊断 → 本地语音模型」下载或离线导入 SenseVoice 模型。\n"
+        "6. 本程序动态使用 FFmpeg 8.1.3（LGPL 2.1 或更高版本），许可与替换方法见 THIRD_PARTY_NOTICES.md。\n"
+        f"   同版下载页提供 LectureDesk-{APP_VERSION}-third-party-corresponding-source.zip。\n",
         encoding="utf-8",
     )
 
@@ -254,35 +293,6 @@ def main() -> int:
     lic_count = _collect_third_party_licenses(bundle_dir)
     print(f"Collected {lic_count} third-party license files into THIRD_PARTY_LICENSES/", flush=True)
 
-    artifacts: list[Path] = []
-    zip_path = dist_dir / f"LectureDesk-{APP_VERSION}-windows-x64-portable.zip"
-    _build_portable_zip(bundle_dir, zip_path)
-    artifacts.append(zip_path)
-
-    iscc = _find_iscc()
-    if iscc is not None:
-        print(f"Found Inno Setup compiler: {iscc}", flush=True)
-        subprocess.run(
-            [str(iscc), f"/DAppVersion={APP_VERSION}", str(ROOT / "packaging" / "LectureDesk.iss")],
-            cwd=str(ROOT),
-            check=True,
-        )
-        setup_exe = dist_dir / f"LectureDesk-{APP_VERSION}-windows-x64-setup.exe"
-        if setup_exe.is_file():
-            artifacts.append(setup_exe)
-    else:
-        print("Inno Setup (ISCC.exe) not found locally; skipping setup.exe (portable ZIP built).", flush=True)
-
-    sums_lines = [f"{_sha256(a)}  {a.name}" for a in artifacts]
-    sums_path = dist_dir / "SHA256SUMS.txt"
-    sums_path.write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
-
-    print("\n=== Build Artifacts ===", flush=True)
-    for a in artifacts:
-        print(f"  {a} ({a.stat().st_size / (1024 * 1024):.2f} MiB)  SHA256={_sha256(a)}", flush=True)
-    print(f"  {exe_path} ({exe_path.stat().st_size / (1024 * 1024):.2f} MiB)", flush=True)
-    print(f"  {sums_path}", flush=True)
-    return 0
 
 
 if __name__ == "__main__":

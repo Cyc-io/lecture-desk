@@ -68,11 +68,119 @@
 | AI 笔记增强（6 模板、分段合并、引用校验、费用统计） | **已实现并验证（Mock AI）** | `tests/intelligence` (29/29) |
 | DPAPI 安全存储、脱敏日志、可信模型下载、环境诊断 | **已实现并验证** | `tests/security` (14) + `tests/downloads` (14) + `tests/diagnostics` (6) |
 | 统一版本管理、安全更新检查、Windows 独立客户端打包 | **已实现并验证** | `test_release_candidate.py` (5/5) + 独立中文路径 `LectureDesk.exe` 实测 |
-| GitHub Actions CI & Draft Release 工作流 + 开源包装 | **源码包就绪 / 二进制包受 PyAV-FFmpeg 许可门禁阻塞** | `.github/workflows/ci.yml`, `release.yml`, `THIRD_PARTY_NOTICES.md` 等（见下方未闭合阻塞项） |
+| GitHub Actions CI 与 Draft Release | 本地构建和媒体审计通过 | 远端工作流未触发，发布前复核同页源码 |
 | GPT-6.3 Astra 直接从视频生成笔记（可选 · 默认关闭） | **已实现并验证（合成短视频 + Mock API + 实浏览器验收）** | `tests/test_astra_video.py` + 实浏览器验收；尚未调用真实付费线上 API |
 
 ---
 
-## 三、当前已知发布阻塞（公开发布前必看）
+## 三、Windows x64 媒体发布复核（2026-12-13）
 
-- **Windows 独立二进制包 PyAV/FFmpeg 对应源码与 Copyleft 许可全文门禁（未闭合）**：`av==18.1.1` 预编译轮子在 `av.libs/` 中捆绑了 `--enable-version3 --enable-libx264 --enable-libx265` 构建的 FFmpeg DLL、`libx264-165.dll`/`libx265.dll`（GPL-2.0+）及 `libiconv-2.dll`（LGPL-2.1+）。已移除未使用的 `opencv_videoio_ffmpeg4140_64.dll` 并补齐本地可收集的 `THIRD_PARTY_LICENSES/`，但仓库尚缺 GPL-3.0/LGPL-3.0/GPL-2.0/LGPL-2.1 全文及与打包 DLL 精确匹配的 Corresponding Source 归档，公开发布 Windows 独立二进制包前必须先闭合该合规门禁。
+方案 A 从无补丁源码构建 FFmpeg 8.1.3、PyAV 18.1.1。FFmpeg 发布签名和原始输入 SHA-256 已核实。两次本机构建的 7 个 DLL 与 49 个 PyAV 扩展哈希一致。详见 [第三方告知](../THIRD_PARTY_NOTICES.md)。此前的预编译轮子产物仍禁止分发。
+
+本地 `1.0.0-rc.1` 便携 ZIP 内有 1306 个文件。审计 JSON 的 `dlls` 和 `licenses` 分别记录 23 个 DLL 和 54 份许可文件的路径与 SHA-256。`libraries` 保存直接从 ZIP 所含七个库读取的版本、许可与完整编译参数。avutil 60.26.103、avcodec 62.28.103 和 avformat 62.12.103 均报告 `LGPL version 2.1 or later`。已枚举确认零编码器，无 x264、x265、iconv、独立 GCC 运行库或 OpenCV FFmpeg DLL。Inno Setup 6.7.4 使用与 ZIP 逐文件核对过的目录编译。
+
+| 本地产物 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| portable.zip | 81966587 | `0eff761ab2691e2252999da0cc690404d3832354a564eab1f421377b2ed5e791` |
+| setup.exe | 54114932 | `5e8a9198f4113728cdd35165b3a43b5e9fa9ef2881b3a9215ab01fc47bd82141` |
+| third-party-corresponding-source.zip | 16403578 | `4bfac8a97d1099a4d6d6662bd3a1a26c8aefbaa594383f2cf9b5428725184434` |
+
+独立中文含空格目录的 EXE 通过版本、启动及无 Key 离线测试。H.264/AAC MP4 和 VP9/Opus WebM 各解码 55/200 帧，采样 13 次，输出 4 张 JPEG。单声道 16 kHz、16 位 PCM 分别为 20.096 秒和 20.000 秒。MP3、WAV、M4A、AAC、FLAC、OGG 均通过短音频测试。
+
+仅覆盖所测合成样本。未启用 AV1 解码、网络协议和 x86 汇编优化，长课性能及其他编码组合待测。未测试真实课堂、付费 API、远端工作流、签名和安装升级。此归档仅对应媒体栈，NumPy 的 GCC 运行时例外另见其许可文件。发布时需按当次哈希提供同版源码，禁止复用本表校验新构建。
+
+本轮 `unittest discover -s tests` 运行 83 项，82 项通过，1 项仅适用于非 Windows。六个子目录各自复跑也通过（其中 diagnostics、downloads、security 已计在顶层）。去重后共 139 项，138 项通过、1 项跳过。首次 Astra 本地 HTTP 拒绝上传测试遇到 WinError 10053，隔离代理变量后整套重跑通过，未证实根因。`smoke.py` 25 项及合成音轨隔离通过。测试造样环境包含编码器，发行环境独立构建。
+
+### 最终 ZIP 的 avutil 实测值
+
+```text
+avutil_license() = LGPL version 2.1 or later
+avutil_configuration() = --prefix=../prefix --target-os=mingw32 --arch=x86_64 --cc=clang --cxx=clang++ --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm --strip=llvm-strip --enable-shared --disable-static --disable-autodetect --disable-programs --disable-doc --disable-debug --disable-x86asm --disable-network --disable-everything --enable-protocol=file --enable-demuxer='mov,matroska,mp3,wav,aac,flac,ogg' --enable-parser='aac,aac_latm,ac3,flac,h264,hevc,mpegaudio,mpeg4video,mpegvideo,opus,vorbis,vp8,vp9,av1' --enable-decoder='h264,hevc,mpeg4,mpeg2video,mjpeg,vp8,vp9,aac,aac_latm,ac3,eac3,alac,flac,mp3,mp3float,mp2,opus,vorbis,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_f32le,pcm_f64le,pcm_alaw,pcm_mulaw' --enable-filter='aresample,aformat,scale,format,buffer,buffersink,abuffer,abuffersink' --extra-ldflags='-Wl,--no-insert-timestamp'
+```
+
+### DLL（23）
+
+```text
+_internal/VCRUNTIME140.dll
+_internal/VCRUNTIME140_1.dll
+_internal/avcodec-62.dll
+_internal/avdevice-62.dll
+_internal/avfilter-11.dll
+_internal/avformat-62.dll
+_internal/avutil-60.dll
+_internal/libcrypto-3.dll
+_internal/libffi-8.dll
+_internal/libssl-3.dll
+_internal/numpy.libs/libscipy_openblas64_-4e39871015dc1470c682dc512497ee22.dll
+_internal/numpy.libs/msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll
+_internal/python3.dll
+_internal/python312.dll
+_internal/sherpa_onnx/lib/onnxruntime.dll
+_internal/sherpa_onnx/lib/sherpa-onnx-c-api.dll
+_internal/sherpa_onnx/lib/sherpa-onnx-cxx-api.dll
+_internal/sqlite3.dll
+_internal/swresample-6.dll
+_internal/swscale-9.dll
+_internal/tcl86t.dll
+_internal/tk86t.dll
+_internal/zlib1.dll
+```
+
+### 第三方许可文件（54）
+
+```text
+THIRD_PARTY_LICENSES/anyio-4.16.0/licenses/LICENSE
+THIRD_PARTY_LICENSES/certifi-2026.11.20/licenses/LICENSE
+THIRD_PARTY_LICENSES/h11-0.16.0/licenses/LICENSE.txt
+THIRD_PARTY_LICENSES/httpcore-1.0.9/licenses/LICENSE.md
+THIRD_PARTY_LICENSES/httpx-0.29.0/licenses/LICENSE.md
+THIRD_PARTY_LICENSES/idna-3.22/licenses/LICENSE.md
+THIRD_PARTY_LICENSES/lxml-6.2.1/licenses/LICENSE.txt
+THIRD_PARTY_LICENSES/lxml-6.2.1/licenses/LICENSES.txt
+THIRD_PARTY_LICENSES/mss-10.2.0/licenses/LICENSE.txt
+THIRD_PARTY_LICENSES/native/FFmpeg-LICENSE.md
+THIRD_PARTY_LICENSES/native/GCC-EXCEPTION-3.1.txt
+THIRD_PARTY_LICENSES/native/GPL-2.0.txt
+THIRD_PARTY_LICENSES/native/GPL-3.0.txt
+THIRD_PARTY_LICENSES/native/LGPL-2.1.txt
+THIRD_PARTY_LICENSES/native/LLVM.txt
+THIRD_PARTY_LICENSES/native/MPL-2.0.txt
+THIRD_PARTY_LICENSES/native/MinGW-w64-runtime.txt
+THIRD_PARTY_LICENSES/native/ONNXRuntime.txt
+THIRD_PARTY_LICENSES/native/OpenSSL.txt
+THIRD_PARTY_LICENSES/native/PyAV.txt
+THIRD_PARTY_LICENSES/native/Python.txt
+THIRD_PARTY_LICENSES/native/Tcl.txt
+THIRD_PARTY_LICENSES/native/Tk.txt
+THIRD_PARTY_LICENSES/native/libffi.txt
+THIRD_PARTY_LICENSES/native/zlib.txt
+THIRD_PARTY_LICENSES/npm-katex/LICENSE
+THIRD_PARTY_LICENSES/npm-markdown-it/LICENSE
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/LICENSE.txt
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/_core/include/numpy/libdivide/LICENSE.txt
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/_core/src/common/pythoncapi-compat/COPYING
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/_core/src/highway/LICENSE
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/_core/src/multiarray/dragon4_LICENSE.txt
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/_core/src/umath/svml/LICENSE
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/fft/pocketfft/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/linalg/lapack_lite/LICENSE.txt
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/ma/LICENSE
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/random/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/random/src/distributions/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/random/src/mt19937/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/random/src/pcg64/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/random/src/philox/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/random/src/sfc64/LICENSE.md
+THIRD_PARTY_LICENSES/numpy-2.5.5/licenses/numpy/random/src/splitmix64/LICENSE.md
+THIRD_PARTY_LICENSES/opencv-python-headless-4.14.0.94/LICENSE-3RD-PARTY.txt
+THIRD_PARTY_LICENSES/opencv-python-headless-4.14.0.94/LICENSE.txt
+THIRD_PARTY_LICENSES/pillow-13.0.0/licenses/LICENSE
+THIRD_PARTY_LICENSES/pyaudiowpatch-0.2.12.9/licenses/LICENSE.txt
+THIRD_PARTY_LICENSES/pyinstaller-6.22.3/licenses/COPYING.txt
+THIRD_PARTY_LICENSES/pypdf-7.3.1/licenses/LICENSE
+THIRD_PARTY_LICENSES/python-docx-1.2.0/licenses/LICENSE
+THIRD_PARTY_LICENSES/sherpa-onnx-1.13.8/licenses/LICENSE
+THIRD_PARTY_LICENSES/typing-extensions-4.16.0/licenses/LICENSE
+THIRD_PARTY_LICENSES/websockets-16.1.1/licenses/LICENSE
+```

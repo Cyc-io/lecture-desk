@@ -18,7 +18,7 @@ jobs:
   windows-verify-and-build:
     name: Windows Verify, Test & Standalone Smoke
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -53,13 +53,15 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
+          python -m pip install -r requirements.txt av==18.1.1
           npm ci --no-audit --no-fund
 
       - name: Syntax, lint & dependency consistency checks
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m compileall -q replay_companion tests launcher.py smoke.py pack.py packaging
           node --check web/app.js
           node --check replay_companion/player_audio.js
@@ -68,6 +70,7 @@ jobs:
       - name: Run full Python test suites
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
           python -X utf8 -m unittest discover -s tests/intelligence -v
           python -X utf8 -m unittest discover -s tests/library -v
@@ -77,25 +80,8 @@ jobs:
           python -X utf8 -m unittest discover -s tests/security -v
           python -X utf8 smoke.py
 
-      - name: Build Windows standalone client & source archive
-        shell: pwsh
-        run: |
-          python -X utf8 packaging/build_windows.py
-          python -X utf8 pack.py
-
-      - name: Verify standalone portable EXE outside source tree (Chinese path)
-        shell: pwsh
-        run: |
-          $zip = Get-ChildItem dist\LectureDesk-*-windows-x64-portable.zip | Select-Object -First 1
-          if (-not $zip) { throw "Portable zip not found" }
-          $stage = Join-Path $env:RUNNER_TEMP "中文 验收目录"
-          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-          Expand-Archive -Path $zip.FullName -DestinationPath $stage -Force
-          $exe = Join-Path $stage "LectureDesk\LectureDesk.exe"
-          $dataDir = Join-Path $stage "用户数据"
-          & $exe --version
-          & $exe --smoke-boot --home $dataDir
-          if ($LASTEXITCODE -ne 0) { throw "Standalone smoke boot failed with exit code $LASTEXITCODE" }
+      - name: Build and audit Windows preview with matching sources
+        uses: ./.github/actions/windows-package
 
       - name: Upload CI preview artifacts
         uses: actions/upload-artifact@v4
@@ -105,5 +91,7 @@ jobs:
           path: |
             dist/LectureDesk-*-windows-x64-portable.zip
             dist/LectureDesk-*-windows-x64-setup.exe
+            dist/LectureDesk-*-third-party-corresponding-source.zip
+            dist/LectureDesk-*-windows-x64-audit.json
             dist/lecture-desk-source.zip
             dist/SHA256SUMS.txt

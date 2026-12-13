@@ -1,2 +1,5 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
+packaging/licenses/* -text -diff
+packaging/*.py text eol=lf
+packaging/*.md text eol=lf

@@ -1,0 +1,7 @@
+# Windows x64 decoder rebuild
+
+Extract this entire corresponding-source ZIP into a fresh directory. Use x64 CPython 3.12.10 with developer headers, Git for Windows (tested with 2.56.1, including Bash and GnuPG), curl and Windows tar with zstd support. Run `py -3.12 -X utf8 build_media.py`. The script checks the original archives in `inputs/`, downloads the two SHA-256 pinned build tools into that directory if absent, verifies the FFmpeg release signature and builds in a fresh temporary directory. For offline use, prefetch the exact two files listed in `TOOLS`. No patches, external codec libraries, libiconv or GCC runtime DLLs are used.
+
+`runtime/` contains seven FFmpeg DLLs and PyAV built from the generated C files in the PyPI source distribution, using the CPython stable ABI. The original Python/Cython sources are in that same tarball. Compare `binaries.json` against the one in `rebuilt.zip`. The two config headers describe the original build. Toolchains, headers and host versions can affect binary identity.
+
+To use a modified, ABI-compatible FFmpeg, close Lecture Desk, back up the seven DLLs in `LectureDesk/_internal/` and replace them there as a set. Reopen the program and test with local media. Changes for your own use and reverse engineering for debugging such modifications are permitted. The release audit checks official distribution artifacts only and does not run when launching the app.

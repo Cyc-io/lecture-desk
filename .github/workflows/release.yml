@@ -1,8 +1,5 @@
 name: Release Draft Build
 
-# Automatic Windows binary publishing on v* tag push is intentionally paused until
-# the bundled PyAV/FFmpeg GPL/LGPL Corresponding Source compliance gate in
-# THIRD_PARTY_NOTICES.md is resolved. Use manual workflow_dispatch once cleared.
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +15,7 @@ jobs:
   build-and-draft-release:
     name: Build Windows Release Artifacts & Draft Release
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -53,13 +50,18 @@ jobs:
 
       - name: Verify unified version & tag match
         id: ver
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
         shell: pwsh
         run: |
           $appVer = python -c "from replay_companion.version import APP_VERSION; print(APP_VERSION)"
           $appVer = $appVer.Trim()
-          $tag = if ("${{ github.event_name }}" -eq "push") { "${{ github.ref_name }}" } elseif ("${{ inputs.release_tag }}") { "${{ inputs.release_tag }}" } else { "v$appVer" }
+          $tag = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "v$appVer" }
           if ($tag -ne "v$appVer") {
             throw "Release tag '$tag' does not match replay_companion.version.APP_VERSION ('v$appVer')."
+          }
+          if ((git rev-parse --verify "refs/tags/$tag^{commit}") -ne $env:GITHUB_SHA) {
+            throw "Use an existing release tag pointing to this checkout."
           }
           $isPre = if ($appVer -match '-') { "true" } else { "false" }
           "version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -70,13 +72,15 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
+          python -m pip install -r requirements.txt av==18.1.1
           npm ci --no-audit --no-fund
 
       - name: Run full verification tests before packaging
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m compileall -q replay_companion tests launcher.py smoke.py pack.py packaging
           node --check web/app.js
           node --check replay_companion/player_audio.js
@@ -90,28 +94,8 @@ jobs:
           python -X utf8 -m unittest discover -s tests/security -v
           python -X utf8 smoke.py
 
-      - name: Build Windows portable ZIP, Inno Setup installer & source archive
-        shell: pwsh
-        run: |
-          python -X utf8 packaging/build_windows.py
-          python -X utf8 pack.py
-          $all = Get-ChildItem dist\LectureDesk-*-windows-x64-portable.zip, dist\LectureDesk-*-windows-x64-setup.exe, dist\lecture-desk-source.zip -ErrorAction SilentlyContinue
-          $lines = foreach ($f in $all) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($f.Name)"
-          }
-          $lines | Set-Content -Path dist\SHA256SUMS.txt -Encoding utf8
-
-      - name: Standalone portable EXE smoke test outside repo
-        shell: pwsh
-        run: |
-          $zip = Get-ChildItem dist\LectureDesk-*-windows-x64-portable.zip | Select-Object -First 1
-          $stage = Join-Path $env:RUNNER_TEMP "LectureDesk_Release_Verify"
-          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-          Expand-Archive -Path $zip.FullName -DestinationPath $stage -Force
-          $exe = Join-Path $stage "LectureDesk\LectureDesk.exe"
-          & $exe --smoke-boot --home (Join-Path $stage "data")
-          if ($LASTEXITCODE -ne 0) { throw "Release EXE smoke boot failed" }
+      - name: Build and audit Windows release assets with matching sources
+        uses: ./.github/actions/windows-package
 
       - name: Generate Release Notes
         shell: pwsh
@@ -129,6 +113,7 @@ jobs:
           - **便携版**（`LectureDesk-${{ steps.ver.outputs.version }}-windows-x64-portable.zip`）：解压后双击 `LectureDesk.exe` 即可运行，数据默认保存在程序目录 `data\`。
           - **安装版**（`LectureDesk-${{ steps.ver.outputs.version }}-windows-x64-setup.exe`，如存在）：普通用户免管理员安装，数据默认保存在 `%LOCALAPPDATA%\LectureDesk\data`，升级不会覆盖已有笔记与模型。
           - **源码包**（`lecture-desk-source.zip`）：纯源码白名单打包（AGPL-3.0-or-later）。
+          - **FFmpeg 8.1.3 (LGPL-2.1-or-later) 和 PyAV 18.1.1 对应源码**见同页附件 LectureDesk-${{ steps.ver.outputs.version }}-third-party-corresponding-source.zip，内含原始源码、编译脚本、配置和二进制哈希。动态库替换说明见包内 THIRD_PARTY_NOTICES.md。
 
           ### SHA-256 校验值
           ``````text
@@ -141,10 +126,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $assets = Get-ChildItem dist\LectureDesk-*-windows-x64-portable.zip, dist\LectureDesk-*-windows-x64-setup.exe, dist\lecture-desk-source.zip, dist\SHA256SUMS.txt -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
-          $preFlag = if ("${{ steps.ver.outputs.prerelease }}" -eq "true") { "--prerelease" } else { "" }
+          $assets = foreach ($line in (Get-Content dist\SHA256SUMS.txt)) {
+            $digest, $name = $line -split '  ', 2
+            $asset = Get-Item -LiteralPath (Join-Path dist $name) -ErrorAction Stop
+            if ((Get-FileHash $asset.FullName).Hash -ne $digest) { throw "Artifact changed after audit" }
+            $asset.FullName
+          }
+          $assets = @($assets) + 'dist/SHA256SUMS.txt'
+          $preFlag = "--prerelease=${{ steps.ver.outputs.prerelease }}"
           gh release create "${{ steps.ver.outputs.tag }}" $assets `
-            --draft `
+            --draft --verify-tag `
             --target "${{ steps.ver.outputs.sha }}" `
             --title "Lecture Desk ${{ steps.ver.outputs.tag }}" `
             --notes-file dist\RELEASE_NOTES.md `
