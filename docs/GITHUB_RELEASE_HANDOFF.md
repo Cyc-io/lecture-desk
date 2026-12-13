@@ -6,10 +6,10 @@
 
 ## 一、分支与提交状态
 
-- **集成工作树路径**：`C:\Users\cyc\Desktop\lecture-desk-integration`
-- **集成分支名**：`codex/lecture-integration`
-- **原始分支保护状态**：`codex/preview`、`codex/recording-reliability`、`codex/lecture-intelligence`、`codex/lecture-security`、`codex/lecture-library` 及其各自工作树均未改动。
-- **建议发布版本 / Tag**：`v1.0.0-rc1`（或正式核验真实云课堂场景后升级 `v1.0.0`）
+- **最终发布候选工作树路径**：`C:\Users\cyc\Desktop\lecture-desk-release`
+- **发布候选分支名**：`codex/lecture-release`（基于 `codex/lecture-integration` `8560dcc1cec4bb16e086c6ce1a31bed6e25e29ae` 派生）
+- **原始分支保护状态**：`codex/preview`、`codex/lecture-integration`、`codex/recording-reliability`、`codex/lecture-intelligence`、`codex/lecture-security`、`codex/lecture-library`、`codex/lecture-offline` 及其各自工作树均未改动。
+- **建议发布版本 / Tag**：`v1.0.0-rc.1`（Pre-release 候选版；经真实校园课堂人工冒烟后再升级正式版 `v1.0.0`）
 
 ### 本地提交拆分清单（Conventional Commits）
 1. 合并五个功能分支并解决 `browser.py` 冲突

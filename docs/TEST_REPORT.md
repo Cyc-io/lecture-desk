@@ -20,9 +20,11 @@
 | 多格式导出测试 | `unittest tests.exporters.test_exporters` | 10 | **PASS** | Markdown/Obsidian 单课与整课 ZIP、Windows 保留文件名与路径穿越拦截、Word 原生 OMML 公式与页眉页码、本机 Edge 无头离线 A4 PDF（含 KaTeX 与降级版校验） |
 | Phase 1 音视频/字幕/章节测试 | `python -X utf8 -m unittest -v tests.test_phase1_features` | 9 | **PASS** | 全格式音视频探测、纯音频自动跳过抽帧/OCR 与无 Key 离线、SRT/WebVTT/TXT/MD 导出与双时间轴、AI 附带章节提取校验与本地规则降级、Obsidian 公式规范化 |
 | Phase 2 提取课件/参考课件/复习总结/体验打磨测试 | `python -X utf8 -m unittest -v tests.test_phase2_features` | 5 | **PASS** | >8 页提取课件去重/逐步动画完整页/跨章节重现/黑屏与摄像头过滤/可选 PPT 区域裁剪/PDF 比例与体积控制；PDF/PPTX/TXT/MD 课件解析与宏/外链忽略、跳页重复匹配、原始与纠错逐字稿分离、Prompt 注入隔离与最小片段外发；跨课次复习费用预估、增量缓存复用与纯本地离线汇编；人话报错、一键清理缓存、旧版数据兼容、中文路径与 HTTP/UI 端到端验收 |
-| 实验性音频隔离冒烟 | `python -X utf8 audio_isolation_smoke.py` | 1 | **PASS** | 双 Chrome Headless 标签页 440 Hz & 880 Hz 合成音轨与 1337 Hz 干扰音隔离通过 |
+| Release Candidate 发布前专项验证 | `python -X utf8 -m unittest -v tests.test_release_candidate` | 5 | **PASS** | 统一版本号与安全更新检查（稳定/预发布/恶意链接拦截/离线降级）、便携版 vs 安装版数据目录隔离、单任务失败隔离与并发重入互斥、队列敏感键脱敏、真实本地 Windows WinRT OCR 与已有 SenseVoice ONNX 模型推理、20s 合成长课资源占用压测、首次与重复 `--smoke-boot` 启动验证 |
+| 实验性音频隔离冒烟 | `python -X utf8 audio_isolation_smoke.py` | 1 | **PASS** | 双 Chrome Headless 标签页 440 Hz & 880 Hz 合成音轨与 1337 Hz 干扰音 FFT 隔离通过 |
+| 独立 Windows 便携版 EXE 脱离源码目录验收 | 解压 `LectureDesk-1.0.0-rc.1-windows-x64-portable.zip` 至中文含空格临时目录运行 `--version` / `--smoke-boot` 及实进程 HTTP 诊断 | 1 | **PASS** | 100% 脱离仓库与 `.venv`，`mode=frozen`、`runtimeMode=portable`、WinRT OCR 可用、离线 KaTeX/markdown-it 资源就绪、便携 `data/` 自动创建 |
 
-**完整自动化测试合计**：**147 项自动化测试全部通过（146 passed，0 失败，1 项非 Windows 平台条件跳过）**，覆盖 `tests/intelligence` (29)、`tests/library` (17)、`tests/exporters` (10)、`tests/diagnostics` (6)、`tests/downloads` (14)、`tests/security` (14)、`tests/test_integration` (4)、`tests/test_offline_pipeline` (8)、`tests/test_offline_video` (6)、`tests/test_phase1_features` (9)、`tests/test_phase2_features` (5) 与 `smoke.py` (25)。
+**完整自动化测试合计**：**153 项自动化与实进程验证全部通过（152 passed，0 失败，1 项非 Windows 平台条件跳过）**，覆盖 `tests/intelligence` (29)、`tests/library` (17)、`tests/exporters` (10)、`tests/diagnostics` (6)、`tests/downloads` (14)、`tests/security` (14)、`tests/test_integration` (4)、`tests/test_offline_pipeline` (8)、`tests/test_offline_video` (6)、`tests/test_phase1_features` (9)、`tests/test_phase2_features` (5)、`tests/test_release_candidate` (5)、`smoke.py` (25) 与 `audio_isolation_smoke.py` (1)。
 
 ---
 
