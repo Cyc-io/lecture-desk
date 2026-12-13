@@ -17,9 +17,8 @@ from urllib.parse import quote, urlsplit
 from websockets.sync.client import connect
 from websockets.exceptions import WebSocketException
 
-import cv2
 import httpx
-import numpy as np
+
 
 from .capture import Board, Capture, open_exclusive_media
 from .provider import DEFAULT_BROWSER_URL, Problem
@@ -485,6 +484,9 @@ class BrowserCapture(Capture):
             client.close()
 
     def video(self):
+        import cv2
+        import numpy as np
+
         board = Board()
         self.restore_board(board)
         failures = 0
@@ -604,6 +606,9 @@ class PlayerAudioBrowserCapture(BrowserCapture):
         return value
 
     def video(self):
+        import cv2
+        import numpy as np
+
         board = Board()
         self.restore_board(board)
         wav_file = None

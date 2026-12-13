@@ -533,13 +533,17 @@ def run_offline_pipeline(
                 _reset_session_stopped()
                 raise
 
-            on_stage("note", "done", 100, "GPT-6.3 Astra 直接视频笔记已生成")
+            intelligence = note_result.get("intelligence") if isinstance(note_result, dict) else None
+            intelligence = intelligence or {}
+            on_stage("note", "done", 100, "视频分析完成")
             final_chapters = load_chapters(session_dir).get("chapters") or []
             return {
                 "sessionId": sid,
                 "course": course,
                 "mode": mode,
                 "directVideo": True,
+                "remoteDeleted": intelligence.get("direct_video", {}).get("remote_file_deleted"),
+                "usage": intelligence.get("usage"),
                 "mediaType": media_type,
                 "mediaFormat": media_info.get("containerFormat") or "",
                 "duration": round(duration, 2),

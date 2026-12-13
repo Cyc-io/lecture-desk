@@ -627,7 +627,7 @@ def generate_note_from_video_astra(
                 0,
                 2,
                 0.05 + 0.40 * (done / max(tot, 1)),
-                f"正在上传视频 {done / (1024 * 1024):.1f}/{tot / (1024 * 1024):.1f} MB…",
+                f"上传中 {done * 100 // max(tot, 1)}%",
             ),
         )
         try:
@@ -666,7 +666,7 @@ def generate_note_from_video_astra(
         file_id = raw_file_id
 
         token.raise_if_cancelled()
-        emit("astra_analyzing", 1, 2, 0.52, f"正在由 {model} 直接分析视频画面与音频…")
+        emit("astra_analyzing", 1, 2, 0.52, f"视频分析中 · {model}")
 
         payload = {
             "model": model,

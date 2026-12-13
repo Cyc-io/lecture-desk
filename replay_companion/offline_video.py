@@ -11,7 +11,6 @@ import shutil
 import time
 from urllib.parse import urlsplit
 
-import av
 
 from .browser import CDPClient
 from .provider import Problem
@@ -202,6 +201,8 @@ def _transfer(track, out, progress, cancelled):
 
 
 def verify(path, expected_duration):
+    import av
+
     try:
         with path.open("rb") as src, av.open(src, format="mov", options={"protocol_whitelist": "none"}) as media:
             if not media.streams.video or not media.duration:

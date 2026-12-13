@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import ctypes
 import importlib.metadata
 import json
@@ -62,7 +61,6 @@ from .intelligence import (
 )
 from .library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
 from .multicam import analyze_cloud_tracks, analyze_local_cameras
-from .ocr import shared_ocr
 from .offline_video import tracks as probe_cloud_tracks
 from .presets import PRESETS
 from .provider import (
@@ -117,15 +115,8 @@ DEFAULT_PREFERENCES = {
 def assets():
     modules = ROOT / "node_modules"
     katex = modules / "katex/dist"
-    css = (katex / "katex.min.css").read_text("utf8")
-
-    def embed(match):
-        font = (katex / "fonts" / match[1]).read_bytes()
-        return "src:url(data:font/woff2;base64," + base64.b64encode(font).decode() + ")"
-
-    css = re.sub(r"src:url\(fonts/([\w-]+\.woff2)\)[^}]+", embed, css)
-    if "url(fonts/" in css:
-        raise RuntimeError("Failed to embed fonts")
+    css = re.sub(r"src:url\(fonts/([\w-]+\.woff2)\)[^}]+", r"src:url(/math-fonts/\1)",
+                 (katex / "katex.min.css").read_text("utf8"))
     ico = ROOT / "packaging/assets/lecture-desk.ico"
     favicon = ico.read_bytes() if ico.is_file() else b""
     items = {
@@ -136,6 +127,8 @@ def assets():
         "/math.js": ("text/javascript", (katex / "katex.min.js").read_bytes()),
         "/md.js": ("text/javascript", (modules / "markdown-it/dist/browser/markdown-it.umd.min.js").read_bytes()),
     }
+    for font in (katex / "fonts").glob("*.woff2"):
+        items[f"/math-fonts/{font.name}"] = ("font/woff2", font)
     if favicon:
         items["/favicon.ico"] = ("image/x-icon", favicon)
     return items
@@ -255,10 +248,21 @@ def make_server(home, port):
     app_logger = get_structured_logger(logger_name, log_dir, rotation="size")
 
     library = Library(home / "notes")
-    try:
-        library.scan()
-    except Exception:
-        pass
+    state = {"globalF9": False, "libraryReady": False,
+             "ocrStatus": {"available": False, "backend": "checking", "language": ""}}
+
+    def warm_local_services():
+        try:
+            library.scan()
+        except Exception:
+            state["scanFailed"] = True
+        finally:
+            state["libraryReady"] = True
+        try:
+            from .ocr import shared_ocr
+            state["ocrStatus"] = shared_ocr().status()
+        except Exception:
+            state["ocrStatus"] = {"available": False, "backend": "unavailable", "language": ""}
 
     def key_resolver_fn(cfg: dict) -> str:
         return resolve_api_key(key_store, cfg, endpoint=cfg.get("baseURL"))
@@ -290,7 +294,6 @@ def make_server(home, port):
     prefs_lock = threading.Lock()
     export_lock = threading.Lock()
     export_tokens: dict[str, tuple[Path, str, float]] = {}
-    state = {"globalF9": False}
 
     def register_download(path: Path, mime: str) -> str:
         token = secrets.token_urlsafe(24)
@@ -362,7 +365,8 @@ def make_server(home, port):
                 preferences=dict(preferences),
                 modelStatus=coordinator.model_status(verify_hash=False),
                 resourcePolicy=coordinator.get_resource_policy(),
-                ocrStatus=shared_ocr().status(),
+                ocrStatus=state["ocrStatus"],
+                libraryReady=state["libraryReady"],
                 astraVideo={
                     "modelId": ASTRA_MODEL_ID,
                     "maxVideoBytes": ASTRA_MAX_VIDEO_BYTES,
@@ -708,7 +712,8 @@ def make_server(home, port):
             return engine.detail(data["course"], data["sessionId"])
 
         if action == "library/sessions":
-            library.scan()
+            if not data.get("startup") or state.get("scanFailed"):
+                library.scan()
             course_filter = data.get("course") or None
             include_deleted = bool(data.get("includeDeleted"))
             items = [_sanitize_library_item(item) for item in library.list_sessions(
@@ -1558,15 +1563,15 @@ def make_server(home, port):
             if mime == "application/json":
                 body = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
-            content_type = mime if mime.startswith(("application/zip", "application/pdf", "application/vnd.")) else mime + "; charset=utf-8"
+            content_type = mime if mime.startswith(("font/", "application/zip", "application/pdf", "application/vnd.")) else mime + "; charset=utf-8"
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable" if mime == "font/woff2" else "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; "
-                "style-src 'self' 'unsafe-inline'; font-src data:; img-src data: 'self'; media-src 'self'; "
+                "style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: 'self'; media-src 'self'; "
                 "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
             if extra_headers:
@@ -1709,6 +1714,8 @@ def make_server(home, port):
             if self.path not in static:
                 return self.reply(404, {})
             mime, content = static[self.path]
+            if mime == "font/woff2":
+                content = content.read_bytes()
             self.reply(200, content, mime)
 
         def do_POST(self):
@@ -1928,6 +1935,8 @@ def make_server(home, port):
                 return self.reply(500, {"error": msg})
             self.reply(200, result)
 
+    warmup = threading.Thread(target=warm_local_services, name="lecture-warmup", daemon=True)
+
     class LectureServer(ThreadingHTTPServer):
         allow_reuse_address = False
 
@@ -1939,6 +1948,8 @@ def make_server(home, port):
             super().server_bind()
 
         def server_close(self):
+            if warmup.is_alive():
+                warmup.join()
             try:
                 coordinator.shutdown()
             except Exception:
@@ -1956,6 +1967,7 @@ def make_server(home, port):
     server.library = library
     server.key_store = key_store
     host = f"127.0.0.1:{server.server_port}"
+    warmup.start()
     return server, engine, state
 
 
@@ -1968,7 +1980,7 @@ def _smoke_boot_check(home: Path) -> int:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for path in ("/", "/app.js", "/style.css", "/math.css", "/md.js", "/math.js"):
+        for path in ("/", "/app.js", "/style.css", "/math.css", "/md.js", "/math.js", "/math-fonts/KaTeX_Main-Regular.woff2"):
             req = urllib.request.Request(f"http://{host}{path}", headers={"Host": host})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 if resp.status != 200 or not resp.read():

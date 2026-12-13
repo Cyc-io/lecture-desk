@@ -480,6 +480,7 @@ class TaskCoordinator:
                     "current": event.get("current", 0),
                     "total": event.get("total", 0),
                     "progress": event.get("progress", 0.0),
+                    "detail": event.get("detail", "") if direct_video else "",
                     "updatedAt": datetime.now().astimezone().isoformat(),
                 })
 
@@ -508,6 +509,7 @@ class TaskCoordinator:
                         "status": "cancelled" if intel.get("cancelled") else ("partial" if note.get("partial") else "completed"),
                         "progress": 1.0 if not note.get("partial") else record["progress"],
                         "usage": intel.get("usage"),
+                        "remoteDeleted": intel.get("direct_video", {}).get("remote_file_deleted"),
                         "warning": note.get("warning", ""),
                         "revision": note.get("revision"),
                         "version": note.get("version"),

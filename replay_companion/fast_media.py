@@ -13,9 +13,6 @@ import time
 from typing import Any, Callable, Optional
 import wave
 
-import av
-import cv2
-import numpy as np
 
 from .capture import Board
 from .errors import friendly_media_error
@@ -59,6 +56,8 @@ _FORMAT_TO_MIME: dict[str, tuple[str, str]] = {
 
 def _is_real_video_stream(stream) -> bool:
     """Return True only for actual video tracks, excluding embedded cover art (attached_pic)."""
+    import av
+
     try:
         disp = getattr(stream, "disposition", None)
         if disp is not None:
@@ -147,6 +146,8 @@ def infer_media_mime(container_format: str, has_video: bool, suffix: str = "") -
 
 def _open_media_container(stream) -> av.container.InputContainer:
     """Open any supported local/Range media stream via PyAV purely by stream content."""
+    import av
+
     if isinstance(stream, RangeFileIO):
         stream.seek(0)
         return av.open(stream, format="mov", options={"protocol_whitelist": "none"})
@@ -419,6 +420,8 @@ class RangeFileIO(io.RawIOBase):
 def probe_media(source: Path | io.IOBase) -> dict[str, Any]:
     """Fast container & real stream probe (MP4/MP3/WAV/M4A/AAC/FLAC/OGG) without decoding video frames.
     Determines audio-only vs video strictly from real media streams, never by file extension."""
+    import av
+
     close_after = False
     size_bytes = 0
     source_suffix = ""
@@ -541,6 +544,8 @@ def extract_audio_segments(
 ) -> AudioExtractionResult:
     """Audio-only MP4 extraction -> 16 kHz mono PCM16 WAV segments with original video timestamps.
     Zero video frames are decoded."""
+    import av
+
     started = time.monotonic()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -724,6 +729,10 @@ def extract_slides_sparse(
 ) -> SlideExtractionResult:
     """True sparse PPT keyframe extraction using keyframe-anchored seeking + adaptive intervals.
     Dramatically reduces decoded frames compared to sequential full-video decode."""
+    import av
+    import cv2
+    import numpy as np
+
     started = time.monotonic()
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
