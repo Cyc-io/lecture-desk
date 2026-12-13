@@ -40,6 +40,7 @@ DEFAULTS: dict[str, Any] = dict(
     apiKey="",
     model="qwen-plus",
     vision=False,
+    astraDirectVideo=False,
     browserUrl=DEFAULT_BROWSER_URL,
     noteTemplate="standard",
     noteRequirements="",
@@ -79,7 +80,7 @@ def _check_url(raw_url):
         valid = False
     if not valid:
         raise Problem("请输入完整 HTTP(S) API 根地址，不含凭据、查询参数或锚点")
-    return url.removesuffix("/chat/completions").rstrip("/")
+    return url.removesuffix("/chat/completions").removesuffix("/responses").rstrip("/")
 
 
 def _check_key(raw_key, prev_key, url, prev_url, clear=False):
@@ -156,11 +157,15 @@ def configure(previous, fields):
         raise Problem("分段策略无效")
     raw_prices = fields.get("notePrices", previous.get("notePrices", {}))
     prices = _check_prices(raw_prices)
+    raw_astra = fields.get("astraDirectVideo", previous.get("astraDirectVideo", False))
+    if not isinstance(raw_astra, bool):
+        raise Problem("GPT-6.3 Astra 直接从视频生成笔记配置格式错误")
     return dict(
         baseURL=url,
         apiKey=key,
         model=model.strip(),
         vision=fields.get("vision") is True,
+        astraDirectVideo=raw_astra,
         browserUrl=entry_url(fields.get("browserUrl", previous.get("browserUrl"))),
         noteTemplate=template.strip(),
         noteRequirements=requirements.strip(),

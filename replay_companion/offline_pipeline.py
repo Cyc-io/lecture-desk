@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 import uuid
 
 from .asr import ASR_MODEL_VERSION, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
+from .astra_video import validate_astra_request
 from .benchmarks import SpeedHistory
 from .content_filter import run_content_filter
 from .courseware import build_courseware_pipeline_matcher
@@ -27,6 +28,7 @@ from .fast_media import (
     probe_media,
 )
 from .intelligence.chapters import generate_rule_chapters, load_chapters, save_chapters
+from .intelligence.generator import CancellationToken
 from .media_registry import MediaRegistry
 from .ocr import shared_ocr
 from .offline_video import download as download_cloud_track, make_range_fetcher, tracks as probe_cloud_tracks
@@ -109,7 +111,26 @@ VALID_MODES = ("fast_text", "full_multimedia", "assets_only")
 _TRANSCRIPT_SORT_KEY = lambda line: float(line[1:line.index("s]")]) if line.startswith("[") and "s]" in line else 1e12
 
 
-def initial_stages(mode: str, *, need_download: bool, need_slides: bool, need_ocr: bool, need_note: bool) -> list[dict[str, Any]]:
+def initial_stages(
+    mode: str,
+    *,
+    need_download: bool,
+    need_slides: bool,
+    need_ocr: bool,
+    need_note: bool,
+    direct_video: bool = False,
+) -> list[dict[str, Any]]:
+    if direct_video:
+        return [
+            {"key": "probe", "label": "媒体检测", "status": "pending", "progress": 0, "detail": ""},
+            {"key": "download", "label": "获取媒体", "status": "skipped", "progress": 100, "detail": "本地视频直传"},
+            {"key": "audio", "label": "音频提取", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
+            {"key": "asr", "label": "本地转写", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
+            {"key": "slides", "label": "PPT 分析", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
+            {"key": "ocr", "label": "本地 OCR", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
+            {"key": "align", "label": "内容整理", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
+            {"key": "note", "label": "GPT-6.3 Astra 视频理解", "status": "pending", "progress": 0, "detail": ""},
+        ]
     stages = [
         {"key": "probe", "label": "媒体检测", "status": "pending", "progress": 0, "detail": ""},
         {"key": "download", "label": "获取媒体", "status": "pending" if need_download else "skipped", "progress": 0 if need_download else 100, "detail": ""},
@@ -136,6 +157,7 @@ def run_offline_pipeline(
     on_stage: Callable[[str, str, float, str], None],
     on_download_stats: Optional[Callable[[dict[str, Any]], None]] = None,
     cancel_check: Callable[[], bool] = lambda: False,
+    cancel_event: Optional[threading.Event] = None,
     pause_event: Optional[threading.Event] = None,
     browser=None,
     asr_fn: Optional[Callable[..., list[str]]] = None,
@@ -176,6 +198,17 @@ def run_offline_pipeline(
     use_vision = bool(params.get("vision", False)) if mode == "full_multimedia" else False
 
     source_kind = str(params.get("sourceKind") or "local")  # "local" | "cloud" | "reprocess"
+    direct_video = params.get("directVideo") is True
+    direct_video_confirmed = params.get("directVideoConfirmed") is True
+    if direct_video:
+        if source_kind == "cloud":
+            raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM），请先选择本地视频。")
+        if mode == "assets_only":
+            raise Problem("「仅保存素材模式」不会调用外部模型；如需 GPT-6.3 Astra 直接视频理解，请切换非纯素材模式。")
+        if engine.settings.get("astraDirectVideo") is not True:
+            raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
+        if not direct_video_confirmed:
+            raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
     existing_sid = params.get("sessionId")
     sid = existing_sid if (isinstance(existing_sid, str) and len(existing_sid) == 32) else uuid.uuid4().hex
     session_dir = engine.root / sid
@@ -398,6 +431,98 @@ def run_offline_pipeline(
                 "hint": str(params.get("referenceCourseware") or params.get("coursewarePath") or ""),
             }
         save(session_json_path, session_meta)
+
+        if direct_video:
+            # Strict direct video understanding: never fake with local ASR transcript or extracted frames.
+            skip_detail = "GPT-6.3 Astra 直接视频理解模式（未使用本地逐字稿或抽帧替代）"
+            for st_key in ("audio", "asr", "slides", "ocr", "align"):
+                on_stage(st_key, "skipped", 100, skip_detail)
+
+            gen_cfg = {**engine.settings, "vision": False}
+            api_key = engine._resolve_key(gen_cfg)
+            validate_astra_request(
+                settings=gen_cfg,
+                api_key=api_key,
+                video_path=audio_media_path,
+                confirmed=direct_video_confirmed,
+            )
+
+            token = CancellationToken()
+            watcher_stop = threading.Event()
+
+            def _watch_cancel() -> None:
+                while not watcher_stop.is_set():
+                    if cancel_check() or (cancel_event is not None and cancel_event.is_set()):
+                        token.cancel()
+                        return
+                    if cancel_event is not None:
+                        if cancel_event.wait(0.1):
+                            token.cancel()
+                            return
+                    else:
+                        watcher_stop.wait(0.1)
+
+            watcher = threading.Thread(target=_watch_cancel, daemon=True)
+            watcher.start()
+            try:
+                on_stage("note", "running", 5, "正在通过 GPT-6.3 Astra 直接分析本地视频…")
+                with _acquire(ai_semaphore):
+                    if note_fn is not None:
+                        note_result = note_fn(
+                            course,
+                            sid,
+                            gen_cfg,
+                            template_id=template_id,
+                            direct_video=True,
+                            direct_video_confirmed=True,
+                            video_path=audio_media_path,
+                        )
+                    else:
+                        note_result = engine.generate(
+                            course,
+                            sid,
+                            config=gen_cfg,
+                            template_id=template_id,
+                            user_requirements=user_requirements,
+                            force_refresh=bool(params.get("forceRefresh")),
+                            direct_video=True,
+                            direct_video_confirmed=True,
+                            video_path=audio_media_path,
+                            cancellation=token,
+                            progress_callback=lambda ev: on_stage(
+                                "note",
+                                "running",
+                                min(99.0, float(ev.get("progress") or 0.0) * 100.0),
+                                str(ev.get("detail") or ev.get("event") or "GPT-6.3 Astra 分析中…"),
+                            ),
+                        )
+            finally:
+                watcher_stop.set()
+                watcher.join(timeout=1.0)
+
+            if isinstance(note_result, dict) and note_result.get("cancelled"):
+                raise Problem("任务已取消")
+
+            on_stage("note", "done", 100, "GPT-6.3 Astra 直接视频笔记已生成")
+            final_chapters = load_chapters(session_dir).get("chapters") or []
+            return {
+                "sessionId": sid,
+                "course": course,
+                "mode": mode,
+                "directVideo": True,
+                "mediaType": media_type,
+                "mediaFormat": media_info.get("containerFormat") or "",
+                "duration": round(duration, 2),
+                "boardCount": 0,
+                "transcriptCount": 0,
+                "ocrCount": 0,
+                "chaptersCount": len(final_chapters),
+                "offlineMode": False,
+                "perfMetrics": {},
+                "onDemandRange": {},
+                "filterSummary": {"enabled": False, "segmentsCount": 0, "filteredDurationSec": 0},
+                "noteGenerated": note_result is not None,
+            }
 
         # ------------------------------------------------------------------
         # STAGE 3..6: Pipelined Audio->ASR and Parallel Sparse Slides->OCR

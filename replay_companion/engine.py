@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 
 from .asr import transcribe
+from .astra_video import generate_note_from_video_astra
 from .browser import BrowserCapture, PlayerAudioBrowserCapture
 from .capture import Board, Capture, read_board
 from .courseware import load_session_courseware, select_courseware_excerpts_for_ai
@@ -115,6 +116,7 @@ class Engine:
         key_resolver: Optional[Callable[[dict[str, Any]], str]] = None,
         logger: Any = None,
         active_sessions_provider: Optional[Callable[[], set[str]]] = None,
+        media_resolver: Optional[Callable[[str], Optional[Path]]] = None,
     ):
         root.mkdir(parents=True, exist_ok=True)
         self.root, self.settings = root, settings
@@ -141,6 +143,7 @@ class Engine:
         self.key_resolver = key_resolver
         self.logger = logger
         self.active_sessions_provider = active_sessions_provider
+        self.media_resolver = media_resolver
         self.health_state = dict(state="healthy", alerts=[])
         try:
             self.storage_state = self.storage.snapshot()
@@ -753,6 +756,10 @@ class Engine:
         task_id: Optional[str] = None,
         progress_callback: Optional[Callable[[dict[str, Any]], None]] = None,
         force_refresh: bool = False,
+        direct_video: bool = False,
+        direct_video_confirmed: bool = False,
+        video_path: Optional[Path] = None,
+        max_video_bytes: Optional[int] = None,
     ):
         with self.lock:
             if self.capture or (self.auto_generating and config is None) or not self.generation.acquire(False):
@@ -779,6 +786,188 @@ class Engine:
                 ) from None
             except LibraryError as exc:
                 raise Problem(str(exc)) from None
+
+            if direct_video:
+                tpl_id = template_id or config.get("noteTemplate") or "standard"
+                try:
+                    tpl = self.templates.get(tpl_id)
+                except TemplateError as exc:
+                    raise Problem(str(exc)) from None
+                req_text = user_requirements if user_requirements is not None else config.get("noteRequirements", "")
+                api_key = self._resolve_key(config)
+                target_video = video_path
+                if target_video is None and self.media_resolver is not None:
+                    target_video = self.media_resolver(sessionId)
+
+                existing_transcript: list[Any] = []
+                cache_tr = directory / "transcript.json"
+                if cache_tr.is_file():
+                    try:
+                        existing_transcript = read(cache_tr)
+                    except Exception:
+                        existing_transcript = []
+                timeline = load_timeline(directory)
+                source_type = session.get("source", "")
+                raw_frames = self._boards(sessionId)
+                existing_frames = enrich_frames_with_timeline(raw_frames, timeline, source_type)
+
+                self._active_gen = {
+                    "taskId": gen_task_id,
+                    "sessionId": sessionId,
+                    "course": course,
+                    "templateId": tpl_id,
+                    "token": token,
+                    "directVideo": True,
+                    "event": "starting",
+                    "current": 0,
+                    "total": 2,
+                    "progress": 0.0,
+                }
+                self._log("info", "astra_video_generation_started", task_id=gen_task_id, details={
+                    "session_id": sessionId, "template_id": tpl_id, "model": config.get("model"),
+                })
+
+                def on_astra_progress(event: dict[str, Any]) -> None:
+                    if self._active_gen:
+                        self._active_gen.update({
+                            "event": event.get("event", ""),
+                            "current": event.get("current", 0),
+                            "total": event.get("total", 0),
+                            "progress": event.get("progress", 0.0),
+                        })
+                    detail = str(event.get("detail") or "").strip()
+                    self.progress = detail or "正在通过 GPT-6.3 Astra 分析本地视频…"
+                    if progress_callback:
+                        progress_callback(event)
+
+                astra_kwargs: dict[str, Any] = {
+                    "video_path": target_video,
+                    "course_name": course,
+                    "settings": config,
+                    "api_key": api_key,
+                    "template": tpl,
+                    "subject_preset": session.get("preset", "general"),
+                    "user_requirements": req_text,
+                    "confirmed": direct_video_confirmed is True,
+                    "task_id": gen_task_id,
+                    "cancellation": token,
+                    "progress": on_astra_progress,
+                    "prices": config.get("notePrices"),
+                }
+                if max_video_bytes is not None:
+                    astra_kwargs["max_video_bytes"] = max_video_bytes
+
+                astra_result = generate_note_from_video_astra(**astra_kwargs)
+                combined_warning = "\n".join(item for item in astra_result.warnings if item)
+                intelligence_data = astra_result.to_dict()
+
+                if astra_result.cancelled or not astra_result.complete:
+                    self._log("warning", "astra_video_generation_cancelled", task_id=gen_task_id,
+                              details={"session_id": sessionId, "cancelled": astra_result.cancelled})
+                    return {
+                        "transcript": existing_transcript,
+                        "frames": existing_frames,
+                        "report": astra_result.report,
+                        "warning": combined_warning,
+                        "intelligence": intelligence_data,
+                        "partial": True,
+                        "cancelled": bool(astra_result.cancelled),
+                        "preservedExisting": bool(base_snapshot["markdown"].strip()),
+                        "revision": base_snapshot["revision"],
+                        "version": base_snapshot["version"],
+                    }
+
+                self._retry_contexts.pop(sessionId, None)
+                try:
+                    saved = self.library.save_generated_note(
+                        sessionId,
+                        astra_result.report,
+                        expected_revision=base_snapshot["revision"],
+                        frames=existing_frames,
+                        transcript=existing_transcript,
+                        warning=combined_warning,
+                        intelligence=intelligence_data,
+                    )
+                except NoteConflict as conflict:
+                    latest_state = self.library.note_state(sessionId)
+                    self._conflicts[sessionId] = {
+                        "sessionId": sessionId,
+                        "expectedRevision": conflict.expected_revision,
+                        "currentRevision": conflict.current_revision,
+                        "currentMarkdown": latest_state["markdown"],
+                        "generatedMarkdown": astra_result.report,
+                        "frames": existing_frames,
+                        "transcript": existing_transcript,
+                        "warning": combined_warning,
+                        "intelligence": intelligence_data,
+                    }
+                    raise NoteConflictProblem(
+                        conflict.expected_revision,
+                        conflict.current_revision,
+                        current_markdown=latest_state["markdown"],
+                        generated_markdown=astra_result.report,
+                        session_id=sessionId,
+                    ) from None
+
+                session_path = directory / "session.json"
+                session_meta = clean_metadata(read(session_path))
+                vid_duration = float(session_meta.get("duration") or astra_result.media_meta.get("duration") or 0.0)
+                existing_ch = load_chapters(directory)
+                if existing_ch.get("source") != "manual" or force_refresh:
+                    if astra_result.chapters:
+                        save_chapters(
+                            directory,
+                            astra_result.chapters,
+                            source="ai",
+                            duration=vid_duration,
+                        )
+                    else:
+                        rule_ch = generate_rule_chapters(
+                            transcript=existing_transcript,
+                            ocr_items=[],
+                            frames=existing_frames,
+                            note_markdown=astra_result.report,
+                            timeline=timeline,
+                            source_type=source_type,
+                            duration=vid_duration,
+                        )
+                        if rule_ch:
+                            save_chapters(
+                                directory,
+                                rule_ch,
+                                source="rules",
+                                duration=vid_duration,
+                            )
+                session_meta.update(
+                    duration=round(vid_duration, 2),
+                    recordingState="completed",
+                    noteCompleted=True,
+                    noteSource="astra_direct_video",
+                    completedAt=datetime.now().astimezone().isoformat(),
+                )
+                save(session_path, session_meta)
+                try:
+                    self.library.scan()
+                except Exception:
+                    pass
+                self._log("info", "astra_video_generation_finished", task_id=gen_task_id, details={
+                    "session_id": sessionId,
+                    "complete": True,
+                    "requests": astra_result.usage.get("request_count"),
+                    "remote_file_deleted": astra_result.remote_file_deleted,
+                })
+                self._emit_notifications([("笔记生成完成", f"《{course}》已通过 GPT-6.3 Astra 直接从视频生成笔记", "success")])
+                return {
+                    "transcript": existing_transcript,
+                    "frames": existing_frames,
+                    "report": astra_result.report,
+                    "warning": combined_warning,
+                    "intelligence": intelligence_data,
+                    "revision": saved["revision"],
+                    "version": saved["version"],
+                    "partial": False,
+                    "directVideo": True,
+                }
 
             cache = directory / "transcript.json"
             audio_state = repair_session_wavs(directory)

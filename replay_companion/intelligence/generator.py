@@ -30,9 +30,32 @@ class GenerationCancelled(RuntimeError):
 @dataclass
 class CancellationToken:
     _event: threading.Event = field(default_factory=threading.Event, repr=False)
+    _callbacks: list[Callable[[], None]] = field(default_factory=list, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def add_callback(self, callback: Callable[[], None]) -> None:
+        call_now = False
+        with self._lock:
+            if self._event.is_set():
+                call_now = True
+            else:
+                self._callbacks.append(callback)
+        if call_now:
+            try:
+                callback()
+            except Exception:
+                pass
 
     def cancel(self) -> None:
-        self._event.set()
+        with self._lock:
+            self._event.set()
+            callbacks = list(self._callbacks)
+            self._callbacks.clear()
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                pass
 
     @property
     def cancelled(self) -> bool:

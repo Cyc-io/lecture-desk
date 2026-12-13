@@ -96,6 +96,7 @@ class TaskCoordinator:
             "error": None,
         }
         self.engine.active_sessions_provider = self.active_session_ids
+        self.engine.media_resolver = self.media_registry.resolve_file
         self._load_persisted_queue()
 
     def active_session_ids(self) -> set[str]:
@@ -425,17 +426,26 @@ class TaskCoordinator:
         user_requirements: Optional[str] = None,
         expected_revision: Optional[str] = None,
         force_refresh: bool = False,
+        direct_video: bool = False,
+        direct_video_confirmed: bool = False,
     ) -> dict[str, Any]:
         if self.engine.capture or self.engine.generation.locked():
             raise Problem("正在录制或已有笔记生成任务运行中，请稍后重试")
+        effective_cfg = dict(config or self.engine.settings)
+        if direct_video:
+            if effective_cfg.get("astraDirectVideo") is not True:
+                raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
+            if direct_video_confirmed is not True:
+                raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
         task_id = uuid.uuid4().hex
         token = CancellationToken()
-        tpl_id = template_id or (config or self.engine.settings).get("noteTemplate", "standard")
+        tpl_id = template_id or effective_cfg.get("noteTemplate", "standard")
         record = {
             "taskId": task_id,
             "sessionId": session_id,
             "course": course,
             "templateId": tpl_id,
+            "directVideo": bool(direct_video),
             "status": "running",
             "event": "queued",
             "current": 0,
@@ -479,6 +489,8 @@ class TaskCoordinator:
                     task_id=task_id,
                     progress_callback=on_progress,
                     force_refresh=force_refresh,
+                    direct_video=direct_video,
+                    direct_video_confirmed=direct_video_confirmed,
                 )
                 intel = note.get("intelligence") or {}
                 with self._lock:
@@ -753,6 +765,7 @@ class TaskCoordinator:
         res = task.get("result") or {}
         pub["sourceKind"] = params.get("sourceKind", "local")
         pub["mode"] = params.get("mode", "fast_text")
+        pub["directVideo"] = bool(params.get("directVideo"))
         pub["mediaType"] = res.get("mediaType") or params.get("mediaType")
         pub["offlineMode"] = bool(res.get("offlineMode"))
         pub["templateId"] = params.get("templateId")
@@ -774,6 +787,16 @@ class TaskCoordinator:
     ) -> dict[str, Any]:
         mode = str(params.get("mode") or "fast_text")
         source_kind = str(params.get("sourceKind") or "local")
+        direct_video = params.get("directVideo") is True
+        if direct_video:
+            if self.engine.settings.get("astraDirectVideo") is not True:
+                raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
+            if params.get("directVideoConfirmed") is not True:
+                raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
+            if source_kind == "cloud":
+                raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM）。")
+            if mode == "assets_only":
+                raise Problem("「仅保存素材模式」不会调用外部模型；如需直接视频理解请切换非纯素材模式。")
         course = course_name(params.get("course") or "离线课程")
         task_id = uuid.uuid4().hex
         sid = params.get("sessionId") if (isinstance(params.get("sessionId"), str) and len(params.get("sessionId")) == 32) else uuid.uuid4().hex
@@ -808,6 +831,7 @@ class TaskCoordinator:
                 need_slides=want_slides,
                 need_ocr=want_ocr,
                 need_note=want_note,
+                direct_video=direct_video,
             ),
             "download": {"bytesDone": 0, "bytesTotal": 0, "speedBps": 0.0, "etaSeconds": None},
             "result": None,
@@ -878,6 +902,7 @@ class TaskCoordinator:
                     on_stage=on_stage,
                     on_download_stats=on_dl_stats,
                     cancel_check=ctrl["cancel"].is_set,
+                    cancel_event=ctrl["cancel"],
                     pause_event=ctrl["pause"],
                     browser=self.browser,
                     asr_fn=asr_fn,
@@ -898,7 +923,8 @@ class TaskCoordinator:
             except Problem as exc:
                 msg = str(exc)
                 cancelled = ctrl["cancel"].is_set()
-                suggest_rt = any(k in msg for k in ("实时后台挂课", "录制模式", "HTTP", "MP4", "未发现"))
+                is_direct_video = bool(record.get("params", {}).get("directVideo"))
+                suggest_rt = (not is_direct_video) and any(k in msg for k in ("实时后台挂课", "录制模式", "HTTP", "MP4", "未发现"))
                 with self._lock:
                     record["status"] = "cancelled" if cancelled else "failed"
                     record["error"] = msg

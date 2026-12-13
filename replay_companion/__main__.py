@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from .asr import sensevoice_model_files
+from .astra_video import ASTRA_MAX_VIDEO_BYTES, ASTRA_MODEL_ID, ASTRA_REFERENCE_PRICE_NOTE
 from .benchmarks import recommend_modes
 from .browser import BrowserManager
 from .content_filter import load_filter_report, restore_filtered_segment
@@ -320,6 +321,12 @@ def make_server(home, port):
         for key in ("baseURL", "vision", "model"):
             if data.get(key) != engine.settings[key]:
                 raise Problem("模型设置已更改，请刷新后确认发送范围")
+        if "astraDirectVideo" in data or data.get("directVideo") is True:
+            expected_astra = bool(engine.settings.get("astraDirectVideo", False))
+            if "astraDirectVideo" in data and bool(data.get("astraDirectVideo")) != expected_astra:
+                raise Problem("GPT-6.3 Astra 直接视频配置已更改，请刷新后确认发送范围")
+            if data.get("directVideo") is True and not expected_astra:
+                raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
 
     def serialize_templates() -> list[dict]:
         return [tpl.to_dict() for tpl in templates.list()]
@@ -356,6 +363,12 @@ def make_server(home, port):
                 modelStatus=coordinator.model_status(verify_hash=False),
                 resourcePolicy=coordinator.get_resource_policy(),
                 ocrStatus=shared_ocr().status(),
+                astraVideo={
+                    "modelId": ASTRA_MODEL_ID,
+                    "maxVideoBytes": ASTRA_MAX_VIDEO_BYTES,
+                    "supportedFormats": ["mp4", "webm"],
+                    "referencePriceNote": ASTRA_REFERENCE_PRICE_NOTE,
+                },
             )
 
         if action == "update-check":
@@ -605,6 +618,8 @@ def make_server(home, port):
                 user_requirements=data.get("userRequirements"),
                 expected_revision=data.get("expectedRevision"),
                 force_refresh=bool(data.get("forceRefresh")),
+                direct_video=data.get("directVideo") is True,
+                direct_video_confirmed=data.get("directVideoConfirmed") is True,
             )
 
         if action == "generate-start":
@@ -617,6 +632,8 @@ def make_server(home, port):
                 user_requirements=data.get("userRequirements"),
                 expected_revision=data.get("expectedRevision"),
                 force_refresh=bool(data.get("forceRefresh")),
+                direct_video=data.get("directVideo") is True,
+                direct_video_confirmed=data.get("directVideoConfirmed") is True,
             )
 
         if action == "generate-cancel":
@@ -1238,7 +1255,7 @@ def make_server(home, port):
         if action == "offline-enqueue":
             mode = str(data.get("mode") or "fast_text")
             will_call_ai = mode in ("fast_text", "full_multimedia") and data.get("skipNote") is not True
-            if will_call_ai and data.get("baseURL"):
+            if data.get("directVideo") is True or (will_call_ai and data.get("baseURL")):
                 check_destination(data)
             return coordinator.enqueue_offline_task(data)
 
@@ -1251,7 +1268,7 @@ def make_server(home, port):
                 if not isinstance(item, dict):
                     continue
                 mode = str(item.get("mode") or "fast_text")
-                if mode in ("fast_text", "full_multimedia") and item.get("skipNote") is not True and item.get("baseURL"):
+                if item.get("directVideo") is True or (mode in ("fast_text", "full_multimedia") and item.get("skipNote") is not True and item.get("baseURL")):
                     check_destination(item)
                 created.append(coordinator.enqueue_offline_task(item))
             return {"tasks": created, "count": len(created)}
@@ -1285,7 +1302,7 @@ def make_server(home, port):
             }
             mode = str(payload.get("mode") or old_meta.get("processingMode") or "fast_text")
             payload["mode"] = mode
-            if mode in ("fast_text", "full_multimedia") and payload.get("skipNote") is not True and payload.get("baseURL"):
+            if payload.get("directVideo") is True or (mode in ("fast_text", "full_multimedia") and payload.get("skipNote") is not True and payload.get("baseURL")):
                 check_destination(payload)
             return coordinator.enqueue_offline_task(payload)
 
@@ -1737,7 +1754,7 @@ def make_server(home, port):
                     if not isinstance(meta, dict):
                         raise Problem("媒体参数格式错误")
                     mode = str(meta.get("mode") or "fast_text")
-                    if mode in ("fast_text", "full_multimedia") and meta.get("skipNote") is not True and meta.get("baseURL"):
+                    if meta.get("directVideo") is True or (mode in ("fast_text", "full_multimedia") and meta.get("skipNote") is not True and meta.get("baseURL")):
                         check_destination(meta)
                     videos_dir = engine.storage.videos_root
                     videos_dir.mkdir(parents=True, exist_ok=True)

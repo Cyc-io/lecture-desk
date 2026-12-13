@@ -230,7 +230,7 @@ md.renderer.rules.math = (tokens, i) => window.katex.renderToString(tokens[i].co
 function renderMarkdownSafe(target, markdown, {interactiveCitations = false} = {}) {
   target.innerHTML = md.render(markdown || '')
   if (!interactiveCitations) return
-  const citeRe = /(\[(?:课堂|PPT|用户打点|参考课件|课件|OCR)\s+[^\]\n]+\])/g
+  const citeRe = /(\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OCR)\s+[^\]\n]+\])/g
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
   const nodes = []
   while (walker.nextNode()) {
@@ -307,6 +307,7 @@ function destinationPayload() {
     baseURL: state.config.baseURL,
     model: state.config.model,
     vision: Boolean(state.config.vision),
+    astraDirectVideo: Boolean(state.config.astraDirectVideo),
   }
 }
 
@@ -828,6 +829,7 @@ function setDashboardEntry(entry) {
     $('offComposerTitle').textContent = '导入音视频与高速离线解析'
     $('offComposerDesc').textContent = '支持拖拽或批量导入 MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG；纯音频自动跳过抽帧与 OCR，未配置 API Key 时自动按纯本地离线模式保存逐字稿与基础章节。'
   }
+  updateOfflineModeUI()
   refreshModeRecommendation().catch(() => {})
 }
 
@@ -835,9 +837,20 @@ function updateOfflineModeUI() {
   const mode = $('offMode').value
   $('offAssetsGroup').hidden = mode !== 'assets_only'
   $('offTemplate').disabled = mode === 'assets_only'
+  const astraEnabled = Boolean(state.config?.astraDirectVideo)
+  const canShowAstra = astraEnabled && state.dashEntry === 'local_mp4' && mode !== 'assets_only'
+  const astraRow = $('offAstraVideoRow')
+  const astraChk = $('offUseAstraVideo')
+  if (astraRow && astraChk) {
+    astraRow.hidden = !canShowAstra
+    if (!canShowAstra) astraChk.checked = false
+  }
+  const useAstra = Boolean(canShowAstra && astraChk?.checked)
   $('offPrivacyNote').textContent = mode === 'assets_only'
     ? '仅保存素材模式：全程本机运行，绝不调用任何付费 AI 模型，稍后可随时生成笔记。'
-    : '默认本机解码与 SenseVoice 离线转写；未配置 API Key 时将自动以纯本地离线模式保存逐字稿与基础章节。'
+    : useAstra
+      ? `GPT-6.3 Astra 直接视频理解：提交前将逐任务弹窗确认上传授权本地视频（画面与音频，MP4/WebM ≤ 512 MB）至 ${state.config.baseURL}（模型：${state.config.model}）；不使用本地转写或抽帧冒充，不自动切换服务商。`
+      : '默认本机解码与 SenseVoice 离线转写；未配置 API Key 时将自动以纯本地离线模式保存逐字稿与基础章节。'
   renderRecommendHint()
 }
 
@@ -1996,6 +2009,14 @@ function jumpToCitation(raw) {
     activateInspectorTab('reference')
     return
   }
+  if (left.startsWith('视频')) {
+    const clockMatch = left.match(/(?:(\d+):)?(\d{1,3}):(\d{2})/)
+    if (clockMatch) {
+      const sec = (Number(clockMatch[1] || 0) * 3600) + Number(clockMatch[2]) * 60 + Number(clockMatch[3])
+      seekReaderVideo(sec)
+    }
+    return
+  }
   // Transcript / Bookmark -> parse clock mm:ss or h:mm:ss
   activateInspectorTab('transcript')
   const clockMatch = left.match(/(?:(\d+):)?(\d{1,3}):(\d{2})/)
@@ -2213,6 +2234,7 @@ function renderSettingsView() {
   $('setClearKey').checked = false
   $('setModel').value = state.config.model || ''
   $('setVision').checked = Boolean(state.config.vision)
+  if ($('setAstraDirectVideo')) $('setAstraDirectVideo').checked = Boolean(state.config.astraDirectVideo)
   $('setNoteTemplate').value = state.config.noteTemplate || 'standard'
   $('setChunkStrategy').value = state.config.chunkStrategy || 'hybrid'
   $('setNoteRequirements').value = state.config.noteRequirements || ''
@@ -2539,15 +2561,79 @@ function renderNotificationPopover() {
 // ------------------------------------------------------------------
 // Modals: Generate, Metadata, Conflict, Onboarding, Confirm
 // ------------------------------------------------------------------
+function isAstraModelId(model) {
+  return /^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/i.test(String(model || '').trim())
+}
+
+function updateGenerateModalPrivacy() {
+  if (!state.config || !state.genTarget) return
+  const useAstra = Boolean(state.config.astraDirectVideo && $('genUseAstraVideo')?.checked)
+  const confirmRow = $('genAstraConfirmRow')
+  const confirmChk = $('genAstraUploadConfirm')
+  if (confirmRow) confirmRow.hidden = !useAstra
+  if (!useAstra && confirmChk) confirmChk.checked = false
+  $('genStrategy').disabled = useAstra
+  $('genForceRefresh').disabled = useAstra
+
+  if (useAstra) {
+    const media = state.genTarget.media || {}
+    const sizeText = media.sizeBytes ? formatBytes(media.sizeBytes) : '未知大小'
+    const fileLabel = media.fileName ? `${media.fileName}（${sizeText}）` : '当前关联本地视频'
+    const priceNote = state.astraVideo?.referencePriceNote || '按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M tokens、输出 $40 / 1M tokens；实际费用以服务商账单为准）。'
+    const modelWarn = isAstraModelId(state.config.model) ? '' : ` 注意：当前模型为 ${state.config.model || '未配置'}，需改为 gpt-6.3-astra 方可执行，系统不会自动切换服务商。`
+    $('genPrivacyBox').textContent =
+      `【上传范围与费用提示】经您本次确认后，将把本课已授权的本地视频原文件 ${fileLabel}（包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接分析，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充视频理解，不会自动切换服务商。${priceNote}${modelWarn}`
+    return
+  }
+  const scope = state.config.vision ? '逐字稿、打点、课件文字及最多 8 张压缩 PPT 关键帧' : '逐字稿、打点及课件文字（音频与图片留在本机）'
+  $('genPrivacyBox').textContent = `将把${scope}发送至 ${state.config.baseURL}（模型：${state.config.model}），可能产生对话费用。若生成期间您手动编辑了笔记，系统将触发冲突对比，不会静默覆盖手改稿。`
+}
+
 function openGenerateModal(session) {
-  state.genTarget = {course: session.course, sessionId: session.session_id, revision: session.note_revision}
+  state.genTarget = {
+    course: session.course,
+    sessionId: session.session_id,
+    revision: session.note_revision,
+    media: session.media || null,
+  }
   $('genModalCourseInfo').textContent = `课程：《${session.course}》 · 时长 ${formatDuration(session.duration)}`
   $('genTemplate').value = state.config.noteTemplate || 'standard'
   $('genStrategy').value = state.config.chunkStrategy || 'hybrid'
   $('genRequirements').value = state.config.noteRequirements || ''
   $('genForceRefresh').checked = false
-  const scope = state.config.vision ? '逐字稿、打点、课件文字及最多 8 张压缩 PPT 关键帧' : '逐字稿、打点及课件文字（音频与图片留在本机）'
-  $('genPrivacyBox').textContent = `将把${scope}发送至 ${state.config.baseURL}（模型：${state.config.model}），可能产生对话费用。若生成期间您手动编辑了笔记，系统将触发冲突对比，不会静默覆盖手改稿。`
+
+  const astraBox = $('genAstraVideoBox')
+  const astraUse = $('genUseAstraVideo')
+  const astraConfirm = $('genAstraUploadConfirm')
+  const astraMeta = $('genAstraVideoMeta')
+  const astraEnabled = Boolean(state.config?.astraDirectVideo)
+  if (astraBox && astraUse && astraConfirm && astraMeta) {
+    astraBox.hidden = !astraEnabled
+    astraUse.checked = false
+    astraConfirm.checked = false
+    if (astraEnabled) {
+      const media = session.media || {}
+      const maxBytes = state.astraVideo?.maxVideoBytes || (512 * 1024 * 1024)
+      const fmt = String(media.containerFormat || '').toLowerCase()
+      const validFmt = fmt === 'mp4' || fmt === 'webm'
+      const hasVideo = Boolean(media.available && media.mediaType !== 'audio')
+      const withinSize = Number(media.sizeBytes || 0) > 0 && Number(media.sizeBytes || 0) <= maxBytes
+      if (!hasVideo) {
+        astraUse.disabled = true
+        astraMeta.textContent = '当前课程未关联可用的本地视频（或为纯音频），无法使用直接视频理解；可先关联本地 MP4/WebM 视频，或继续使用原有本地逐字稿生成。'
+      } else if (!validFmt) {
+        astraUse.disabled = true
+        astraMeta.textContent = `已关联本地视频：${media.fileName || '视频'}（格式 ${fmt || '未知'}），官方直传仅支持 MP4 / WebM。`
+      } else if (!withinSize) {
+        astraUse.disabled = true
+        astraMeta.textContent = `已关联本地视频：${media.fileName || '视频'}（${formatBytes(media.sizeBytes)}），超过单文件 ${formatBytes(maxBytes)} 上限。`
+      } else {
+        astraUse.disabled = false
+        astraMeta.textContent = `已关联本地视频：${media.fileName || '视频'} · ${fmt.toUpperCase()} · ${formatBytes(media.sizeBytes)}（含画面与音频，须勾选下方逐任务授权确认后才会上传）。`
+      }
+    }
+  }
+  updateGenerateModalPrivacy()
   $('modalGenerate').showModal()
 }
 
@@ -2634,6 +2720,7 @@ function applyInitPayload(data) {
   if ($('prefCheckUpdateStartup')) $('prefCheckUpdateStartup').checked = Boolean(data.preferences?.checkUpdatesOnStartup)
   if ($('prefIncludePrerelease')) $('prefIncludePrerelease').checked = Boolean(data.preferences?.includePrereleaseUpdates)
   state.config = data.settings
+  state.astraVideo = data.astraVideo || null
   state.keyStatus = data.keyStatus || data.settings?.keyStatus
   state.presets = data.presets || {}
   state.templates = data.templates || []
@@ -2645,6 +2732,7 @@ function applyInitPayload(data) {
   populateTemplateSelects()
   updateTopSecurityIndicators()
   updatePrivacyHints()
+  updateOfflineModeUI()
   syncActionButtons()
 }
 
@@ -2790,6 +2878,8 @@ function bindEvents() {
     card.addEventListener('click', () => setDashboardEntry(card.dataset.entry))
   }
   $('offMode').addEventListener('change', updateOfflineModeUI)
+  $('offUseAstraVideo')?.addEventListener('change', updateOfflineModeUI)
+  $('genUseAstraVideo')?.addEventListener('change', updateGenerateModalPrivacy)
   $('offBrowserOpenBtn').addEventListener('click', () => openBrowserFn())
   $('offSwitchRealtimeBtn').addEventListener('click', () => setDashboardEntry('realtime'))
   $('offCloudTab').addEventListener('change', e => {
@@ -2932,101 +3022,125 @@ function bindEvents() {
     const mode = $('offMode').value
     const course = $('offCourse').value.trim()
     if (!course) return toast('请填写课程名称', 'warning')
-    const common = {
-      course,
-      mode,
-      preset: $('offPreset').value || 'general',
-      templateId: $('offTemplate').value || state.config?.noteTemplate || 'standard',
-      timeRanges: $('offTimeRanges').value.trim() || null,
-      slideOffsetSec: Number($('offSlideOffset').value || 0),
-      slideInterval: Number($('offSlideInterval').value || 3),
-      slideDiffThreshold: Number($('offSlideDiff').value || 0.02),
-      enableOcr: $('offEnableOcr').checked,
-      enableFilter: $('offEnableFilter').checked,
-      vision: $('offVision').checked,
-      keepVideo: $('offKeepVideo').checked,
-      assets: {
-        audio: $('offAssetAudio').checked,
-        transcript: $('offAssetTranscript').checked,
-        slides: $('offAssetSlides').checked,
-        ocr: $('offAssetOcr').checked,
-      },
-      ...(state.stagedCourseware ? {
-        coursewarePath: state.stagedCourseware.filePath,
-        coursewareName: state.stagedCourseware.fileName,
-        coursewareScope: $('offCoursewareScope')?.value || 'matched_only',
-      } : {}),
-      ...(mode !== 'assets_only' ? destinationPayload() : {}),
-    }
-    try {
-      if (state.dashEntry === 'cloud_offline') {
-        const tabId = $('offCloudTab').value
-        if (!tabId) return toast('请先打开云课堂并选择录播课标签页', 'warning')
-        await api('offline-enqueue', {
-          ...common,
-          sourceKind: 'cloud',
-          tabId,
-          audioTrackKey: $('offAudioSource').value || 'auto',
-          slideTrackKey: $('offSlideSource').value || 'auto',
-        })
-        clearStagedCoursewareUI()
-        toast(`已加入离线解析队列：《${course}》`, 'success')
-        navigate('tasks')
-        await pollNow()
-      } else if (state.dashEntry === 'local_mp4') {
-        if (state.offlineLocalFiles.length > 0) {
-          for (const f of state.offlineLocalFiles) {
-            const cName = state.offlineLocalFiles.length === 1 ? course : `${course} · ${stripMediaExt(f.name)}`.slice(0, 90)
-            const res = await fetch('/api/offline-upload', {
-              method: 'POST',
-              body: f,
-              headers: {
-                'X-Lecture': '1',
-                'X-Video': encodeURIComponent(JSON.stringify({...common, course: cName, fileName: f.name})),
-              },
-            })
-            const body = await res.json()
-            if (!res.ok) throw new Error(body.error || '上传入队失败')
-          }
-          applyLocalFiles([])
-          clearStagedCoursewareUI()
-          $('offLocalFileInput').value = ''
-          toast('本地音视频已加入离线解析队列', 'success')
-          navigate('tasks')
-          await pollNow()
-        } else {
-          const raw = $('offLocalPathInput').value.trim()
-          const paths = raw ? raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean) : state.offlineLocalPaths
-          if (!paths.length) return toast('请拖拽/选择本地音视频，或输入本机文件路径', 'warning')
-          const aSel = $('offAudioSource').value
-          const sSel = $('offSlideSource').value
-          const isExplicitMulticam = paths.length > 1 && paths.length <= 3 && ((aSel && aSel !== 'auto') || (sSel && sSel !== 'auto'))
-          if (paths.length > 1 && !isExplicitMulticam) {
-            const batchItems = paths.map(p => {
-              const base = stripMediaExt(p.split(/[\\/]/).pop() || '')
-              return {...common, course: `${course} · ${base}`.slice(0, 90), sourceKind: 'local', filePath: p}
-            })
-            await api('offline-batch', {items: batchItems})
-            toast(`已批量加入 ${batchItems.length} 个本地音视频解析任务`, 'success')
-          } else {
-            const pickPath = sel => {
-              const m = /^local-(\d+)$/.exec(sel || '')
-              return m ? (paths[Number(m[1]) - 1] || paths[0]) : paths[0]
-            }
-            await api('offline-enqueue', {
-              ...common,
-              sourceKind: 'local',
-              audioFilePath: pickPath(aSel),
-              slideFilePath: pickPath(sSel),
-            })
-            toast(`已开始本地直读解析：《${course}》`, 'success')
-          }
-          clearStagedCoursewareUI()
-          navigate('tasks')
-          await pollNow()
-        }
+    const wantAstraDirect = Boolean(
+      state.config?.astraDirectVideo
+      && state.dashEntry === 'local_mp4'
+      && mode !== 'assets_only'
+      && $('offUseAstraVideo')?.checked
+    )
+    const runStart = async (directConfirmed = false) => {
+      const common = {
+        course,
+        mode,
+        preset: $('offPreset').value || 'general',
+        templateId: $('offTemplate').value || state.config?.noteTemplate || 'standard',
+        timeRanges: $('offTimeRanges').value.trim() || null,
+        slideOffsetSec: Number($('offSlideOffset').value || 0),
+        slideInterval: Number($('offSlideInterval').value || 3),
+        slideDiffThreshold: Number($('offSlideDiff').value || 0.02),
+        enableOcr: $('offEnableOcr').checked,
+        enableFilter: $('offEnableFilter').checked,
+        vision: $('offVision').checked,
+        keepVideo: $('offKeepVideo').checked,
+        ...(wantAstraDirect ? {directVideo: true, directVideoConfirmed: directConfirmed} : {}),
+        assets: {
+          audio: $('offAssetAudio').checked,
+          transcript: $('offAssetTranscript').checked,
+          slides: $('offAssetSlides').checked,
+          ocr: $('offAssetOcr').checked,
+        },
+        ...(state.stagedCourseware ? {
+          coursewarePath: state.stagedCourseware.filePath,
+          coursewareName: state.stagedCourseware.fileName,
+          coursewareScope: $('offCoursewareScope')?.value || 'matched_only',
+        } : {}),
+        ...(mode !== 'assets_only' ? destinationPayload() : {}),
       }
-    } catch (err) { toast(err, 'error') }
+      try {
+        if (state.dashEntry === 'cloud_offline') {
+          const tabId = $('offCloudTab').value
+          if (!tabId) return toast('请先打开云课堂并选择录播课标签页', 'warning')
+          await api('offline-enqueue', {
+            ...common,
+            sourceKind: 'cloud',
+            tabId,
+            audioTrackKey: $('offAudioSource').value || 'auto',
+            slideTrackKey: $('offSlideSource').value || 'auto',
+          })
+          clearStagedCoursewareUI()
+          toast(`已加入离线解析队列：《${course}》`, 'success')
+          navigate('tasks')
+          await pollNow()
+        } else if (state.dashEntry === 'local_mp4') {
+          if (state.offlineLocalFiles.length > 0) {
+            for (const f of state.offlineLocalFiles) {
+              const cName = state.offlineLocalFiles.length === 1 ? course : `${course} · ${stripMediaExt(f.name)}`.slice(0, 90)
+              const res = await fetch('/api/offline-upload', {
+                method: 'POST',
+                body: f,
+                headers: {
+                  'X-Lecture': '1',
+                  'X-Video': encodeURIComponent(JSON.stringify({...common, course: cName, fileName: f.name})),
+                },
+              })
+              const body = await res.json()
+              if (!res.ok) throw new Error(body.error || '上传入队失败')
+            }
+            applyLocalFiles([])
+            clearStagedCoursewareUI()
+            $('offLocalFileInput').value = ''
+            toast(wantAstraDirect ? '已开始 GPT-6.3 Astra 直接视频笔记任务' : '本地音视频已加入离线解析队列', 'success')
+            navigate('tasks')
+            await pollNow()
+          } else {
+            const raw = $('offLocalPathInput').value.trim()
+            const paths = raw ? raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean) : state.offlineLocalPaths
+            if (!paths.length) return toast('请拖拽/选择本地音视频，或输入本机文件路径', 'warning')
+            const aSel = $('offAudioSource').value
+            const sSel = $('offSlideSource').value
+            const isExplicitMulticam = paths.length > 1 && paths.length <= 3 && ((aSel && aSel !== 'auto') || (sSel && sSel !== 'auto'))
+            if (paths.length > 1 && !isExplicitMulticam) {
+              const batchItems = paths.map(p => {
+                const base = stripMediaExt(p.split(/[\\/]/).pop() || '')
+                return {...common, course: `${course} · ${base}`.slice(0, 90), sourceKind: 'local', filePath: p}
+              })
+              await api('offline-batch', {items: batchItems})
+              toast(`已批量加入 ${batchItems.length} 个本地音视频解析任务`, 'success')
+            } else {
+              const pickPath = sel => {
+                const m = /^local-(\d+)$/.exec(sel || '')
+                return m ? (paths[Number(m[1]) - 1] || paths[0]) : paths[0]
+              }
+              await api('offline-enqueue', {
+                ...common,
+                sourceKind: 'local',
+                audioFilePath: pickPath(aSel),
+                slideFilePath: pickPath(sSel),
+              })
+              toast(wantAstraDirect ? `已开始 GPT-6.3 Astra 直接视频理解：《${course}》` : `已开始本地直读解析：《${course}》`, 'success')
+            }
+            clearStagedCoursewareUI()
+            navigate('tasks')
+            await pollNow()
+          }
+        }
+      } catch (err) { toast(err, 'error') }
+    }
+
+    if (wantAstraDirect) {
+      const filesSummary = state.offlineLocalFiles.length
+        ? state.offlineLocalFiles.map(f => `${f.name}（${formatBytes(f.size)}）`).join('、')
+        : ($('offLocalPathInput').value.trim() || state.offlineLocalPaths.join('、'))
+      if (!filesSummary) return toast('请先选择或填写要分析的本地 MP4/WebM 视频', 'warning')
+      const priceNote = state.astraVideo?.referencePriceNote || '按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M、输出 $40 / 1M）。'
+      openConfirmModal(
+        '确认上传本地视频至 GPT-6.3 Astra',
+        `本次任务将把已授权的本地视频（${filesSummary}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
+        () => runStart(true),
+      )
+      return
+    }
+    await runStart(false)
   })
 
   // Resource Policy buttons
@@ -3591,6 +3705,7 @@ function bindEvents() {
         clearKey: $('setClearKey').checked,
         model: $('setModel').value.trim(),
         vision: $('setVision').checked,
+        astraDirectVideo: Boolean($('setAstraDirectVideo')?.checked),
         noteTemplate: $('setNoteTemplate').value,
         chunkStrategy: $('setChunkStrategy').value,
         noteRequirements: $('setNoteRequirements').value,
@@ -3751,6 +3866,12 @@ function bindEvents() {
   $('generateForm').addEventListener('submit', async e => {
     e.preventDefault()
     if (!state.genTarget) return
+    const useAstra = Boolean(state.config?.astraDirectVideo && $('genUseAstraVideo')?.checked)
+    const confirmedAstra = Boolean($('genAstraUploadConfirm')?.checked)
+    if (useAstra && !confirmedAstra) {
+      toast('请先勾选确认上传本地视频授权，或取消勾选以使用原有本地逐字稿流程（本地视频未上传）', 'warning')
+      return
+    }
     $('modalGenerate').close()
     try {
       await api('generate-start', {
@@ -3761,9 +3882,15 @@ function bindEvents() {
         userRequirements: $('genRequirements').value.trim(),
         expectedRevision: state.genTarget.revision,
         forceRefresh: $('genForceRefresh').checked,
+        ...(useAstra ? {directVideo: true, directVideoConfirmed: true} : {}),
         ...destinationPayload(),
       })
-      toast(`已开始后台生成《${state.genTarget.course}》笔记，可在任务中心查看实时进度`, 'success')
+      toast(
+        useAstra
+          ? `已开始 GPT-6.3 Astra 直接视频笔记生成：《${state.genTarget.course}》，可在任务中心查看进度或取消`
+          : `已开始后台生成《${state.genTarget.course}》笔记，可在任务中心查看实时进度`,
+        'success',
+      )
       navigate('tasks')
       await pollNow()
     } catch (err) { toast(err, 'error') }

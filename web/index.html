@@ -445,6 +445,11 @@
               </div>
             </details>
 
+            <!-- Optional GPT-6.3 Astra Direct Video Toggle (shown only when enabled in API Settings & local media) -->
+            <div class="inline-bar mt-10" id="offAstraVideoRow" hidden>
+              <label class="checkbox-label compact"><input type="checkbox" id="offUseAstraVideo"> 使用 GPT-6.3 Astra 直接分析本地视频（画面与音频 · 跳过本地转写/抽帧 · 需逐任务确认上传）</label>
+            </div>
+
             <div class="inline-bar mt-14">
               <p class="hint-text flex-1" id="offPrivacyNote">默认本机解码与 SenseVoice 离线转写；仅在非「仅保存素材」模式下向已确认模型发送整理文本。</p>
               <button class="btn-primary" id="offStartBtn">
@@ -1233,6 +1238,13 @@
                       <label class="checkbox-label"><input type="checkbox" id="setVision" name="vision"> 开启视觉识图（发送最多 8 张压缩 PPT 关键帧）</label>
                     </div>
 
+                    <div class="inline-bar mt-10">
+                      <label class="checkbox-label"><input type="checkbox" id="setAstraDirectVideo" name="astraDirectVideo"> 启用 GPT-6.3 Astra 直接从视频生成笔记（可选 · 默认关闭）</label>
+                    </div>
+                    <div class="info-callout mt-8" id="setAstraDirectVideoNote">
+                      开启后，可在生成笔记或本地视频解析时逐任务确认，通过 OpenAI 官方 Files + Responses（<code>video_read</code>）接口直接分析已授权本地 MP4/WebM 视频（画面与音频，单文件 ≤ 512 MB），生成带原始时间轴引用的笔记；完成后尝试自动删除云端临时文件。需配合模型 <code>gpt-6.3-astra</code> 及支持该接口的 API 地址使用；不会用逐字稿或抽帧冒充，也不会自动切换服务商。按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M tokens、输出 $40 / 1M tokens；实际费用以所配置服务商账单为准）。原有本地 ASR、OCR、逐字稿导出与无 Key 离线流程不变。
+                    </div>
+
                     <div class="form-grid mt-12">
                       <div class="field">
                         <label for="setNoteTemplate">默认笔记模板</label>
@@ -1527,6 +1539,14 @@
           </div>
         </div>
         <label class="checkbox-label mt-10"><input type="checkbox" id="genForceRefresh"> 忽略本地摘要缓存，重新请求模型</label>
+        <div class="subcard mt-12" id="genAstraVideoBox" hidden>
+          <label class="checkbox-label"><input type="checkbox" id="genUseAstraVideo"> 使用 GPT-6.3 Astra 直接从本地视频生成笔记（画面与音频）</label>
+          <p class="hint-text mt-6" id="genAstraVideoMeta"></p>
+          <label class="checkbox-label mt-8" id="genAstraConfirmRow" hidden>
+            <input type="checkbox" id="genAstraUploadConfirm">
+            我确认授权本次任务将上述本地视频上传至当前配置的 API 地址进行分析并承担相应费用
+          </label>
+        </div>
         <div class="privacy-box mt-12" id="genPrivacyBox"></div>
       </div>
       <div class="modal-foot">
