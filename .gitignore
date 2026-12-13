@@ -10,7 +10,9 @@ config.tmp
 /cache/
 /captures/
 /exports/
+/build/
 /dist/
+*.spec
 *.zip
 *.wav
 *.mp4

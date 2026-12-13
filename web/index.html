@@ -1,80 +1,1753 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>课堂实录 · Lecture Desk</title>
-<link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/math.css">
-<script defer src="/md.js"></script>
-<script defer src="/math.js"></script>
-<script defer src="/app.js"></script>
-<header><strong><i>▥</i> 课堂实录</strong><button id="settings">API 设置</button></header>
-<main>
-<section class="capture">
-<div class="row"><b id="state">准备录制</b><span id="meter"></span><time id="clock">00:00</time></div>
-<div class="row">
-<input id="course" aria-label="课程名称" maxlength="100" placeholder="课程名称（打开课程后自动识别，也可手改）">
-<select id="preset" aria-label="学科预设"></select>
-<select id="browserSpeed" aria-label="目标播放倍速">
-<option value="0">跟随播放器</option>
-<option value="2" selected>目标 2×</option>
-<option value="1.5">目标 1.5×</option>
-<option value="1">目标 1×</option>
-</select>
-<label style="margin:0;display:flex;align-items:center;gap:6px"><input id="browserAutoGen" type="checkbox" checked> 播完自动生成笔记</label>
-</div>
-<div class="row">
-<button id="browserOpen">1. 打开云课堂（记住登录）</button>
-<select id="browserTab" aria-label="当前课程标签页"><option value="">等待选择录播课…</option></select>
-<button id="browserStart" class="primary" disabled>2. 一键后台挂课</button>
-</div>
-<small>在专用浏览器完成学校登录，打开已获授权的录播课，再回来挂课。请不要最小化窗口，直接切去干别的即可。系统录音会包含其他应用声音，请关闭无关音源。</small>
-<small id="portalStatus" role="status" hidden></small>
-<small id="privacy"></small>
-<p id="progress" role="status"></p>
-<hr>
-<details>
-<summary style="cursor:pointer;color:#526964;font-size:14px">其他方式：本地 MP4 / 直链导入 / 手动窗口录屏</summary>
-<div class="row" style="margin-top:12px">
-<select id="windowPick" aria-label="选择录制窗口" style="max-width:240px"></select>
-<button id="refreshWin">刷新窗口</button>
-<button id="pick">框选区域</button>
-<button id="mark" disabled>打点 · F9</button>
-<button id="record" class="primary" disabled>开始录制</button>
-</div>
-<div class="row" style="margin-top:12px">
-<input id="file" type="file" accept=".mp4,video/mp4" hidden>
-<button id="local">选择本地 MP4</button>
-<input id="url" type="url" placeholder="已授权的 HTTPS 视频直链" autocomplete="off" aria-label="视频直链">
-<button id="link">从直链导入</button>
-</div>
-</details>
-</section>
-<p id="notice" role="status"></p>
-<div class="layout">
-<aside><div class="row"><b>课程目录</b><button id="refresh">刷新</button></div><nav id="list"></nav></aside>
-<section class="paper">
-<div class="row"><b id="title">笔记预览</b><button id="generate" hidden class="primary">生成笔记</button><button id="download" hidden>导出 HTML</button></div>
-<article id="note"><p>在左侧选择一节课，查看打点、复习笔记与转写。</p></article>
-</section>
-</div>
-</main>
-<dialog id="dialog">
-<form id="config" autocomplete="off">
-<h2>对话模型设置</h2>
-<label>地址模板<select id="template"></select></label>
-<label>Base URL<input name="baseURL" type="url" required></label>
-<label>API Key<input name="apiKey" type="password" autocomplete="new-password"></label>
-<div class="row" style="justify-content:space-between;margin-top:8px">
-<label style="margin:0"><input type="checkbox" name="clearKey"> 清除已保存的密钥</label>
-<button type="button" id="fetchModels">拉取可用模型</button>
-</div>
-<label>模型名称<input name="model" list="models" placeholder="拉取后选择或手动输入模型 ID" required></label>
-<datalist id="models"></datalist>
-<label><input type="checkbox" name="vision"> 附带 PPT 关键帧识图（仅视觉模型勾选）</label>
-<small>语音由本机 CPU 免费转写，首次生成会下载约 239 MB 模型。默认只发送文字，图片保留在本地笔记中。密钥以明文保存在本机 data/config.json。</small>
-<p id="warning" role="alert"></p>
-<div class="row"><button type="button" id="cancel">取消</button><button class="primary">保存设置</button></div>
-</form>
-</dialog>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Lecture Desk · 课堂实录</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/math.css">
+  <script defer src="/md.js"></script>
+  <script defer src="/math.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <!-- Unified 1.5px Linear SVG Icon Sprite -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <defs>
+      <symbol id="ic-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="3"/>
+        <path d="M8 4v16M12 9h5M12 13h4"/>
+      </symbol>
+      <symbol id="ic-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/>
+      </symbol>
+      <symbol id="ic-record" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ic-library" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+      </symbol>
+      <symbol id="ic-reader" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v16a1.5 1.5 0 0 0-1.5-1.5H4.5A2.5 2.5 0 0 1 2 17V5.5z"/>
+        <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v16a1.5 1.5 0 0 1 1.5-1.5h6A2.5 2.5 0 0 0 22 17V5.5z"/>
+      </symbol>
+      <symbol id="ic-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+      </symbol>
+      <symbol id="ic-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"/>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </symbol>
+      <symbol id="ic-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>
+      </symbol>
+      <symbol id="ic-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+      </symbol>
+      <symbol id="ic-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>
+      </symbol>
+      <symbol id="ic-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+      </symbol>
+      <symbol id="ic-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+      </symbol>
+      <symbol id="ic-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>
+      </symbol>
+      <symbol id="ic-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+      </symbol>
+      <symbol id="ic-history" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>
+      </symbol>
+      <symbol id="ic-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+      </symbol>
+      <symbol id="ic-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>
+      </symbol>
+      <symbol id="ic-bookmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>
+      </symbol>
+      <symbol id="ic-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="23 4 23 10 17 10"/><path d="M20.5 15a9 9 0 1 1-2.2-9.5L23 10"/>
+      </symbol>
+      <symbol id="ic-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+      </symbol>
+      <symbol id="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="20 6 9 17 4 12"/>
+      </symbol>
+      <symbol id="ic-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17" x2="21" y2="17"/>
+      </symbol>
+      <symbol id="ic-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+      </symbol>
+      <symbol id="ic-compass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>
+      </symbol>
+      <symbol id="ic-browser" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="7" cy="6.5" r=".7" fill="currentColor"/><circle cx="10" cy="6.5" r=".7" fill="currentColor"/>
+      </symbol>
+      <symbol id="ic-video" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="5" width="14" height="14" rx="2"/><polygon points="22 7 16 11 16 13 22 17 22 7"/>
+      </symbol>
+      <symbol id="ic-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+      </symbol>
+      <symbol id="ic-disk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/>
+      </symbol>
+      <symbol id="ic-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="6 4 20 12 6 20 6 4"/>
+      </symbol>
+      <symbol id="ic-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>
+      </symbol>
+      <symbol id="ic-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="5" y="5" width="14" height="14" rx="2"/>
+      </symbol>
+      <symbol id="ic-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+      </symbol>
+      <symbol id="ic-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
+      </symbol>
+      <symbol id="ic-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+        <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="app-shell" id="appShell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark"><svg class="icon"><use href="#ic-logo"/></svg></div>
+        <div class="brand-text">
+          <strong>Lecture Desk</strong>
+          <span id="sidebarVersionLabel">课堂实录工作台</span>
+        </div>
+        <button class="icon-btn mobile-only" id="closeSidebar" aria-label="收起导航">
+          <svg class="icon"><use href="#ic-close"/></svg>
+        </button>
+      </div>
+
+      <nav class="nav-list" id="mainNav">
+        <button class="nav-item active" data-view="dashboard">
+          <svg class="icon"><use href="#ic-home"/></svg>
+          <span>工作台</span>
+        </button>
+        <button class="nav-item" data-view="tasks">
+          <svg class="icon"><use href="#ic-record"/></svg>
+          <span>录制与任务中心</span>
+          <span class="nav-badge" id="navTaskBadge" hidden></span>
+        </button>
+        <button class="nav-item" data-view="library">
+          <svg class="icon"><use href="#ic-library"/></svg>
+          <span>课程资料库</span>
+          <span class="nav-count" id="navLibCount">0</span>
+        </button>
+        <button class="nav-item" data-view="reader">
+          <svg class="icon"><use href="#ic-reader"/></svg>
+          <span>沉浸式阅读</span>
+        </button>
+        <button class="nav-item" data-view="editor">
+          <svg class="icon"><use href="#ic-edit"/></svg>
+          <span>编辑 · 版本 · 导出</span>
+        </button>
+        <div class="nav-divider"></div>
+        <button class="nav-item" data-view="settings">
+          <svg class="icon"><use href="#ic-settings"/></svg>
+          <span>设置与诊断</span>
+          <span class="nav-dot" id="navSettingsDot" hidden></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-status" id="sidebarStatus">
+          <span class="status-dot idle" id="sidebarDot"></span>
+          <div class="sidebar-status-text">
+            <strong id="sidebarStateLabel">准备就绪</strong>
+            <small id="sidebarDiskLabel">正在检测本地空间…</small>
+          </div>
+        </div>
+        <div class="sidebar-actions">
+          <button class="ghost-btn" id="openOnboardingBtn" title="首次使用引导">
+            <svg class="icon"><use href="#ic-compass"/></svg>
+            <span>使用引导</span>
+          </button>
+          <button class="icon-btn" id="themeToggleBtn" title="切换外观主题" aria-label="切换外观主题">
+            <svg class="icon" id="themeToggleIcon"><use href="#ic-moon"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+    <!-- Main Workspace Column -->
+    <div class="workspace-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="openSidebar" aria-label="打开导航">
+            <svg class="icon"><use href="#ic-menu"/></svg>
+          </button>
+          <h1 class="page-heading" id="pageHeading">工作台</h1>
+        </div>
+        <div class="topbar-search">
+          <svg class="icon search-ic"><use href="#ic-search"/></svg>
+          <input id="globalSearchInput" type="search" placeholder="搜索笔记、逐字稿、课件或标签… (Ctrl+K)" aria-label="全局全文搜索">
+        </div>
+        <div class="topbar-right">
+          <button class="pill-btn live-pill" id="topLivePill" hidden></button>
+          <button class="pill-btn" id="topKeyPill" title="API 密钥与安全状态">
+            <svg class="icon"><use href="#ic-shield"/></svg>
+            <span id="topKeyText">检测中</span>
+          </button>
+          <div class="notif-wrap">
+            <button class="icon-btn" id="notifBellBtn" aria-label="系统通知">
+              <svg class="icon"><use href="#ic-bell"/></svg>
+              <span class="bell-dot" id="bellDot" hidden></span>
+            </button>
+            <div class="popover" id="notifPopover" hidden>
+              <div class="popover-head">
+                <strong>最近提醒</strong>
+                <button class="text-btn" id="clearNotifBtn">清空</button>
+              </div>
+              <div class="popover-body" id="notifList">
+                <p class="muted-empty">暂无通知</p>
+              </div>
+            </div>
+          </div>
+          <div class="more-wrap">
+            <button class="pill-btn" id="topMoreBtn" title="更多工具与诊断日志" aria-haspopup="true" aria-expanded="false">
+              <span>更多</span>
+            </button>
+            <div class="popover more-popover" id="topMorePopover" hidden>
+              <div class="popover-head"><strong>快捷工具</strong></div>
+              <div class="more-menu-list">
+                <button type="button" class="more-menu-item" id="moreExportDiagBtn">一键导出诊断日志 (.zip)</button>
+                <button type="button" class="more-menu-item" id="moreCleanCacheBtn">一键清理本地缓存</button>
+                <button type="button" class="more-menu-item" id="moreOpenStorageBtn">打开存储空间管理</button>
+                <button type="button" class="more-menu-item" id="moreOpenDiagBtn">运行环境体检</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="view-container">
+        <!-- Global Recovery Banner (real unfinished sessions only) -->
+        <div class="recovery-banner" id="globalRecoveryBanner" hidden></div>
+
+        <!-- VIEW 1: DASHBOARD -->
+        <section class="view active" id="view-dashboard" data-title="工作台">
+          <div class="metrics-strip" id="dashMetrics">
+            <div class="metric-item">
+              <span class="metric-label">录制与任务</span>
+              <strong class="metric-val" id="metricRecording">空闲</strong>
+              <small class="metric-sub" id="metricRecordingSub">随时可开始单课录课</small>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">课程资料库</span>
+              <strong class="metric-val" id="metricLibrary">0 节</strong>
+              <small class="metric-sub" id="metricLibrarySub">已生成 0 份笔记</small>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">本地磁盘空间</span>
+              <strong class="metric-val" id="metricDisk">--</strong>
+              <small class="metric-sub" id="metricDiskSub">安全阈值 350 MiB</small>
+            </div>
+            <div class="metric-item">
+              <span class="metric-label">本地语音与密钥</span>
+              <strong class="metric-val" id="metricReadiness">检测中</strong>
+              <small class="metric-sub" id="metricReadinessSub">SenseVoice + DPAPI</small>
+            </div>
+          </div>
+
+          <!-- Three Primary Workflow Entries (Offline-First) -->
+          <div class="entry-hero mt-16" id="dashEntryHero">
+            <button class="entry-card active" data-entry="cloud_offline" id="entryCloudOfflineBtn">
+              <div class="entry-card-top">
+                <span class="badge accent">推荐 · 极速</span>
+                <svg class="icon accent"><use href="#ic-spark"/></svg>
+              </div>
+              <strong>云课堂快速生成笔记</strong>
+              <small>授权 MP4 离线高速解析，音频优先 + 稀疏 PPT 采样，无需实时挂机等待</small>
+            </button>
+            <button class="entry-card" data-entry="local_mp4" id="entryLocalMp4Btn">
+              <div class="entry-card-top">
+                <span class="badge">音视频直读</span>
+                <svg class="icon"><use href="#ic-video"/></svg>
+              </div>
+              <strong>导入音视频</strong>
+              <small>支持拖拽与批量导入 MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG，纯音频自动跳过抽帧与 OCR</small>
+            </button>
+            <button class="entry-card" data-entry="realtime" id="entryRealtimeBtn">
+              <div class="entry-card-top">
+                <span class="badge">兼容模式</span>
+                <svg class="icon"><use href="#ic-record"/></svg>
+              </div>
+              <strong>实时后台挂课</strong>
+              <small>不支持离线解析或受保护课程时使用，完整保留单课 WASAPI 与实验性多课录制</small>
+            </button>
+          </div>
+
+          <!-- Streamlined Offline Processing Composer (Default View) -->
+          <div class="panel mt-16" id="offlineComposerPanel">
+            <div class="panel-head">
+              <div>
+                <h2 id="offComposerTitle">云课堂快速生成笔记（离线高速解析）</h2>
+                <p class="panel-desc" id="offComposerDesc">仅需确认课程名、处理模式与笔记模板即可开始；高级机位、时间段与采样参数按需展开。</p>
+              </div>
+              <div class="inline-gap">
+                <button class="btn-secondary btn-sm" id="offBrowserOpenBtn">
+                  <svg class="icon"><use href="#ic-browser"/></svg>
+                  <span>打开云课堂</span>
+                </button>
+                <button class="btn-secondary btn-sm" id="offDetectTracksBtn">检测离线机位</button>
+              </div>
+            </div>
+
+            <!-- Cloud Tab Picker (shown in cloud_offline entry) -->
+            <div class="inline-bar mt-10" id="offCloudSourceBar">
+              <select id="offCloudTab" class="flex-1" aria-label="选择云课堂课程标签页">
+                <option value="">等待在专用浏览器中打开已授权录播课…</option>
+              </select>
+              <span class="hint-inline" id="offTrackSummary">点击「检测离线机位」只读检查 MP4 与多机位</span>
+            </div>
+
+            <!-- Local Audio/Video Picker & Drag-and-Drop (shown in local_mp4 entry) -->
+            <div class="mt-10" id="offLocalSourceBar" hidden>
+              <div class="media-dropzone" id="offLocalDropzone" tabindex="0">
+                <input id="offLocalFileInput" type="file" accept=".mp4,.mp3,.wav,.m4a,.aac,.flac,.ogg,video/*,audio/*" multiple hidden>
+                <div class="inline-bar">
+                  <button class="btn-secondary btn-sm" id="offPickLocalFileBtn" type="button">
+                    <svg class="icon"><use href="#ic-video"/></svg>
+                    <span>选择音视频（可多选批量）</span>
+                  </button>
+                  <span class="hint-inline">或直接将 MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG 文件拖拽到此处（不修改原始文件）</span>
+                  <button class="btn-ghost btn-sm ml-auto" id="offClearLocalFilesBtn" type="button" hidden>清空已选</button>
+                </div>
+                <div id="offLocalFileChips" class="file-chip-list mt-8" hidden></div>
+              </div>
+              <div class="inline-bar mt-8">
+                <input id="offLocalPathInput" class="flex-1" placeholder="或粘贴本机音视频完整路径（直读免复制；批量或多机位用 ; 分隔）">
+                <button class="btn-secondary btn-sm" id="offProbeLocalBtn" type="button">检测本地媒体</button>
+              </div>
+              <p class="hint-text" id="offLocalSummary"></p>
+            </div>
+
+            <!-- Explicit Incompatibility Banner (never silent fallback) -->
+            <div class="warning-callout mt-10" id="offFallbackBanner" hidden>
+              <div class="inline-bar">
+                <span id="offFallbackText" class="flex-1"></span>
+                <button class="btn-secondary btn-sm" id="offSwitchRealtimeBtn">切换至实时后台挂课</button>
+              </div>
+            </div>
+
+            <!-- Duplicate Fingerprint Notice -->
+            <div class="info-callout mt-10" id="offDuplicateBanner" hidden></div>
+
+            <!-- Concise Default Fields: Course + Mode + Template + Start -->
+            <div class="form-grid mt-12">
+              <div class="field span-2">
+                <label for="offCourse">课程名称</label>
+                <input id="offCourse" maxlength="100" placeholder="例如：药理学 · 第八周">
+              </div>
+              <div class="field">
+                <label for="offMode">处理模式</label>
+                <select id="offMode">
+                  <option value="fast_text" selected>极速文字模式（推荐 · 音频优先）</option>
+                  <option value="full_multimedia">完整图文模式（含 PPT + OCR）</option>
+                  <option value="assets_only">仅保存素材模式（不调用付费模型）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="offTemplate">笔记模板</label>
+                <select id="offTemplate"></select>
+              </div>
+            </div>
+
+            <!-- Smart Mode Recommendation Strip (honest historical data only) -->
+            <div class="rec-strip mt-10" id="offRecommendStrip">
+              <span class="hint-inline" id="offRecHint">处理耗时估算：暂无足够历史数据（暂无法估算）</span>
+              <span class="hint-inline ml-auto" id="offCapacityHint"></span>
+            </div>
+
+            <!-- Assets-only granular checkboxes -->
+            <div class="inline-bar mt-10" id="offAssetsGroup" hidden>
+              <span class="hint-inline">保存素材项：</span>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetAudio" checked> 音频 WAV</label>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetTranscript" checked> 本地逐字稿</label>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetSlides" checked> PPT 关键帧</label>
+              <label class="checkbox-label compact"><input type="checkbox" id="offAssetOcr"> 本地 OCR</label>
+            </div>
+
+            <!-- Optional Reference Courseware Attachment (Phase 2) -->
+            <div class="courseware-bar mt-10" id="offCoursewareBar">
+              <input id="offCoursewareInput" type="file" accept=".pdf,.pptx,.txt,.md,.markdown" hidden>
+              <button type="button" class="btn-secondary btn-sm" id="offPickCoursewareBtn">添加参考课件（可选）</button>
+              <span class="hint-inline flex-1" id="offCoursewareStatus">支持 PDF / PPTX / TXT / Markdown，辅助页码匹配与专业术语纠错（纯音频也可用）</span>
+              <select id="offCoursewareScope" class="input-sm" aria-label="课件发送范围" title="默认仅发送与课堂匹配的相关片段，不上传整份课件">
+                <option value="matched_only" selected>仅发送相关片段给 AI（默认）</option>
+                <option value="local_only">仅本地匹配（不发给外部 API）</option>
+              </select>
+              <button type="button" class="btn-ghost btn-sm" id="offClearCoursewareBtn" hidden>移除</button>
+            </div>
+
+            <!-- Collapsible Advanced Options -->
+            <details class="adv-details mt-12" id="offAdvancedDetails">
+              <summary>高级选项（多机位来源、自定义时间段、关键帧 / OCR 参数、过滤与视频保留）</summary>
+              <div class="form-grid mt-10">
+                <div class="field">
+                  <label for="offAudioSource">音频来源</label>
+                  <select id="offAudioSource">
+                    <option value="auto">自动识别</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="offSlideSource">PPT 画面来源</label>
+                  <select id="offSlideSource">
+                    <option value="auto">自动识别</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="offPreset">学科预设</label>
+                  <select id="offPreset"></select>
+                </div>
+                <div class="field">
+                  <label for="offSlideOffset">多机位时间偏移（秒）</label>
+                  <input id="offSlideOffset" type="number" step="0.5" value="0" placeholder="0">
+                </div>
+                <div class="field span-2">
+                  <label for="offTimeRanges">自定义处理时间段（留空为整节课，多段用逗号分隔）</label>
+                  <input id="offTimeRanges" placeholder="例如：00:10:00 - 00:35:00 或 00:05:00-00:20:00, 00:30:00-00:45:00">
+                </div>
+                <div class="field">
+                  <label for="offSlideInterval">PPT 基础采样间隔（秒）</label>
+                  <input id="offSlideInterval" type="number" min="1" max="30" step="0.5" value="3">
+                </div>
+                <div class="field">
+                  <label for="offSlideDiff">翻页差异阈值 (0.005-0.2)</label>
+                  <input id="offSlideDiff" type="number" min="0.005" max="0.2" step="0.005" value="0.02">
+                </div>
+              </div>
+              <div class="inline-bar mt-10">
+                <label class="checkbox-label compact"><input type="checkbox" id="offEnableOcr" checked> 启用本地 PPT OCR</label>
+                <label class="checkbox-label compact"><input type="checkbox" id="offEnableFilter" checked> 智能过滤课前静音/黑屏/重复（可恢复）</label>
+                <label class="checkbox-label compact"><input type="checkbox" id="offVision"> 完整图文模式附带视觉识图</label>
+                <label class="checkbox-label compact"><input type="checkbox" id="offKeepVideo" checked> 保留下载的本地视频（便于笔记联动播放）</label>
+              </div>
+            </details>
+
+            <!-- Optional GPT-6.3 Astra Direct Video Toggle (shown only when enabled in API Settings & local media) -->
+            <div class="inline-bar mt-10" id="offAstraVideoRow" hidden>
+              <label class="checkbox-label compact"><input type="checkbox" id="offUseAstraVideo"> 使用 GPT-6.3 Astra 直接分析本地视频（画面与音频 · 跳过本地转写/抽帧 · 需逐任务确认上传）</label>
+            </div>
+
+            <div class="inline-bar mt-14">
+              <p class="hint-text flex-1" id="offPrivacyNote">默认本机解码与 SenseVoice 离线转写；仅在非「仅保存素材」模式下向已确认模型发送整理文本。</p>
+              <button class="btn-primary" id="offStartBtn">
+                <svg class="icon"><use href="#ic-spark"/></svg>
+                <span>开始处理</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="dash-grid mt-16" id="dashRealtimeGrid">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>快速开始云课堂挂课</h2>
+                  <p class="panel-desc">通过本机专用浏览器后台录制授权录播课，音频与登录态均保存在本地。</p>
+                </div>
+                <button class="btn-secondary btn-sm" id="dashGoTasks">
+                  <svg class="icon"><use href="#ic-sliders"/></svg>
+                  <span>进入任务中心</span>
+                </button>
+              </div>
+              <div class="form-grid">
+                <div class="field span-2">
+                  <label for="dashCourse">课程名称</label>
+                  <input id="dashCourse" maxlength="100" placeholder="打开课程页后自动识别，或手动填写">
+                </div>
+                <div class="field">
+                  <label for="dashPreset">学科预设</label>
+                  <select id="dashPreset"></select>
+                </div>
+                <div class="field">
+                  <label for="dashSpeed">目标倍速</label>
+                  <select id="dashSpeed">
+                    <option value="0">跟随播放器</option>
+                    <option value="2" selected>目标 2×</option>
+                    <option value="1.5">目标 1.5×</option>
+                    <option value="1">目标 1×</option>
+                  </select>
+                </div>
+              </div>
+              <div class="inline-bar mt-12">
+                <button class="btn-secondary" id="dashBrowserOpen">
+                  <svg class="icon"><use href="#ic-browser"/></svg>
+                  <span>1. 打开云课堂（记住登录）</span>
+                </button>
+                <select id="dashBrowserTab" class="flex-1" aria-label="选择课程标签页">
+                  <option value="">等待在专用浏览器中打开录播课…</option>
+                </select>
+                <button class="btn-primary" id="dashBrowserStart" disabled>
+                  <svg class="icon"><use href="#ic-record"/></svg>
+                  <span>2. 一键后台挂课</span>
+                </button>
+              </div>
+              <div class="check-row mt-10">
+                <label class="checkbox-label">
+                  <input id="dashAutoGen" type="checkbox" checked>
+                  <span>播完自动生成复习笔记</span>
+                </label>
+              </div>
+              <p class="hint-text" id="dashPortalHint" hidden></p>
+              <p class="hint-text" id="dashPrivacyHint"></p>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>其他录入方式</h2>
+                  <p class="panel-desc">导入本地 MP4、公网视频直链，或选择任意桌面窗口录制。</p>
+                </div>
+              </div>
+              <div class="quick-stack">
+                <div class="quick-block">
+                  <div class="quick-block-head">
+                    <strong>导入本地 MP4 文件</strong>
+                    <span class="tag-subtle">最大 8 GiB · 本地解码</span>
+                  </div>
+                  <div class="inline-bar mt-8">
+                    <input id="dashFileInput" type="file" accept=".mp4,video/mp4" hidden>
+                    <button class="btn-secondary" id="dashLocalMp4Btn">
+                      <svg class="icon"><use href="#ic-video"/></svg>
+                      <span>选择本地 MP4</span>
+                    </button>
+                    <span class="hint-inline" id="dashImportState">填写上方课程名后即可导入</span>
+                  </div>
+                </div>
+                <div class="quick-block">
+                  <div class="quick-block-head">
+                    <strong>公网 HTTPS 直链导入</strong>
+                    <span class="tag-subtle">仅限获授权直链</span>
+                  </div>
+                  <div class="inline-bar mt-8">
+                    <input id="dashLinkUrl" type="url" class="flex-1" placeholder="https://... (443 端口直链，不支持登录页)">
+                    <button class="btn-secondary" id="dashLinkBtn">导入直链</button>
+                  </div>
+                </div>
+                <div class="quick-block">
+                  <div class="quick-block-head">
+                    <strong>手动窗口 / 框选区域录屏</strong>
+                    <span class="tag-subtle">支持任意桌面播放器</span>
+                  </div>
+                  <div class="inline-bar mt-8">
+                    <button class="btn-secondary" id="dashOpenScreenMode">前往任务中心选择窗口</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel mt-16">
+            <div class="panel-head">
+              <div>
+                <h2>最近课程记录</h2>
+                <p class="panel-desc">点击任意课程进入沉浸式阅读器，查看 PPT、逐字稿、公式与来源引用。</p>
+              </div>
+              <button class="btn-ghost btn-sm" id="dashViewAllLib">查看全部资料库</button>
+            </div>
+            <div class="recent-list" id="dashRecentList">
+              <p class="muted-empty">暂无录制或导入记录。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: MULTI-COURSE RECORDING & TASK CENTER -->
+        <section class="view" id="view-tasks" data-title="录制与任务中心">
+          <!-- Resource Policy & Concurrency Bar -->
+          <div class="panel mode-strip" id="resourcePolicyPanel">
+            <div class="mode-strip-info">
+              <div class="inline-gap">
+                <strong>资源与并发策略</strong>
+                <span class="badge accent" id="policyActiveBadge">均衡模式</span>
+              </div>
+              <p class="panel-desc" id="policyActiveDesc">实际控制网络下载、CPU 解码/转写与 AI 笔记生成的任务并发及线程上限。</p>
+            </div>
+            <div class="mode-strip-ctrl">
+              <div class="segmented" id="policySelector">
+                <button class="seg-btn" data-policy="eco">节能模式</button>
+                <button class="seg-btn active" data-policy="balanced">均衡模式</button>
+                <button class="seg-btn" data-policy="performance">性能模式</button>
+              </div>
+              <div class="inline-gap mt-8">
+                <label class="hint-inline">网络 <input id="policyNetConc" type="number" min="1" max="6" value="2" class="conc-input"></label>
+                <label class="hint-inline">CPU <input id="policyCpuConc" type="number" min="1" max="6" value="2" class="conc-input"></label>
+                <label class="hint-inline">AI <input id="policyAiConc" type="number" min="1" max="6" value="2" class="conc-input"></label>
+                <button class="btn-secondary btn-sm" id="applyPolicyConcBtn">应用并发</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Offline Fast Parsing Queue (Real Staged Progress) -->
+          <div class="panel mt-16" id="offlineQueuePanel">
+            <div class="panel-head">
+              <div>
+                <h2>离线解析任务队列</h2>
+                <p class="panel-desc">真实分阶段进度（媒体检测 → 音频提取 → 本地转写 → PPT 分析 → 本地 OCR → 内容整理 → 复习笔记），支持暂停、取消、续传与缓存复用。</p>
+              </div>
+              <span class="hint-inline" id="offlineQueueSummary">当前无离线解析任务</span>
+            </div>
+            <div id="offlineTaskList" class="task-list">
+              <p class="muted-empty">暂无离线解析任务。在工作台点击「快速生成笔记」或「导入本地视频」即可加入队列。</p>
+            </div>
+          </div>
+
+          <!-- Audio Isolation & Mode Strip -->
+          <div class="panel mode-strip mt-16">
+            <div class="mode-strip-info">
+              <div class="inline-gap">
+                <strong>音频采集模式</strong>
+                <span class="badge" id="taskModeBadge">单课稳定模式</span>
+              </div>
+              <p class="panel-desc" id="taskModeDesc">默认使用 Windows WASAPI 系统环回进行单课录制；系统环回会收录默认播放设备的全部声音，且不支持多课同时开启。</p>
+            </div>
+            <div class="mode-strip-ctrl">
+              <label class="switch-label">
+                <input type="checkbox" id="toggleExperimentalMulti">
+                <span>启用实验性多课独立音轨并行（最多 3 路）</span>
+              </label>
+              <small class="warn-caption" id="experimentalWarnText" hidden>
+                实验功能（captureStream）：仅通过本地合成双标签页验证，未经真实云课堂验证。独立音轨不可用时将直接失败并提示切回单课模式，绝不静默退回系统混音。
+              </small>
+            </div>
+          </div>
+
+          <!-- New Recording / Capture Task Composer -->
+          <div class="panel mt-16">
+            <div class="tab-bar" id="taskComposerTabs">
+              <button class="tab-btn active" data-subtab="browser">浏览器录播挂课</button>
+              <button class="tab-btn" data-subtab="screen">手动窗口 / 框选录屏</button>
+              <button class="tab-btn" data-subtab="import">MP4 / 直链导入</button>
+            </div>
+
+            <!-- Browser capture subpanel -->
+            <div class="subpanel active" id="subtab-browser">
+              <div class="form-grid mt-12">
+                <div class="field span-2">
+                  <label for="taskCourse">课程名称</label>
+                  <input id="taskCourse" maxlength="100" placeholder="课程名称（切换标签页自动同步）">
+                </div>
+                <div class="field">
+                  <label for="taskPreset">学科预设</label>
+                  <select id="taskPreset"></select>
+                </div>
+                <div class="field">
+                  <label for="taskSpeed">目标倍速</label>
+                  <select id="taskSpeed">
+                    <option value="0">跟随播放器</option>
+                    <option value="2" selected>目标 2×</option>
+                    <option value="1.5">目标 1.5×</option>
+                    <option value="1">目标 1×</option>
+                  </select>
+                </div>
+              </div>
+              <div class="inline-bar mt-12">
+                <button class="btn-secondary" id="taskBrowserOpen">
+                  <svg class="icon"><use href="#ic-browser"/></svg>
+                  <span>打开专用浏览器</span>
+                </button>
+                <button class="icon-btn" id="taskRefreshTabs" title="刷新标签页">
+                  <svg class="icon"><use href="#ic-refresh"/></svg>
+                </button>
+                <select id="taskBrowserTab" class="flex-1" aria-label="选择课程标签页">
+                  <option value="">等待选择录播课标签页…</option>
+                </select>
+                <button class="btn-secondary" id="taskProbeBtn" disabled>探测播放器</button>
+                <button class="btn-primary" id="taskBrowserStart" disabled>开始录制</button>
+              </div>
+              <div class="check-row mt-10">
+                <label class="checkbox-label">
+                  <input id="taskAutoGen" type="checkbox" checked>
+                  <span>播完自动生成笔记</span>
+                </label>
+              </div>
+              <div class="probe-result" id="taskProbeResult" hidden></div>
+              <p class="hint-text" id="taskPortalHint" hidden></p>
+              <p class="hint-text" id="taskPrivacyHint"></p>
+            </div>
+
+            <!-- Screen / Window capture subpanel -->
+            <div class="subpanel" id="subtab-screen">
+              <div class="form-grid mt-12">
+                <div class="field span-2">
+                  <label for="screenCourse">课程名称</label>
+                  <input id="screenCourse" maxlength="100" placeholder="例如：高等数学 第 5 讲">
+                </div>
+                <div class="field">
+                  <label for="screenPreset">学科预设</label>
+                  <select id="screenPreset"></select>
+                </div>
+                <div class="field">
+                  <label>当前选区</label>
+                  <div class="static-field" id="screenRegionLabel">未选择窗口或区域</div>
+                </div>
+              </div>
+              <div class="inline-bar mt-12">
+                <select id="windowPick" class="flex-1" aria-label="选择桌面窗口"></select>
+                <button class="btn-secondary" id="refreshWinBtn">刷新窗口</button>
+                <button class="btn-secondary" id="pickRegionBtn">自由框选区域</button>
+                <button class="btn-primary" id="startScreenBtn" disabled>开始单课录屏</button>
+              </div>
+              <p class="hint-text">手动窗口录制固定截取所选屏幕矩形，录制期间请勿移动或遮挡目标窗口。</p>
+            </div>
+
+            <!-- Video import subpanel -->
+            <div class="subpanel" id="subtab-import">
+              <div class="form-grid mt-12">
+                <div class="field span-2">
+                  <label for="importCourse">课程名称</label>
+                  <input id="importCourse" maxlength="100" placeholder="填写课程名称">
+                </div>
+                <div class="field">
+                  <label for="importPreset">学科预设</label>
+                  <select id="importPreset"></select>
+                </div>
+              </div>
+              <div class="inline-bar mt-12">
+                <input id="taskFileInput" type="file" accept=".mp4,video/mp4" hidden>
+                <button class="btn-secondary" id="taskLocalMp4Btn">
+                  <svg class="icon"><use href="#ic-video"/></svg>
+                  <span>选择本地 MP4（最大 8 GiB）</span>
+                </button>
+                <input id="taskLinkUrl" type="url" class="flex-1" placeholder="或粘贴已授权公网 HTTPS MP4 直链">
+                <button class="btn-secondary" id="taskLinkBtn">从直链导入</button>
+              </div>
+              <p class="hint-text" id="taskImportProgress" hidden></p>
+            </div>
+          </div>
+
+          <!-- Live Recording Tasks -->
+          <div class="panel mt-16">
+            <div class="panel-head">
+              <div>
+                <h2>活跃录制任务</h2>
+                <p class="panel-desc">实时监控音画健康、实际倍速、双时间轴与磁盘写入状态。</p>
+              </div>
+              <span class="hint-inline" id="taskActiveSummary">当前无活跃录制</span>
+            </div>
+            <div id="activeRecordingList" class="task-list">
+              <p class="muted-empty">暂无正在进行的录制任务。</p>
+            </div>
+          </div>
+
+          <!-- AI Generation Queue & Progress -->
+          <div class="panel mt-16">
+            <div class="panel-head">
+              <div>
+                <h2>AI 笔记生成任务</h2>
+                <p class="panel-desc">分层分段生成进度、可随时取消、支持单分段重试与任务费用统计。</p>
+              </div>
+              <button class="btn-danger-ghost btn-sm" id="cancelActiveGenBtn" hidden>取消当前生成</button>
+            </div>
+            <div id="generationTaskList" class="task-list">
+              <p class="muted-empty">暂无 AI 笔记生成记录。</p>
+            </div>
+          </div>
+
+          <!-- Crash Recovery List -->
+          <div class="panel mt-16" id="taskRecoveryPanel" hidden>
+            <div class="panel-head">
+              <div>
+                <h2>未完成录制恢复</h2>
+                <p class="panel-desc">检测到异常退出或中断的录制断点，可继续录课、直接保留素材生成笔记或放弃恢复（不删除素材）。</p>
+              </div>
+            </div>
+            <div id="taskRecoveryList" class="task-list"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: COURSE LIBRARY & FULL-TEXT SEARCH -->
+        <section class="view" id="view-library" data-title="课程资料库">
+          <div class="panel">
+            <div class="library-toolbar">
+              <div class="search-box flex-1">
+                <svg class="icon search-ic"><use href="#ic-search"/></svg>
+                <input id="libSearchInput" type="search" placeholder="中文全文搜索：笔记正文、逐字稿、课件/OCR、课程名、教师、标签…">
+                <button class="btn-primary btn-sm" id="libSearchBtn">搜索</button>
+                <button class="btn-ghost btn-sm" id="libClearSearchBtn" hidden>清除</button>
+              </div>
+              <div class="inline-gap">
+                <button class="btn-secondary btn-sm" id="libScanBtn" title="增量扫描本地资料目录">
+                  <svg class="icon"><use href="#ic-refresh"/></svg>
+                  <span>增量扫描</span>
+                </button>
+                <button class="btn-secondary btn-sm" id="libRebuildBtn" title="从 JSON 重建搜索索引（保留历史版本与标签）">重建索引</button>
+              </div>
+            </div>
+
+            <div class="filter-row mt-12">
+              <div class="chip-group" id="libFieldChips" role="group" aria-label="搜索字段范围">
+                <button class="chip active" data-field="">全部来源</button>
+                <button class="chip" data-field="note">笔记</button>
+                <button class="chip" data-field="transcript">逐字稿</button>
+                <button class="chip" data-field="ocr">课件/OCR</button>
+                <button class="chip" data-field="course">课程</button>
+                <button class="chip" data-field="teacher">教师</button>
+                <button class="chip" data-field="tag">标签</button>
+              </div>
+              <div class="filter-inputs">
+                <input id="libFilterCourse" placeholder="按课程过滤" class="input-sm">
+                <input id="libFilterTag" placeholder="标签（逗号分隔）" class="input-sm">
+                <input id="libFilterStart" type="date" class="input-sm" aria-label="开始日期">
+                <input id="libFilterEnd" type="date" class="input-sm" aria-label="结束日期">
+                <label class="checkbox-label compact"><input id="libFavOnly" type="checkbox"> 仅看收藏</label>
+                <button class="btn-ghost btn-sm" id="libTrashToggle">
+                  <svg class="icon"><use href="#ic-trash"/></svg>
+                  <span>回收站</span>
+                  <span class="nav-count" id="libTrashCount">0</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Search Hits Panel -->
+          <div class="panel mt-16" id="libSearchResultsPanel" hidden>
+            <div class="panel-head">
+              <div>
+                <h2 id="libSearchSummary">搜索结果</h2>
+                <p class="panel-desc">点击命中项可直接打开对应课程并定位时间戳。</p>
+              </div>
+            </div>
+            <div id="libSearchResults" class="search-hits"></div>
+          </div>
+
+          <!-- Sessions / Trash List Panel -->
+          <div class="panel mt-16" id="libSessionsPanel">
+            <div class="panel-head">
+              <div>
+                <h2 id="libListHeading">全部课程资料</h2>
+                <p class="panel-desc" id="libListDesc">本地 SQLite FTS5 索引管理，原始录音与 JSON 资料始终保留在 data/notes/。可勾选同一门课程多节课次生成期末复习总结。</p>
+              </div>
+              <span class="hint-inline" id="libTotalLabel">0 节课程</span>
+            </div>
+            <div class="review-select-bar mt-10" id="libReviewBar" hidden>
+              <strong id="libReviewCountText">已勾选 0 节课次</strong>
+              <button type="button" class="btn-ghost btn-sm" id="libSelectSameCourseBtn">勾选同课全部</button>
+              <button type="button" class="btn-ghost btn-sm" id="libClearSelectBtn">清空勾选</button>
+              <button type="button" class="btn-primary btn-sm ml-auto" id="libGenReviewBtn">
+                <svg class="icon"><use href="#ic-spark"/></svg>
+                <span>生成复习总结</span>
+              </button>
+            </div>
+            <div id="libSessionList" class="session-table">
+              <p class="muted-empty">暂无课程记录。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: IMMERSIVE NOTE READER -->
+        <section class="view" id="view-reader" data-title="沉浸式阅读">
+          <div class="reader-empty" id="readerEmpty">
+            <svg class="icon lg"><use href="#ic-reader"/></svg>
+            <h2>尚未选择课程</h2>
+            <p>请从课程资料库或工作台选择一节课，阅读 Markdown 笔记、公式、PPT 关键帧与可点击来源引用。</p>
+            <button class="btn-primary" id="readerPickLibBtn">前往课程资料库</button>
+          </div>
+
+          <div class="reader-shell" id="readerShell" hidden>
+            <div class="reader-header panel">
+              <div class="reader-title-col">
+                <div class="inline-gap">
+                  <button class="btn-ghost btn-sm" id="readerBackBtn">← 返回资料库</button>
+                  <button class="icon-btn star-btn" id="readerFavBtn" title="收藏课程">
+                    <svg class="icon"><use href="#ic-star"/></svg>
+                  </button>
+                  <h2 id="readerTitle">课程名称</h2>
+                </div>
+                <div class="reader-meta" id="readerMeta"></div>
+              </div>
+              <div class="reader-actions">
+                <button class="btn-secondary btn-sm" id="readerToggleVideoBtn" hidden>
+                  <svg class="icon"><use href="#ic-video"/></svg>
+                  <span>视频联动</span>
+                </button>
+                <button class="btn-secondary btn-sm" id="readerReprocessBtn" title="使用缓存复用重新处理（修改模板/区间/OCR）">增量重算</button>
+                <button class="btn-secondary btn-sm" id="readerEditMetaBtn">元信息</button>
+                <button class="btn-primary btn-sm" id="readerGenerateBtn">
+                  <svg class="icon"><use href="#ic-spark"/></svg>
+                  <span>生成笔记</span>
+                </button>
+                <button class="btn-secondary btn-sm" id="readerGoEditorBtn">
+                  <svg class="icon"><use href="#ic-edit"/></svg>
+                  <span>编辑与导出</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Collapsible Local Video Player Dock (Registered MP4 Range Streaming) -->
+            <div class="panel video-dock mt-12" id="readerVideoDock" hidden>
+              <div class="video-dock-head">
+                <div class="inline-gap">
+                  <strong id="readerVideoTitle">本地课程视频联动播放</strong>
+                  <span class="tag-subtle" id="readerVideoClock">00:00 / 00:00</span>
+                  <span class="badge" id="readerSyncedSlideBadge" hidden>当前 PPT 第 1 页</span>
+                </div>
+                <div class="inline-gap">
+                  <label class="hint-inline">倍速
+                    <select id="readerVideoRate" class="input-sm">
+                      <option value="0.75">0.75×</option>
+                      <option value="1" selected>1×</option>
+                      <option value="1.25">1.25×</option>
+                      <option value="1.5">1.5×</option>
+                      <option value="2">2×</option>
+                    </select>
+                  </label>
+                  <button class="btn-secondary btn-sm" id="readerSplitToggleBtn">分栏阅读</button>
+                  <button class="btn-ghost btn-sm" id="readerCollapseVideoBtn">收起</button>
+                </div>
+              </div>
+              <div id="readerVideoPlayerWrap" class="video-player-wrap mt-8">
+                <video id="readerVideo" controls preload="metadata" playsinline></video>
+              </div>
+              <div id="readerVideoMissingBox" class="mt-8" hidden>
+                <p class="panel-desc" id="readerVideoMissingText">本地音视频文件已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可重新关联本机音视频文件：</p>
+                <div class="inline-bar mt-8">
+                  <input id="readerRelinkPathInput" class="flex-1" placeholder="输入本地音视频完整路径，例如 D:\Courses\药理学.mp4 或 .mp3">
+                  <button class="btn-secondary btn-sm" id="readerRelinkVideoBtn">重新关联媒体</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Intelligence / Cost / Conflict Bar -->
+            <div class="intel-bar" id="readerIntelBar" hidden></div>
+            <div class="conflict-bar" id="readerConflictBar" hidden></div>
+
+            <div class="reader-grid">
+              <!-- TOC & Chapters Sidebar -->
+              <aside class="reader-toc panel" id="readerTocPanel">
+                <div class="chapters-box" id="readerChaptersSection">
+                  <div class="chapters-head">
+                    <div class="subhead">课程章节</div>
+                    <div class="inline-gap">
+                      <button class="btn-ghost btn-xs" id="readerAutoChaptersBtn" type="button" title="按 PPT、逐字稿与笔记重新划分章节">重划</button>
+                      <button class="btn-ghost btn-xs" id="readerEditChaptersBtn" type="button">编辑</button>
+                    </div>
+                  </div>
+                  <div id="readerChaptersMeta" class="hint-inline"></div>
+                  <nav id="readerChaptersList" class="chapter-list mt-6"></nav>
+                  <div id="readerChaptersEditor" class="chapter-editor mt-8" hidden>
+                    <div id="readerChaptersEditRows" class="chapter-edit-rows"></div>
+                    <div class="inline-gap mt-8">
+                      <button class="btn-secondary btn-xs" id="readerAddChapterBtn" type="button">+ 添加</button>
+                      <button class="btn-primary btn-xs ml-auto" id="readerSaveChaptersBtn" type="button">保存</button>
+                      <button class="btn-ghost btn-xs" id="readerCancelChaptersBtn" type="button">取消</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="subhead mt-12">笔记目录</div>
+                <nav id="readerToc" class="toc-list"></nav>
+              </aside>
+
+              <!-- Main Paper -->
+              <article class="reader-paper panel" id="readerPaper">
+                <div class="warning-callout" id="readerWarning" hidden></div>
+                <div class="prose" id="readerProse"></div>
+              </article>
+
+              <!-- Source Inspector: Transcript / PPT / Emphasis / Reference -->
+              <aside class="reader-inspector panel" id="readerInspector">
+                <div class="tab-bar compact" id="inspectorTabs">
+                  <button class="tab-btn active" data-itab="transcript">逐字稿</button>
+                  <button class="tab-btn" data-itab="slides">PPT 帧</button>
+                  <button class="tab-btn" data-itab="emphasis">重点追踪</button>
+                  <button class="tab-btn" data-itab="reference">课件/OCR</button>
+                  <button class="tab-btn" data-itab="filter">过滤记录</button>
+                </div>
+                <div class="inspector-pane active" id="ipane-transcript">
+                  <input id="transcriptFilterInput" type="search" class="input-sm full-w mb-8" placeholder="在当前逐字稿内筛选…">
+                  <div id="readerTranscriptList" class="transcript-list"></div>
+                </div>
+                <div class="inspector-pane" id="ipane-slides">
+                  <div class="inline-bar mb-8">
+                    <span class="hint-inline">视频画面整理版 · 可筛选导出 PDF</span>
+                    <button type="button" class="btn-secondary btn-xs ml-auto" id="readerOpenSlideDeckBtn">提取课件</button>
+                  </div>
+                  <div id="readerSlidesList" class="slides-grid"></div>
+                </div>
+                <div class="inspector-pane" id="ipane-emphasis">
+                  <div id="readerEmphasisList" class="emphasis-list"></div>
+                </div>
+                <div class="inspector-pane" id="ipane-reference">
+                  <div id="readerCoursewarePanel" class="cw-inspector-box mb-8"></div>
+                  <div id="readerReferenceBox" class="reference-view"></div>
+                </div>
+                <div class="inspector-pane" id="ipane-filter">
+                  <div class="inline-bar mb-8">
+                    <span class="hint-inline" id="readerFilterSummary">未检测到过滤片段</span>
+                    <button class="btn-secondary btn-sm ml-auto" id="readerRestoreAllFilterBtn" hidden>全部恢复</button>
+                  </div>
+                  <div id="readerFilterList" class="transcript-list"></div>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: EDITOR, VERSION HISTORY & EXPORT -->
+        <section class="view" id="view-editor" data-title="编辑 · 版本 · 导出">
+          <div class="reader-empty" id="editorEmpty">
+            <svg class="icon lg"><use href="#ic-edit"/></svg>
+            <h2>尚未选择要编辑的课程</h2>
+            <p>请先在课程资料库选择一节课，然后在此编辑 Markdown、回溯历史版本、维护课件补充文字或导出多种离线格式。</p>
+            <button class="btn-primary" id="editorPickLibBtn">前往课程资料库</button>
+          </div>
+
+          <div class="editor-shell" id="editorShell" hidden>
+            <div class="panel editor-topbar">
+              <div class="inline-gap">
+                <button class="btn-ghost btn-sm" id="editorBackReaderBtn">← 返回阅读</button>
+                <strong id="editorCourseTitle">课程名称</strong>
+                <span class="badge" id="editorVersionBadge">v0</span>
+                <span class="hint-inline" id="editorDirtyLabel">已同步</span>
+              </div>
+              <div class="inline-gap">
+                <div class="segmented" id="editorLayoutMode">
+                  <button class="seg-btn" data-mode="edit">纯编辑</button>
+                  <button class="seg-btn active" data-mode="split">分屏预览</button>
+                  <button class="seg-btn" data-mode="preview">纯预览</button>
+                </div>
+                <button class="btn-primary btn-sm" id="editorSaveBtn">保存笔记 (Ctrl+S)</button>
+              </div>
+            </div>
+
+            <div class="tab-bar mt-12" id="editorSubTabs">
+              <button class="tab-btn active" data-etab="markdown">Markdown 编辑</button>
+              <button class="tab-btn" data-etab="versions">历史版本 (<span id="editorVerCount">0</span>)</button>
+              <button class="tab-btn" data-etab="reference">课件 / OCR 补充文本</button>
+              <button class="tab-btn" data-etab="export">多格式离线导出</button>
+            </div>
+
+            <!-- Markdown Split Editor -->
+            <div class="etab-pane active" id="etab-markdown">
+              <div class="md-toolbar">
+                <button type="button" class="tool-btn" data-md-insert="## ">H2</button>
+                <button type="button" class="tool-btn" data-md-insert="### ">H3</button>
+                <button type="button" class="tool-btn" data-md-wrap="**">粗体</button>
+                <button type="button" class="tool-btn" data-md-wrap="$">行内公式</button>
+                <button type="button" class="tool-btn" data-md-insert="\n$$\n\n$$\n">块级公式</button>
+                <button type="button" class="tool-btn" data-md-insert="> ">引用</button>
+                <button type="button" class="tool-btn" data-md-insert="- ">列表</button>
+                <span class="hint-inline ml-auto" id="editorCharCount">0 字</span>
+              </div>
+              <div class="split-editor mode-split" id="splitEditorWrap">
+                <textarea id="editorTextarea" spellcheck="false" placeholder="在此编写或修订 Markdown 课堂笔记（支持 KaTeX 数学公式）…"></textarea>
+                <div class="editor-preview prose" id="editorPreview"></div>
+              </div>
+            </div>
+
+            <!-- Version History -->
+            <div class="etab-pane" id="etab-versions">
+              <div class="versions-grid">
+                <div class="panel">
+                  <div class="subhead">版本时间线</div>
+                  <p class="panel-desc mb-8">每次手动保存与 AI 生成都会保留版本快照，恢复旧版不会影响原始录音、逐字稿和 PPT 截图。</p>
+                  <div id="versionList" class="version-list"></div>
+                </div>
+                <div class="panel">
+                  <div class="panel-head">
+                    <strong id="versionPreviewTitle">选择左侧版本查看内容</strong>
+                    <button class="btn-primary btn-sm" id="versionRestoreBtn" hidden>恢复到此版本</button>
+                  </div>
+                  <div id="versionPreviewBody" class="prose mt-12">
+                    <p class="muted-empty">点击任意历史版本预览其正文。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Reference / Slide Text -->
+            <div class="etab-pane" id="etab-reference">
+              <div class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h3>原始参考课件与补充文本（reference.txt）</h3>
+                    <p class="panel-desc">支持上传 PDF / PPTX / TXT / Markdown 参考课件以自动匹配页码与辅助术语纠错（原始逐字稿与纠错结果分别保留）；下方也可手工维护课件或 OCR 补充文本并纳入本地全文搜索。</p>
+                  </div>
+                  <div class="inline-gap">
+                    <input id="editorCoursewareInput" type="file" accept=".pdf,.pptx,.txt,.md,.markdown" hidden>
+                    <button type="button" class="btn-secondary btn-sm" id="editorAttachCoursewareBtn">上传参考课件</button>
+                    <button class="btn-primary btn-sm" id="saveReferenceBtn">保存补充文本</button>
+                  </div>
+                </div>
+                <div id="editorCoursewareSummary" class="info-callout mt-10" hidden></div>
+                <textarea id="referenceTextarea" class="ref-textarea mt-12" placeholder="粘贴本节课 PPT 文字、讲义大纲或补充公式说明…"></textarea>
+              </div>
+            </div>
+
+            <!-- Multi-Format Export -->
+            <div class="etab-pane" id="etab-export">
+              <div class="export-grid">
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>Markdown / Obsidian 单课包</strong>
+                    <span class="tag-subtle">.zip / .md · 统一 $ / $$ 公式</span>
+                  </div>
+                  <p class="panel-desc">导出 note.md、章节、逐字稿与标准 LaTeX 公式；勾选打包 ZIP 会附带全部本地图片，避免跨设备断图。</p>
+                  <label class="checkbox-label mt-8"><input type="checkbox" id="expFrontMatter" checked> 包含 YAML 元数据头</label>
+                  <label class="checkbox-label mt-6"><input type="checkbox" id="expMdZip" checked> Markdown + 图片打包 ZIP（防断图）</label>
+                  <div class="mt-12"><button class="btn-primary btn-sm" id="expMdSessionBtn">导出单课 Markdown</button></div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>字幕与逐字稿导出</strong>
+                    <span class="tag-subtle">UTF-8 · SRT / WebVTT / TXT / MD</span>
+                  </div>
+                  <p class="panel-desc">优先使用 ASR 原始时间戳并按标点与停顿合理分句，严格校验时间顺序无重叠，支持纯离线导出。</p>
+                  <div class="field mt-8">
+                    <label for="expTimeAxis">时间轴基准</label>
+                    <select id="expTimeAxis" class="input-sm">
+                      <option value="auto" selected>自动（优先原视频 / 原媒体时间）</option>
+                      <option value="original">原视频 / 原媒体时间轴</option>
+                      <option value="recorded">真实录制时间轴</option>
+                    </select>
+                  </div>
+                  <div class="inline-gap mt-12" style="flex-wrap:wrap">
+                    <button class="btn-primary btn-sm" id="expSrtBtn">导出 SRT</button>
+                    <button class="btn-primary btn-sm" id="expVttBtn">导出 WebVTT</button>
+                    <button class="btn-secondary btn-sm" id="expTxtBtn">纯文字 TXT</button>
+                    <button class="btn-secondary btn-sm" id="expTranscriptMdBtn">时间戳 Markdown</button>
+                  </div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>Obsidian 整门课合集</strong>
+                    <span class="tag-subtle">.zip · index.md + 全部课次</span>
+                  </div>
+                  <p class="panel-desc">按当前课程名打包全部非回收站课次，自动生成双链目录 index.md 与共享附件目录。</p>
+                  <div class="mt-12"><button class="btn-secondary btn-sm" id="expMdCourseBtn">导出整门课合集 ZIP</button></div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>Word 文档</strong>
+                    <span class="tag-subtle">.docx · A4 + 原生公式</span>
+                  </div>
+                  <p class="panel-desc">本地生成规范中文字体排版的 A4 Word 文档，常用公式自动转为可编辑 Word OMML 公式，附页眉与页码。</p>
+                  <div class="mt-12"><button class="btn-primary btn-sm" id="expDocxBtn">导出 Word (.docx)</button></div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>离线 PDF 打印版</strong>
+                    <span class="tag-subtle">.pdf · 本机 Edge/Chrome</span>
+                  </div>
+                  <p class="panel-desc">使用本机无头浏览器隔离配置离线渲染 KaTeX 公式与图片并打印为 A4 PDF，全程不上传任何资料。</p>
+                  <div class="mt-12"><button class="btn-primary btn-sm" id="expPdfBtn">导出 A4 PDF</button></div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>提取课件（视频画面整理版）</strong>
+                    <span class="tag-subtle">.pdf · 复用高清关键帧</span>
+                  </div>
+                  <p class="panel-desc">自动去重、保留逐步动画完整页与板书批注，不拉伸比例并控制 PDF 体积；明确为视频画面整理版，不由 AI 凭空补全。</p>
+                  <label class="checkbox-label mt-8"><input type="checkbox" id="expSlidesAutoCrop"> 自动识别与裁剪 PPT 区域（关闭时默认整帧去重，防误裁公式）</label>
+                  <div class="inline-gap mt-12" style="flex-wrap:wrap">
+                    <button type="button" class="btn-secondary btn-sm" id="expSlidesPreviewBtn">预览与筛选页面</button>
+                    <button type="button" class="btn-primary btn-sm" id="expSlidesOnlyBtn">导出纯课件 PDF</button>
+                    <button type="button" class="btn-secondary btn-sm" id="expSlidesWithNotesBtn">导出课件 + 课堂讲解 PDF</button>
+                  </div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>独立离线 HTML</strong>
+                    <span class="tag-subtle">.html · 内嵌字体与图片</span>
+                  </div>
+                  <p class="panel-desc">将笔记、公式字体与 PPT 关键帧打包为单文件离线 HTML，发给同学或离线浏览即开即看。</p>
+                  <div class="mt-12"><button class="btn-secondary btn-sm" id="expHtmlBtn">导出离线 HTML</button></div>
+                </div>
+              </div>
+              <div class="panel mt-16" id="exportHistoryPanel" hidden>
+                <div class="subhead">本次导出记录</div>
+                <div id="exportHistoryList" class="export-result-list mt-8"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 7: SETTINGS, API TEST, MODELS, STORAGE & DIAGNOSTICS -->
+        <section class="view" id="view-settings" data-title="设置与诊断">
+          <div class="settings-layout">
+            <nav class="settings-nav panel" id="settingsSubNav">
+              <button class="snav-item active" data-stab="api">API 模型与密钥安全</button>
+              <button class="snav-item" data-stab="templates">AI 笔记模板与价格</button>
+              <button class="snav-item" data-stab="models">本地语音模型下载</button>
+              <button class="snav-item" data-stab="storage">存储管理与偏好</button>
+              <button class="snav-item" data-stab="diagnostics">环境诊断与报告</button>
+            </nav>
+
+            <div class="settings-content">
+              <!-- Settings Tab 1: API & DPAPI Security -->
+              <div class="stab-pane active" id="stab-api">
+                <div class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>对话模型与密钥安全</h2>
+                      <p class="panel-desc">API Key 在 Windows 上由当前用户 DPAPI 加密保存，绝不以明文落盘或回传前端；更换 Base URL 时自动 fail-closed 不复用旧密钥。</p>
+                    </div>
+                  </div>
+
+                  <div class="security-banner" id="dpapiStatusBanner"></div>
+
+                  <form id="settingsApiForm" class="mt-12" autocomplete="off">
+                    <div class="form-grid">
+                      <div class="field">
+                        <label for="setProviderPreset">服务商预设模板</label>
+                        <select id="setProviderPreset"></select>
+                      </div>
+                      <div class="field">
+                        <label for="setBaseUrl">Base URL（OpenAI 兼容）</label>
+                        <input id="setBaseUrl" name="baseURL" type="url" required placeholder="https://api.deepseek.com/v1">
+                      </div>
+                      <div class="field">
+                        <label for="setApiKey">API Key</label>
+                        <input id="setApiKey" name="apiKey" type="password" autocomplete="new-password" placeholder="已加密保护 · 同地址留空保留">
+                      </div>
+                      <div class="field">
+                        <label for="setModel">对话模型 ID</label>
+                        <input id="setModel" name="model" list="setModelList" required placeholder="拉取后选择或手动填写模型 ID">
+                        <datalist id="setModelList"></datalist>
+                      </div>
+                    </div>
+
+                    <div class="inline-bar mt-10">
+                      <label class="checkbox-label"><input type="checkbox" id="setClearKey" name="clearKey"> 清除已保存的密钥</label>
+                      <label class="checkbox-label"><input type="checkbox" id="setVision" name="vision"> 开启视觉识图（发送最多 8 张压缩 PPT 关键帧）</label>
+                    </div>
+
+                    <div class="inline-bar mt-10">
+                      <label class="checkbox-label"><input type="checkbox" id="setAstraDirectVideo" name="astraDirectVideo"> 启用 GPT-6.3 Astra 直接从视频生成笔记（可选 · 默认关闭）</label>
+                    </div>
+                    <div class="info-callout mt-8" id="setAstraDirectVideoNote">
+                      开启后，可在生成笔记或本地视频解析时逐任务确认，通过 OpenAI 官方 Files + Responses（<code>video_read</code>）接口直接分析已授权本地 MP4/WebM 视频（画面与音频，单文件 ≤ 512 MB），生成带原始时间轴引用的笔记；完成后尝试自动删除云端临时文件。需配合模型 <code>gpt-6.3-astra</code> 及支持该接口的 API 地址使用；不会用逐字稿或抽帧冒充，也不会自动切换服务商。按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M tokens、输出 $40 / 1M tokens；实际费用以所配置服务商账单为准）。原有本地 ASR、OCR、逐字稿导出与无 Key 离线流程不变。
+                    </div>
+
+                    <div class="form-grid mt-12">
+                      <div class="field">
+                        <label for="setNoteTemplate">默认笔记模板</label>
+                        <select id="setNoteTemplate" name="noteTemplate"></select>
+                      </div>
+                      <div class="field">
+                        <label for="setChunkStrategy">长课分段策略</label>
+                        <select id="setChunkStrategy" name="chunkStrategy">
+                          <option value="hybrid">混合（时间 + 停顿 + 字数，推荐）</option>
+                          <option value="time">按时间跨度分段</option>
+                          <option value="topic">按过渡词与主题分段</option>
+                          <option value="source">按素材来源分段</option>
+                        </select>
+                      </div>
+                      <div class="field span-2">
+                        <label for="setNoteRequirements">默认附加整理要求（可选）</label>
+                        <textarea id="setNoteRequirements" name="noteRequirements" rows="2" maxlength="2000" placeholder="例如：保留所有英文专业术语对照，每节附 3 道选择题…"></textarea>
+                      </div>
+                    </div>
+
+                    <div class="inline-bar mt-14">
+                      <button type="button" class="btn-secondary" id="setFetchModelsBtn">拉取模型列表</button>
+                      <button type="button" class="btn-secondary" id="setTestApiBtn">测试 API 连通性</button>
+                      <button type="submit" class="btn-primary ml-auto">保存模型设置</button>
+                    </div>
+                    <div class="test-result" id="setApiTestResult" hidden></div>
+                  </form>
+                </div>
+              </div>
+
+              <!-- Settings Tab 2: Templates & Model Pricing -->
+              <div class="stab-pane" id="stab-templates">
+                <div class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>笔记生成模板</h2>
+                      <p class="panel-desc">内置 6 套大学生常用模板，可新增或修改自定义模板（持久化在 data/templates.json）。</p>
+                    </div>
+                    <button class="btn-primary btn-sm" id="newTemplateBtn">
+                      <svg class="icon"><use href="#ic-plus"/></svg>
+                      <span>新建自定义模板</span>
+                    </button>
+                  </div>
+                  <div id="templateList" class="template-grid mt-12"></div>
+                  <form id="templateEditorForm" class="subcard mt-14" hidden>
+                    <h3 id="tplFormTitle">新建自定义模板</h3>
+                    <div class="form-grid mt-10">
+                      <div class="field">
+                        <label for="tplId">模板 ID（英文/数字/连字符）</label>
+                        <input id="tplId" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,63}" placeholder="例如：lab-report">
+                      </div>
+                      <div class="field">
+                        <label for="tplName">模板名称</label>
+                        <input id="tplName" required placeholder="例如：实验复盘模板">
+                      </div>
+                      <div class="field span-2">
+                        <label for="tplDesc">简要说明</label>
+                        <input id="tplDesc" placeholder="适用场景说明">
+                      </div>
+                      <div class="field span-2">
+                        <label for="tplSections">必须覆盖的栏目（中文顿号或逗号分隔）</label>
+                        <input id="tplSections" placeholder="例如：实验目的、实验条件、结果分析、误差来源">
+                      </div>
+                      <div class="field span-2">
+                        <label for="tplInstructions">整理提示词指令</label>
+                        <textarea id="tplInstructions" rows="3" required placeholder="描述希望模型如何组织课堂材料…"></textarea>
+                      </div>
+                    </div>
+                    <div class="inline-bar mt-10">
+                      <button type="button" class="btn-ghost" id="tplCancelBtn">取消</button>
+                      <button type="submit" class="btn-primary ml-auto">保存模板</button>
+                    </div>
+                  </form>
+                </div>
+
+                <div class="panel mt-16">
+                  <div class="panel-head">
+                    <div>
+                      <h2>模型费用单价表（可选）</h2>
+                      <p class="panel-desc">系统不内置任何厂商价格假设。配置每百万 Token 单价后，每次生成笔记可自动核算本次费用。</p>
+                    </div>
+                  </div>
+                  <div id="priceTableBody" class="price-list mt-10"></div>
+                  <div class="form-grid mt-12">
+                    <div class="field">
+                      <label for="priceModel">模型 ID</label>
+                      <input id="priceModel" placeholder="例如：deepseek-chat">
+                    </div>
+                    <div class="field">
+                      <label for="priceInput">输入单价 / 百万 Token</label>
+                      <input id="priceInput" type="number" min="0" step="0.01" placeholder="2.0">
+                    </div>
+                    <div class="field">
+                      <label for="priceOutput">输出单价 / 百万 Token</label>
+                      <input id="priceOutput" type="number" min="0" step="0.01" placeholder="8.0">
+                    </div>
+                    <div class="field">
+                      <label for="priceCurrency">币种</label>
+                      <select id="priceCurrency"><option value="CNY">CNY (¥)</option><option value="USD">USD ($)</option></select>
+                    </div>
+                  </div>
+                  <div class="inline-bar mt-10">
+                    <button type="button" class="btn-secondary btn-sm" id="addPriceBtn">添加 / 更新单价并保存</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Settings Tab 3: Local Model Downloader -->
+              <div class="stab-pane" id="stab-models">
+                <div class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>SenseVoice INT8 中文离线语音模型</h2>
+                      <p class="panel-desc">仅从可信清单（huggingface.co / hf-mirror.com）下载并严格校验 SHA-256，支持断点续传、暂停与离线导入。</p>
+                    </div>
+                    <button class="btn-secondary btn-sm" id="verifyModelsBtn">校验完整 SHA-256</button>
+                  </div>
+
+                  <div id="modelFilesList" class="model-files-list mt-12"></div>
+
+                  <div class="download-box mt-14" id="modelDownloadBox">
+                    <div class="inline-bar">
+                      <button class="btn-primary btn-sm" id="dlStartBtn">下载 / 续传模型</button>
+                      <button class="btn-secondary btn-sm" id="dlPauseBtn" hidden>暂停</button>
+                      <button class="btn-secondary btn-sm" id="dlResumeBtn" hidden>继续</button>
+                      <button class="btn-danger-ghost btn-sm" id="dlCancelBtn" hidden>取消</button>
+                      <label class="checkbox-label compact ml-auto"><input type="checkbox" id="dlReplaceExisting"> 允许覆盖校验不匹配的旧文件</label>
+                    </div>
+                    <div class="progress-track mt-10" id="dlProgressTrack" hidden>
+                      <div class="progress-fill" id="dlProgressFill"></div>
+                    </div>
+                    <p class="hint-text mt-8" id="dlStatusText"></p>
+                  </div>
+
+                  <div class="subcard mt-16">
+                    <h3>离线导入本地模型文件</h3>
+                    <p class="panel-desc">如果校园网无法访问模型仓库，可手工下载后在此校验并原子安装到 data/models/sensevoice/（不删除源文件）。</p>
+                    <div class="inline-bar mt-10">
+                      <select id="offlineModelName">
+                        <option value="model.int8.onnx">model.int8.onnx (239 MB)</option>
+                        <option value="tokens.txt">tokens.txt (315 KB)</option>
+                      </select>
+                      <input id="offlineModelPath" class="flex-1" placeholder="输入本机文件完整路径，例如 D:\Downloads\model.int8.onnx">
+                      <button class="btn-secondary btn-sm" id="offlineImportBtn">校验并导入</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Settings Tab 4: Storage & Preferences -->
+              <div class="stab-pane" id="stab-storage">
+                <div class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>本地存储空间管理</h2>
+                      <p class="panel-desc">分类展示原始视频、下载视频、音频缓存、PPT 图片、OCR/逐字稿、AI 笔记、本地模型与临时文件。手动导入的原始视频绝不自动删除，删除下载视频绝不连带删除笔记。</p>
+                    </div>
+                    <div class="inline-gap">
+                      <button class="btn-secondary btn-sm" id="refreshStorageDetailBtn">刷新统计</button>
+                      <button class="btn-primary btn-sm" id="cleanAllCacheBtn">一键清理缓存</button>
+                      <button class="btn-secondary btn-sm" id="cleanTempFilesBtn">仅清临时文件</button>
+                      <button class="btn-secondary btn-sm" id="cleanAudioCacheBtn">仅清音频缓存</button>
+                      <button class="btn-secondary btn-sm" id="previewCleanupBtn">预览模型缓存清理</button>
+                    </div>
+                  </div>
+                  <div id="storageStatsGrid" class="storage-grid mt-12"></div>
+
+                  <div class="subcard mt-14">
+                    <h3>自定义视频保存目录</h3>
+                    <p class="panel-desc">更改云课堂下载视频及上传导入视频的默认存放位置（留空恢复默认 data/videos）。</p>
+                    <div class="inline-bar mt-8">
+                      <input id="storageVideosDirInput" class="flex-1" placeholder="默认：data/videos">
+                      <button class="btn-secondary btn-sm" id="saveStorageDirBtn">保存目录设置</button>
+                    </div>
+                  </div>
+
+                  <div id="cleanupPreviewBox" class="subcard mt-14" hidden></div>
+
+                  <div class="subcard mt-14">
+                    <h3>各门课程空间占用</h3>
+                    <p class="panel-desc">可按课程单独清理可再生音频缓存，或在明确确认后仅删除云端下载的视频（完整保留笔记与逐字稿）。</p>
+                    <div id="storagePerCourseList" class="task-list mt-10">
+                      <p class="muted-empty">正在加载课程存储统计…</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="panel mt-16">
+                  <h2>通知与外观偏好</h2>
+                  <div class="pref-list mt-12">
+                    <div class="pref-row">
+                      <div>
+                        <strong>桌面与网页通知提醒</strong>
+                        <p class="panel-desc">录制完成、健康告警与笔记生成完成时发送 Windows Toast（不可用时自动在网页提醒）。</p>
+                      </div>
+                      <label class="switch-label"><input type="checkbox" id="prefNotifications"><span>开启通知</span></label>
+                    </div>
+                    <div class="pref-row">
+                      <div>
+                        <strong>界面外观主题</strong>
+                        <p class="panel-desc">浅色暖白护眼纸感或低对比深色模式，适合晚间复习。</p>
+                      </div>
+                      <select id="prefTheme">
+                        <option value="system">跟随系统</option>
+                        <option value="light">浅色（暖白）</option>
+                        <option value="dark">深色（曜石）</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Settings Tab 5: Environment Diagnostics -->
+              <div class="stab-pane" id="stab-diagnostics">
+                <div class="panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>运行环境诊断</h2>
+                      <p class="panel-desc">只读检查 Python、依赖包、前端离线资源、浏览器、WASAPI 音频设备、模型校验与目录权限，不修改系统设置。</p>
+                    </div>
+                    <div class="inline-gap">
+                      <button class="btn-primary btn-sm" id="runDiagnosticsBtn">
+                        <svg class="icon"><use href="#ic-activity"/></svg>
+                        <span>运行环境检查</span>
+                      </button>
+                      <button class="btn-secondary btn-sm" id="exportDiagnosticsBtn">
+                        <svg class="icon"><use href="#ic-download"/></svg>
+                        <span>导出脱敏诊断包 (.zip)</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="diagnosticsResult" class="diag-list mt-14">
+                    <p class="muted-empty">点击「运行环境检查」查看详细体检结果。</p>
+                  </div>
+                </div>
+
+                <div class="panel mt-16" id="updatePanel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>版本与更新检查</h2>
+                      <p class="panel-desc" id="updateCurrentLabel">当前版本检测中… 仅做只读版本检查，不会自动下载或执行远程安装程序，离线环境下完全不影响使用。</p>
+                    </div>
+                    <div class="inline-gap">
+                      <button type="button" class="btn-secondary btn-sm" id="checkUpdateBtn">检查更新</button>
+                      <a class="btn-ghost btn-sm" id="openReleasesLink" href="https://github.com/Cyc-io/lecture-desk/releases" target="_blank" rel="noopener noreferrer">官方 Releases</a>
+                    </div>
+                  </div>
+                  <div class="inline-bar mt-10" style="flex-wrap:wrap">
+                    <label class="checkbox-label compact"><input type="checkbox" id="prefCheckUpdateStartup"> 启动时自动检查更新（离线自动跳过）</label>
+                    <label class="checkbox-label compact"><input type="checkbox" id="prefIncludePrerelease"> 包含预发布版（rc / beta）</label>
+                  </div>
+                  <div id="updateStatusBox" class="info-callout mt-12" hidden></div>
+                  <pre id="updateChangelogBox" class="mt-10" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, rgba(127,127,127,0.04))" hidden></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-stack" id="toastStack" role="status" aria-live="polite"></div>
+
+  <!-- MODAL 1: Generate Note Options & Privacy Confirmation -->
+  <dialog id="modalGenerate" class="modal">
+    <form id="generateForm" method="dialog">
+      <div class="modal-head">
+        <h3>生成 AI 复习笔记</h3>
+        <button type="button" class="icon-btn" data-close-modal="modalGenerate"><svg class="icon"><use href="#ic-close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="panel-desc" id="genModalCourseInfo"></p>
+        <div class="form-grid mt-12">
+          <div class="field">
+            <label for="genTemplate">笔记模板</label>
+            <select id="genTemplate"></select>
+          </div>
+          <div class="field">
+            <label for="genStrategy">分段策略</label>
+            <select id="genStrategy">
+              <option value="hybrid">混合分段（推荐）</option>
+              <option value="time">按时间分段</option>
+              <option value="topic">按主题过渡分段</option>
+              <option value="source">按素材来源分段</option>
+            </select>
+          </div>
+          <div class="field span-2">
+            <label for="genRequirements">本课额外要求（可选）</label>
+            <textarea id="genRequirements" rows="2" maxlength="2000" placeholder="例如：重点推导傅里叶变换性质…"></textarea>
+          </div>
+        </div>
+        <label class="checkbox-label mt-10"><input type="checkbox" id="genForceRefresh"> 忽略本地摘要缓存，重新请求模型</label>
+        <div class="subcard mt-12" id="genAstraVideoBox" hidden>
+          <label class="checkbox-label"><input type="checkbox" id="genUseAstraVideo"> 使用 GPT-6.3 Astra 直接从本地视频生成笔记（画面与音频）</label>
+          <p class="hint-text mt-6" id="genAstraVideoMeta"></p>
+          <label class="checkbox-label mt-8" id="genAstraConfirmRow" hidden>
+            <input type="checkbox" id="genAstraUploadConfirm">
+            我确认授权本次任务将上述本地视频上传至当前配置的 API 地址进行分析并承担相应费用
+          </label>
+        </div>
+        <div class="privacy-box mt-12" id="genPrivacyBox"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-ghost" data-close-modal="modalGenerate">取消</button>
+        <button type="submit" class="btn-primary">确认发送并开始生成</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 2: Session Metadata Editor -->
+  <dialog id="modalMetadata" class="modal">
+    <form id="metadataForm" method="dialog">
+      <div class="modal-head">
+        <h3>编辑课程元信息</h3>
+        <button type="button" class="icon-btn" data-close-modal="modalMetadata"><svg class="icon"><use href="#ic-close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="field"><label for="metaSemester">学期</label><input id="metaSemester" placeholder="例如：2026 秋"></div>
+          <div class="field"><label for="metaTeacher">授课教师</label><input id="metaTeacher" placeholder="例如：张教授"></div>
+          <div class="field"><label for="metaWeek">周次</label><input id="metaWeek" placeholder="例如：第 6 周"></div>
+          <div class="field"><label for="metaSection">节次</label><input id="metaSection" placeholder="例如：3-4 节"></div>
+          <div class="field span-2"><label for="metaTags">标签（逗号分隔）</label><input id="metaTags" placeholder="例如：期末重点, 必考, 实验"></div>
+        </div>
+        <label class="checkbox-label mt-10"><input type="checkbox" id="metaFavorite"> 标为收藏课程</label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-ghost" data-close-modal="modalMetadata">取消</button>
+        <button type="submit" class="btn-primary">保存元信息</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL 3: Optimistic Lock Note Conflict Resolution -->
+  <dialog id="modalConflict" class="modal modal-lg">
+    <div class="modal-head">
+      <h3>笔记版本冲突处理</h3>
+      <button type="button" class="icon-btn" data-close-modal="modalConflict"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p class="panel-desc">系统检测到当前笔记已被修改，为防止覆盖您的手动内容，请对比两侧版本并选择处理方式。</p>
+      <div class="conflict-compare mt-12">
+        <div class="conflict-col">
+          <div class="subhead">当前已保存版本（本地手改）</div>
+          <textarea id="conflictCurrentText" readonly rows="12"></textarea>
+        </div>
+        <div class="conflict-col">
+          <div class="subhead">新生成 / 待保存版本（可直接编辑后合并保存）</div>
+          <textarea id="conflictGeneratedText" rows="12"></textarea>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" id="conflictKeepMineBtn">保留本地已保存版本</button>
+      <button type="button" class="btn-secondary" id="conflictUseGeneratedBtn">采用右侧新生成版本</button>
+      <button type="button" class="btn-primary" id="conflictSaveMergedBtn">保存右侧合并结果</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 4: Onboarding First-Run Wizard -->
+  <dialog id="modalOnboarding" class="modal modal-lg">
+    <div class="modal-head">
+      <div class="inline-gap">
+        <svg class="icon accent"><use href="#ic-compass"/></svg>
+        <h3>欢迎使用 Lecture Desk 课堂实录</h3>
+      </div>
+      <button type="button" class="icon-btn" id="onbSkipTop" aria-label="跳过引导"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div class="stepper" id="onbStepper">
+        <span class="step active" data-step="1">1. 环境体检</span>
+        <span class="step" data-step="2">2. 模型与密钥</span>
+        <span class="step" data-step="3">3. 语音模型</span>
+        <span class="step" data-step="4">4. 开始使用</span>
+      </div>
+
+      <div class="onb-pane active" data-step="1">
+        <h4>本地隐私优先 · 只处理获授权课程</h4>
+        <p class="panel-desc mt-6">服务仅监听本机 127.0.0.1，录音与登录态始终留在本地，API Key 由 Windows DPAPI 加密保护。点击下方按钮完成首次本机环境自检。</p>
+        <div class="mt-12">
+          <button type="button" class="btn-secondary btn-sm" id="onbRunDiagBtn">立即检测运行环境</button>
+        </div>
+        <div id="onbDiagSummary" class="diag-list compact mt-10"></div>
+      </div>
+
+      <div class="onb-pane" data-step="2">
+        <h4>配置 AI 对话模型并测试连通</h4>
+        <p class="panel-desc mt-6">语音转写由本机 CPU 免费完成；只需配置一个 OpenAI 兼容对话模型即可整理结构化笔记。</p>
+        <div class="form-grid mt-10">
+          <div class="field"><label for="onbPreset">常用服务</label><select id="onbPreset"></select></div>
+          <div class="field"><label for="onbBaseUrl">Base URL</label><input id="onbBaseUrl" type="url" placeholder="https://api.deepseek.com/v1"></div>
+          <div class="field"><label for="onbApiKey">API Key（DPAPI 加密保存）</label><input id="onbApiKey" type="password" autocomplete="new-password" placeholder="粘贴 API Key"></div>
+          <div class="field"><label for="onbModel">模型名称</label><input id="onbModel" list="onbModelList" placeholder="例如：deepseek-chat / qwen-plus"><datalist id="onbModelList"></datalist></div>
+        </div>
+        <div class="inline-bar mt-10">
+          <button type="button" class="btn-secondary btn-sm" id="onbTestSaveBtn">测试连通并安全保存</button>
+          <span class="hint-inline" id="onbApiMsg"></span>
+        </div>
+      </div>
+
+      <div class="onb-pane" data-step="3">
+        <h4>本地中文语音识别模型（SenseVoice INT8 · 239 MB）</h4>
+        <p class="panel-desc mt-6">可现在预先下载并校验 SHA-256，也可跳过并在首次生成笔记时自动下载。</p>
+        <div id="onbModelStatus" class="subcard mt-10"></div>
+        <div class="inline-bar mt-10">
+          <button type="button" class="btn-primary btn-sm" id="onbDownloadModelBtn">开始预下载模型</button>
+          <span class="hint-inline" id="onbModelHint"></span>
+        </div>
+      </div>
+
+      <div class="onb-pane" data-step="4">
+        <h4>一切就绪，开始你的第一堂课</h4>
+        <ul class="checklist mt-10">
+          <li>在工作台打开专用浏览器并登录学校课程平台，或导入本地 MP4。</li>
+          <li>录制期间按 <kbd>F9</kbd> 随时打点，系统每 15 秒保存防崩溃断点。</li>
+          <li>课后可按药学、数理、康奈尔、考前速记等模板生成带来源引用的笔记，并一键导出 Obsidian / Word / PDF。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" id="onbPrevBtn" hidden>上一步</button>
+      <button type="button" class="btn-ghost" id="onbSkipBtn">稍后再说</button>
+      <button type="button" class="btn-primary ml-auto" id="onbNextBtn">下一步</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 5: Explicit Dangerous Confirmation (e.g. Purge Trash) -->
+  <dialog id="modalConfirm" class="modal modal-sm">
+    <div class="modal-head">
+      <h3 id="confirmTitle">确认操作</h3>
+      <button type="button" class="icon-btn" data-close-modal="modalConfirm"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p id="confirmMessage" class="panel-desc"></p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" data-close-modal="modalConfirm">取消</button>
+      <button type="button" class="btn-danger" id="confirmOkBtn">确认执行</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 6: Slide Lightbox -->
+  <dialog id="modalLightbox" class="modal modal-lightbox">
+    <div class="modal-head">
+      <strong id="lightboxCaption">PPT 关键帧</strong>
+      <button type="button" class="icon-btn" data-close-modal="modalLightbox"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="lightbox-body">
+      <img id="lightboxImg" alt="PPT 关键帧大图">
+    </div>
+  </dialog>
+
+  <!-- MODAL 7: Slide Deck Preview & Curation (提取课件) -->
+  <dialog id="modalSlideDeck" class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h3>提取课件（视频画面整理版）</h3>
+        <p class="panel-desc">复用已提取高清关键帧自动去重与筛选，不宣称恢复原始可编辑 PPT；点击任意页面可移除或恢复。</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-modal="modalSlideDeck"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div class="inline-bar mb-8" style="flex-wrap:wrap">
+        <span class="hint-inline" id="deckStatsLabel">正在整理课件页面…</span>
+        <label class="checkbox-label compact ml-auto"><input type="checkbox" id="deckAutoCropToggle"> 自动识别与裁剪 PPT 区域（默认整帧去重）</label>
+        <button type="button" class="btn-ghost btn-sm" id="deckRestoreAllBtn">恢复全部页面</button>
+      </div>
+      <div id="deckPreviewGrid" class="deck-grid"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" data-close-modal="modalSlideDeck">关闭</button>
+      <button type="button" class="btn-secondary" id="deckExportWithNotesBtn">导出课件 + 课堂讲解 PDF</button>
+      <button type="button" class="btn-primary" id="deckExportOnlyBtn">导出纯课件 PDF</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 8: Cross-Session Final Review Generator (生成复习总结) -->
+  <dialog id="modalCourseReview" class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h3 id="reviewModalTitle">生成跨课次期末复习总结</h3>
+        <p class="panel-desc">仅复用已有笔记与关联素材，不重下视频、不重跑语音转写或 OCR，绝不覆盖原始课堂笔记。</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-modal="modalCourseReview"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div id="reviewEstimateBox" class="info-callout">正在估算调用量与费用…</div>
+      <div id="reviewSessionsList" class="file-chip-list mt-10"></div>
+      <div class="field mt-12">
+        <label for="reviewUserReq">补充复习重点要求（可选）</label>
+        <input id="reviewUserReq" maxlength="500" placeholder="例如：重点整理计算题公式与易错概念辨析">
+      </div>
+      <div class="inline-bar mt-10" id="reviewReuseRow" hidden>
+        <label class="checkbox-label compact"><input type="checkbox" id="reviewUpdatePrevCheck" checked> 增量更新已有复习总结（保留原历史版本并复用未变动课次缓存）</label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" data-close-modal="modalCourseReview">取消</button>
+      <button type="button" class="btn-secondary" id="reviewRunOfflineBtn">仅本地离线汇编</button>
+      <button type="button" class="btn-primary" id="reviewRunAiBtn">开始生成复习总结</button>
+    </div>
+  </dialog>
+</body>
 </html>

@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-verify-and-build:
+    name: Windows Verify, Test & Standalone Smoke
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sensitive file guard
+        shell: pwsh
+        run: |
+          $tracked = git ls-files
+          $forbidden = $tracked | Where-Object {
+            $_ -match '^(data/|\.env|logs/|dist/|build/)' -or
+            $_ -match '\.(onnx|sqlite3|jsonl|wav|mp4|pem|key)$' -or
+            $_ -match '(browser_profile|config\.json)'
+          }
+          if ($forbidden) {
+            Write-Error "Forbidden sensitive/runtime files tracked in git:`n$($forbidden -join "`n")"
+            exit 1
+          }
+          Write-Host "Sensitive file guard passed."
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          cache: 'pip'
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+          npm ci --no-audit --no-fund
+
+      - name: Syntax, lint & dependency consistency checks
+        shell: pwsh
+        run: |
+          python -m compileall -q replay_companion tests launcher.py smoke.py pack.py packaging
+          node --check web/app.js
+          node --check replay_companion/player_audio.js
+          python -m pip check
+
+      - name: Run full Python test suites
+        shell: pwsh
+        run: |
+          python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
+          python -X utf8 -m unittest discover -s tests/intelligence -v
+          python -X utf8 -m unittest discover -s tests/library -v
+          python -X utf8 -m unittest discover -s tests/exporters -v
+          python -X utf8 -m unittest discover -s tests/diagnostics -v
+          python -X utf8 -m unittest discover -s tests/downloads -v
+          python -X utf8 -m unittest discover -s tests/security -v
+          python -X utf8 smoke.py
+
+      - name: Build Windows standalone client & source archive
+        shell: pwsh
+        run: |
+          python -X utf8 packaging/build_windows.py
+          python -X utf8 pack.py
+
+      - name: Verify standalone portable EXE outside source tree (Chinese path)
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist\LectureDesk-*-windows-x64-portable.zip | Select-Object -First 1
+          if (-not $zip) { throw "Portable zip not found" }
+          $stage = Join-Path $env:RUNNER_TEMP "中文 验收目录"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          Expand-Archive -Path $zip.FullName -DestinationPath $stage -Force
+          $exe = Join-Path $stage "LectureDesk\LectureDesk.exe"
+          $dataDir = Join-Path $stage "用户数据"
+          & $exe --version
+          & $exe --smoke-boot --home $dataDir
+          if ($LASTEXITCODE -ne 0) { throw "Standalone smoke boot failed with exit code $LASTEXITCODE" }
+
+      - name: Upload CI preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lecture-desk-ci-windows-x64
+          retention-days: 7
+          path: |
+            dist/LectureDesk-*-windows-x64-portable.zip
+            dist/LectureDesk-*-windows-x64-setup.exe
+            dist/lecture-desk-source.zip
+            dist/SHA256SUMS.txt

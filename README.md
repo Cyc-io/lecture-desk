@@ -1,37 +1,153 @@
-# Lecture Desk · 课堂实录
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Lecture Desk Logo" width="88" height="88">
+</p>
 
-Windows 10/11 本地录制、中文语音识别和课堂复习笔记。只处理获准录制与发送给模型的课程。[反馈问题](https://github.com/Cyc-io/lecture-desk/issues) 时请隐去登录信息、密钥与课堂内容。
+<h1 align="center">Lecture Desk · 课堂实录</h1>
 
-## 一键启动
+<p align="center">
+  <strong>面向大学生的 Windows 本地优先（Local-First）课堂录播整理、离线中文语音识别、课件提取与可追溯 AI 笔记工作台</strong>
+</p>
 
-安装 64 位 Python 3.12（含 py 启动器、Tk）和 Node.js 24（含 npm），双击 `start.bat`。首次启动联网安装依赖，控制台只监听 127.0.0.1。`start.cmd` 使用相同启动流程。请在停录和生成结束后再按 Ctrl+C 关闭服务。
+<p align="center">
+  <code>v1.0.0-rc.1</code> · <code>Windows 10/11 x64</code> · <code>AGPL-3.0-or-later</code> · <code>100% 本地优先 / 无 Key 离线可用</code>
+</p>
 
-1. 在「API 设置」选择服务，填写 Base URL、API Key 和一个对话模型。中转站通常填到 `/v1`，粘贴完整的 `/chat/completions` 路径也可。可拉取 `GET /models`，不支持列表时手填。密钥只在同地址留空时沿用，换地址请重新输入。旧版 textModel 自动迁移，独立语音和视觉密钥将从配置中移除。
-2. 点击「1. 打开云课堂（记住登录）」，在专用 Edge 或 Chrome 窗口从 https://ylb.cpu.edu.cn/ 走学校登录流程，打开录播。登录态保存在 `data/browser_profile/`，有效期由学校决定。若云课堂另有固定带回调入口，可在关闭服务后调整 `data/config.json` 的 browserUrl，不要保存临时票据。遇到目录锁冲突请退出专用窗口再试。控制台运行期间，若单个云课堂回调页加载完成后仍停留超过 60 秒，程序会尝试在原标签页打开一次学校学生首页。若仍卡住，请关闭该标签页后重新打开云课堂，勿复制或刷新带票据的地址。
-3. 确认课程标签页和课程名，点击「2. 一键后台挂课」。默认在开始时尝试 2 倍速，也可选「跟随播放器」保留原速。多画面课程优先跟踪有声主视频。实际倍速和视频进度直接读取播放器，途中可手动调速。已录时长、打点和逐字稿按实际录制用时计算，暂停视频不会暂停录音。可以切到其他应用，保留课程标签页，不要最小化。若播放器限制自动播放，请手动点播放。检查音量条，WASAPI 会收录默认设备中其他程序的声音。F9 打点，全局快捷键不可用时请在控制台打点。手动停录后可在课程目录点击生成，正常播完按勾选项自动生成。
+---
 
-## 转写与笔记
+> **合规声明**：本项目独立开源运行，仅用于整理**本人已获授权**的课堂录播、本地音视频与个人学习资料；不抓包、不逆向校园内部接口、不绕过 DRM 保护。反馈问题请先使用顶栏「更多 → 一键导出诊断日志」生成脱敏报告，切勿上传 API Key、Cookie、登录凭据或真实课堂素材。
 
-- 生成时用 sherpa-onnx 在 CPU 转写本地 WAV。首次自动下载 [SenseVoice INT8 模型](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/main)，约 239 MB，失败后尝试 hf-mirror.com。也可手动放置 `model.int8.onnx` 和 `tokens.txt` 到 `data/models/sensevoice/`，两份文件均校验 SHA-256。转写成功后缓存逐字稿。时间戳为录制时间，倍速播放时与原视频进度不同。
-- 默认仅将文字、课程名、打点及已有课件文字发送至配置的对话模型，音频始终在本机。打开识图后，同一个模型会收到最多 8 张压缩关键帧。图片请求被拒绝时有文字则退回纯文本。长课会分段压缩，可能产生多次对话费用。没有语音时可勾选识图根据画面生成。
-- 笔记下方按时间穿插逐字稿和代表性配图，导出 HTML 内嵌公式样式、字体和图片。录制和笔记保存在 `data/notes/`，API Key 明文保存在 `data/config.json`。不要共享 data 目录。需要删除时请先退出服务和专用浏览器。
-- 手动窗口录制按选中时的屏幕矩形截图，移动或遮挡会影响画面。后台挂课通过专用浏览器调试端口操作网页播放器并截图，不采集学校密码或请求原始视频流。
+---
 
-## 免录屏导入
+## 界面预览（脱敏合成演示数据）
 
-填写课程名，选择学科，点击「选择本地 MP4」。也可以粘贴有权下载的 HTTPS 文件地址，点击「从直链导入」。等待进度完成后，可在课程目录查看时长和打点，配置模型并生成笔记。导入过程中请保持服务运行，预留足够磁盘空间。
+| 工作台（离线高速解析三大入口 · 浅色模式） | 沉浸式阅读器（KaTeX 公式 · 章节 · 参考课件） |
+| :---: | :---: |
+| ![工作台](docs/assets/screenshots/01-dashboard-light.png) | ![沉浸式阅读器](docs/assets/screenshots/03-reader-light.png) |
 
-- 文件上限 8 GiB，支持常规自包含、未加密 MP4。只处理第一路视频与第一路音频。PyAV 在本机解码，音频转为 16 kHz 单声道 WAV，每约两分钟分段，每秒采样视频并筛选稳定板书。导入时不支持 F9。
-- 直链须能在公网 IPv4 的 HTTPS 443 端口直接返回文件。最多跟随三次重定向，每跳重新校验，不附加浏览器登录信息或保存链接。不支持校园登录票据、播放页、直播流或受保护的视频。请勿粘贴登录链接。如平台允许下载，请先保存到本地后导入。
-- 视频会临时复制到资料目录，正常完成或处理报错后清除副本。异常退出可能留下临时文件。原始文件保持不变，提取的音频和板书会保留。请只处理可信且获授权的素材，避免导入含学生面部或个人资料的画面。
-- 反馈问题时请提供系统版本、操作步骤和脱敏的错误信息。请勿上传真实课堂素材、密钥或带签名的链接。
+| 提取课件（视频画面整理版 PDF 预览与筛选） | 曜石深色模式（晚间护眼复习） |
+| :---: | :---: |
+| ![提取课件弹窗](docs/assets/screenshots/04-slide-deck-modal.png) | ![深色阅读器](docs/assets/screenshots/05-reader-dark.png) |
 
-## 验证与打包
+| 课程资料库（多选课次一键生成期末复习总结） | 多格式离线导出（MD / Word / PDF / 字幕 / 提取课件） |
+| :---: | :---: |
+| ![课程资料库](docs/assets/screenshots/02-library-review.png) | ![多格式导出](docs/assets/screenshots/06-export-formats.png) |
 
-运行 `start.bat --smoke` 执行离线测试，模拟对话接口与转写，不需要密钥和音频设备。运行 `py -3.12 pack.py` 创建源码白名单压缩包，不包含运行环境、模型和用户数据。独立版已单独维护录制、引擎和依赖，`sync_core.py` 仅比较包初始化和学科预设，显式传入 `--apply` 时才写入。
+---
 
-## 许可
+## 核心特性
 
-本源码包采用 **AGPL-3.0-or-later**，见 [LICENSE](LICENSE)。公开前请确认有权按该许可分发复用的核心源码。仅在取得全部相关权利人对 MIT 再许可的授权后才能将整个项目改为 MIT。按 [AGPL 第 13 条](https://opensource.org/license/agpl-3.0)，若修改后通过网络与用户交互，须显著提供免费获取该版本对应源码的途径。
+1. **离线高速解析优先 + 统一音视频导入 + 实时挂课兼容**
+   - 三大入口：「云课堂快速生成笔记（授权 MP4 离线高速解析）」「导入音视频（支持拖拽与批量导入 `MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG`，纯音频自动跳过抽帧与 OCR）」「实时后台挂课（单课 WASAPI + 实验性多课独立音轨隔离）」。
+   - 三种模式：极速文字模式（音频优先）、完整图文模式（并行 ASR + 稀疏 PPT 采样 + 本地 WinRT OCR）、仅保存素材模式（绝不调用付费模型）。
+   - **无 Key 纯本地离线可用**：未配置大模型 API Key 时仍可完整离线完成转写、自动章节划分、提取课件 PDF、字幕导出与本地期末复习汇编。
 
-依赖保留各自许可。当前源码分发方式不捆绑安装包。已核对直接依赖元数据，httpx 为 BSD-3-Clause，mss、markdown-it、KaTeX 为 MIT，NumPy 包含 BSD 等许可，OpenCV 和 PyAudioWPatch 涉及 Apache-2.0。语音模型与新增依赖的许可需另行核对。若发布二进制或打包第三方资源，另需核对实际版本、字体、PortAudio 及 [OpenCV wheel 附带的 FFmpeg](https://pypi.org/project/opencv-python-headless/) 等组件的许可、声明与源码义务。
+2. **自动还原课堂 PPT（「提取课件」，视频画面整理版）**
+   - 直接复用已提取的高清关键帧与 OCR（不重复解码视频），突破 8 张限制。
+   - 自动过滤黑屏、纯教师摄像头、播放器控制条与角落 PIP 干扰，保留逐步动画完整页、板书批注及跨章节重现页面。
+   - 默认提供稳妥的「整帧去重」，可选开启「自动识别与裁剪 PPT 区域」开关防误裁边缘公式；支持弹窗预览、移除/恢复页面。
+   - 支持导出**纯课件 PDF**（原比例不拉伸、长边 ≤ 1600px、JPEG 85 控体积）与**课件图片 + 对应课堂讲解 PDF**（仅含真实课堂内容，不由 AI 补全）。
+
+3. **上传原始参考课件辅助理解**
+   - 支持附加 `PDF`、`PPTX`、`TXT`、`Markdown` 参考课件（纯本地轻量解析，**无需 Microsoft Office**，不执行 VBA 宏或外部链接）。
+   - 自动进行跳页/重复讲解页码匹配（纯音频同样支持），利用课件专业词汇进行保守语音纠错（**原始逐字稿与纠错结果分别保留**），置信度不足自动降级为普通参考资料。
+   - 内置 `<COURSEWARE_UNTRUSTED>` Prompt 注入隔离，默认仅向 AI 发送匹配相关片段（支持切换「仅本地匹配，不发给外部 API」）。
+
+4. **跨课次合并与期末复习总结**
+   - 在课程资料库多选同一门课程的多节已有笔记即可「生成复习总结」，仅复用已有笔记与素材（不重下视频、不重跑 ASR/OCR，不引入向量库或 RAG）。
+   - 生成前诚实预估调用次数、Token 与费用（未配价格时明确说明无法估算）；涵盖知识框架、核心知识点、名词解释、重点公式、易混淆对照、老师强调考点、高频重复内容与考前速记 8 大栏目。
+   - 支持持久化单课摘要增量复用与无 Key 纯本地离线汇编，绝不覆盖原始课堂笔记。
+
+5. **自动章节划分、本地资料库与多格式离线导出**
+   - SQLite WAL + FTS5 trigram 连续中文全文搜索，分屏 Markdown + KaTeX 公式编辑、乐观锁冲突保护、历史版本无损恢复、回收站二次确认删除。
+   - 离线导出 **Markdown / Obsidian ZIP**（单课与整门课合集，统一 `$ / $$` 公式）、**SRT / WebVTT / TXT / 时间戳 Markdown**、**Word (.docx 原生 OMML 公式)**、**A4 PDF**、**提取课件 PDF** 与**独立离线 HTML**。
+
+6. **安全存储、人话报错与独立存储管理**
+   - 服务严格仅监听 `127.0.0.1`（Windows 独占端口绑定 + `Host`/`Origin`/`X-Lecture` + CSP 校验）；Windows 下使用 **DPAPI** 加密保存 API Key（更换 Base URL 自动 fail-closed）。
+   - 顶栏「更多」菜单提供「一键导出脱敏诊断日志」与「一键清理缓存」，设置中心提供 8 类空间统计、版本信息与只读安全更新检查。
+
+---
+
+## Windows 下载与安装
+
+> **当前 `v1.0.0-rc.1` 预发布版说明**：目前 [GitHub Releases](https://github.com/Cyc-io/lecture-desk/releases) 仅提供**纯源码白名单归档 `lecture-desk-source.zip`**（需本机安装 64 位 Python 3.12 与 Node.js 24，解压后双击 `start.bat` 即可自动配置并启动）。Windows 独立免环境便携版（`portable.zip` / `setup.exe`）因需先闭合内置 PyAV/FFmpeg DLL 的对应源码与 Copyleft 许可全文合规门禁（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [docs/FINAL_AUDIT.md](docs/FINAL_AUDIT.md)），当前暂缓公开发布；待合规门禁闭合与真实长课冒烟完成后再随正式版一并提供。
+
+- **当前可用（`v1.0.0-rc.1` 源码包）**：前往 [GitHub Releases](https://github.com/Cyc-io/lecture-desk/releases/tag/v1.0.0-rc.1) 下载 `lecture-desk-source.zip`（或 `git clone` 本仓库），安装 **64 位 Python 3.12** 与 **Node.js 24** 后解压并双击 `start.bat`（详见下方「源码运行与开发指南」）。
+- **便携版 / 安装版（合规门禁闭合后发布）**：届时将提供 `LectureDesk-<version>-windows-x64-portable.zip`（解压双击 `LectureDesk.exe`，用户数据位于程序目录 `data\`）与 `LectureDesk-<version>-windows-x64-setup.exe`（免管理员安装，数据位于 `%LOCALAPPDATA%\LectureDesk\data`，升级不覆盖已有资料）；如需自行本机打包测试，可运行 `python -X utf8 packaging\build_windows.py`（详见 [docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md)）。
+
+> **关于未签名提示**：开源版本目前未购买商业代码签名证书。后续下载官方二进制包如遇 Windows SmartScreen 首次提示，请确认下载自官方 GitHub Releases 并通过 `Get-FileHash <文件> -Algorithm SHA256` 核对 `SHA256SUMS.txt` 一致后再继续运行。
+
+---
+
+## 新手使用教程
+
+1. **首次启动体检**：打开控制台后可在「设置与诊断 → 环境诊断与报告」一键检查浏览器、音频设备与目录权限。
+2. **准备本地语音模型（一次性，约 239 MB）**：
+   - 在「设置与诊断 → 本地语音模型下载」点击「下载 / 续传模型」（仅从 `huggingface.co` / `hf-mirror.com` 下载并强制校验 SHA-256，支持断点续传）；
+   - 校园网受限时可手工下载 `model.int8.onnx` 与 `tokens.txt` 后在同页面「离线导入」。
+3. **配置 AI 对话模型（可选，无 Key 也可纯离线使用）**：
+   - 仅需填写 3 项：OpenAI 兼容 **Base URL**、**API Key**（DPAPI 加密保存）、**模型 ID**，点击「测试连通性」通过即可。
+   - 示例配置：
+     - 阿里百炼：`https://dashscope.aliyuncs.com/compatible-mode/v1` · `qwen-plus`
+     - DeepSeek：`https://api.deepseek.com/v1` · `deepseek-chat`
+     - 本机 Ollama / vLLM：`http://127.0.0.1:11434/v1`（无需 Key）
+   - **实验性功能（默认关闭）**：设置中提供可选的「GPT-6.3 Astra 直接从视频生成笔记」（通过 OpenAI Files + Responses API 直接理解本地 MP4/WebM 视频，需逐任务二次确认并受 512 MB 单文件上限限制；该选项目前仅通过本地合成短视频 + Mock API 验证，尚未经真实线上付费 API 实测，请按需谨慎启用）。
+4. **开始整理课堂**：在「工作台」选择云课堂快速解析、拖拽导入本地音视频（可选附加参考课件）或实时后台挂课；完成后在「课程资料库」阅读、编辑、提取课件 PDF、导出多种格式或勾选多节课次生成期末复习总结。
+
+---
+
+## 隐私与数据安全
+
+- **本地数据目录**：所有用户资料保存在 `data/`（配置、笔记、SQLite 索引、模型、浏览器登录态、日志与导出），切勿打包或上传给他人。
+- **最小化外发原则**：音频文件永不上传至大模型；参考课件默认仅发送与课堂匹配的相关片段（并支持设为「仅本地匹配」零外发）；未配置 API Key 或选择「仅保存素材」时零外部模型请求。
+- **更新检查安全**：仅向官方 GitHub Releases API 发起只读检查，绝不自动下载或静默执行远程安装程序，离线环境下自动跳过不影响启动。
+- 详见 [SECURITY.md](SECURITY.md)。
+
+---
+
+## 源码运行与开发指南
+
+适用于开发者或希望自行构建客户端的用户（详见 [docs/BUILD_GUIDE.md](docs/BUILD_GUIDE.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)）：
+
+```powershell
+# 1. 准备 64 位 Python 3.12 与 Node.js 24，双击 start.bat 或手动安装：
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
+npm ci
+
+# 2. 启动本地控制台
+.\.venv\Scripts\python.exe -X utf8 launcher.py
+
+# 3. 运行全套验证测试
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py" -v
+.\.venv\Scripts\python.exe -X utf8 smoke.py
+
+# 4. 构建 Windows 便携版 EXE + ZIP
+.\.venv\Scripts\python.exe -X utf8 packaging\build_windows.py
+```
+
+---
+
+## 常见问题（FAQ）
+
+- **Q：端口被占用怎么办？**
+  程序默认自动分配随机空闲端口（`--port 0`）。若手动指定端口冲突，会给出清晰中文提示；关闭已运行的 Lecture Desk 窗口或改用 `--port 0` 即可。
+- **Q：没有大模型 API Key 能用吗？**
+  完全可以。本地离线语音转写、稀疏 PPT 抽帧与本地 OCR、自动规则章节划分、提取课件 PDF、SRT/WebVTT/TXT/MD 导出与纯本地期末复习汇编均无需 API Key。
+- **Q：「提取课件」导出的 PDF 可以像原 PPT 一样直接编辑文字吗？**
+  不可以。「提取课件」明确为**视频画面整理版 PDF**，只整理视频中实际出现的课件画面与板书，不宣称恢复原始可编辑 `.pptx`。
+- **Q：纯扫描图片型 PDF 参考课件能提取文字吗？**
+  暂不支持直接提取纯扫描图片 PDF 的文字，请使用文字版 PDF / PPTX / TXT / Markdown。
+
+---
+
+## 已知限制
+
+详见 [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) 与 [docs/FINAL_AUDIT.md](docs/FINAL_AUDIT.md)。
+
+---
+
+## 贡献与开源许可
+
+- 贡献指南请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+- 第三方组件、字体、FFmpeg/PyAV 与模型权重许可边界详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 本项目采用 **AGPL-3.0-or-later** 开源许可，详见 [LICENSE](LICENSE)。

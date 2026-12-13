@@ -1,0 +1,19 @@
+name: 功能建议（Feature Request）
+description: 提出新功能建议或体验优化想法
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      placeholder: "你在复习或整理课堂录播时遇到了什么问题？"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      placeholder: "你希望软件如何支持这一场景？（优先保持极简离线优先定位）"
+    validations:
+      required: true
