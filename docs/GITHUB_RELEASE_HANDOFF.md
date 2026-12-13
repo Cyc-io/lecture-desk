@@ -20,11 +20,13 @@
 6. `feat`: 合并云课堂离线下载模块（`codex/lecture-offline`）
 7. `feat(offline)`: 升级为离线高速解析优先架构（音频独立解码/Range 按需读取、稀疏 PPT、WinRT OCR、多机位、时间区间、内容过滤、多阶段缓存、本地视频联动播放、资源策略与独立存储管理）
 8. `docs(offline)`: 补充离线处理使用说明、API 契约、轻量化性能测试报告并更新打包白名单
+9. `feat(phase1)`: 统一音视频导入管线、字幕逐字稿导出与自动章节划分
+10. `feat(phase2)`: 完成提取课件 PDF、参考课件辅助理解、跨课次期末复习总结与发布前体验打磨并冻结功能范围
 
-### 交给 Codex 做最终发布验收的注意事项
-- 确认 `git status` 干净，且 `pack.py` 生成的 `dist/lecture-desk-source.zip` 包含所有新模块（`fast_media.py`、`multicam.py`、`content_filter.py`、`stage_cache.py`、`media_registry.py`、`benchmarks.py`、`ocr.py`、`offline_pipeline.py`、`offline_video.py`、`download-course.cmd`）并严格排除 `data/`、`.venv/`、`node_modules/`。
-- 在发布说明中如实标注：离线快速解析、按需 Range 与多机位对齐目前基于本地合成短样本验证，尚未完成真实完整 90 分钟课程端到端验收；下载器默认仍仅允许已验证的学校 HTTPS MP4 主机且不传递浏览器凭据。
-- 若需对真实云课堂做最终冒烟，请严格遵守只读探测与极小预算原则，或交由用户本人在本地实际录播课上自行验收。
+### 交给 Codex / 发布流程做最终验收的注意事项
+- 确认 `git status` 干净，且 `pack.py` 生成的 `dist/lecture-desk-source.zip` 包含所有 Phase 1 & Phase 2 新模块（`chapters.py`、`subtitles.py`、`slide_deck.py`、`courseware.py`、`review.py`、`errors.py` 及全部离线/资料库模块）并严格排除 `data/`、`.venv/`、`node_modules/`。
+- 依赖变更：`requirements.txt` 仅新增 1 项轻量纯 Python 依赖 `pypdf>=5,<8`（用于解析参考 PDF 课件，`.pptx` 使用标准库 `zipfile` + XML 零外部依赖解析，不依赖 Microsoft Office）。
+- 在发布说明中如实标注：离线解析、提取课件、参考课件匹配与跨课次总结均基于本地合成短样本与 Mock AI 完成验证，尚未执行真实完整 90 分钟课堂或真实付费 API 实测；「提取课件」明确标注为视频画面整理版而非可编辑 PPT。
 
 ---
 
@@ -63,7 +65,8 @@
 - **安全存储与环境诊断**：Windows 当前用户 DPAPI 加密保存 API Key（支持旧明文一键迁移、换地址 fail-closed）、SenseVoice 断点续传/SHA-256 校验/离线导入、只读环境体检与固定白名单脱敏诊断 ZIP 导出。
 
 ### 已知限制与实验性说明
-- 自动本地截图 OCR 引擎尚未内置，现阶段可通过「课件/OCR 补充文本」录入讲义或开启视觉模型识图。
+- 「提取课件」导出的 PDF 为**视频画面整理版**（仅整理课堂实际出现的画面），不宣称恢复原始可编辑 PPT；开启「自动识别与裁剪 PPT 区域」为可选开关，默认整帧去重以防误裁边缘公式或板书。
+- Windows 本地 PPT OCR 默认调用系统内置 WinRT `OcrEngine`（已安装 `rapidocr-onnxruntime` 时优先使用）；纯扫描图片型参考 PDF 暂不支持直接提取文字。
 - 实验性多课独立音轨并行模式仅通过本地合成媒体隔离验证，尚未在真实校园录播播放器完成长期验证，默认关闭。
 
 ### 快速启动（Windows 10/11）

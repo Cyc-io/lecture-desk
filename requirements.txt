@@ -8,3 +8,4 @@ sherpa-onnx>=1.12.10,<2
 websockets>=15,<17
 python-docx>=1.1,<2
 Pillow>=10,<14
+pypdf>=5,<8

@@ -19,6 +19,7 @@ import numpy as np
 from .asr import transcribe
 from .browser import BrowserCapture, PlayerAudioBrowserCapture
 from .capture import Board, Capture, read_board
+from .courseware import load_session_courseware, select_courseware_excerpts_for_ai
 from .health import HealthMonitor
 from .intelligence import (
     CancellationToken,
@@ -805,7 +806,9 @@ class Engine:
             images_enabled = bool(config.get("vision"))
             reference = directory / "reference.txt"
             reference_text = reference.read_text("utf-8-sig") if reference.is_file() else None
-            has_text_material = bool(enriched_transcript) or bool(reference_text and reference_text.strip())
+            attached_cw = load_session_courseware(directory)
+            cw_excerpts = select_courseware_excerpts_for_ai(attached_cw) if attached_cw else []
+            has_text_material = bool(enriched_transcript) or bool(reference_text and reference_text.strip()) or bool(cw_excerpts)
             if not enriched_transcript:
                 warning = (warning or "未识别出语音，请检查音量和播放设备") + "。"
                 if not (images_enabled and frames) and not has_text_material:
@@ -831,6 +834,7 @@ class Engine:
                 subject_preset=session.get("preset", "general"),
                 recorded_at=session.get("createdAt"),
                 reference_text=reference_text,
+                slide_text=cw_excerpts,
                 user_requirements=req_text,
                 source_id=sessionId,
             )

@@ -16,6 +16,7 @@ import uuid
 from .asr import ASR_MODEL_VERSION, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
 from .benchmarks import SpeedHistory
 from .content_filter import run_content_filter
+from .courseware import build_courseware_pipeline_matcher
 from .engine import Engine, course_name, read, save
 from .fast_media import (
     RangeFallbackRequired,
@@ -733,11 +734,12 @@ def run_offline_pipeline(
             ref_path = session_dir / "reference.txt"
             ref_path.write_text("\n\n".join(ocr_text_blocks) + "\n", encoding="utf-8")
 
-        # Reserved reference courseware matching interface (Phase 2 extension hook)
+        # Reference courseware matching & non-destructive terminology ASR correction
         courseware_match: Optional[dict[str, Any]] = None
-        if courseware_matcher is not None:
-            courseware_match = courseware_matcher(session_dir, transcript_lines, params)
-        elif isinstance(params.get("referenceText"), str) and params["referenceText"].strip():
+        active_matcher = courseware_matcher or build_courseware_pipeline_matcher()
+        if active_matcher is not None:
+            courseware_match = active_matcher(session_dir, transcript_lines, params)
+        if courseware_match is None and isinstance(params.get("referenceText"), str) and params["referenceText"].strip():
             ref_path = session_dir / "reference.txt"
             if not ref_path.is_file():
                 ref_path.write_text(params["referenceText"].strip() + "\n", encoding="utf-8")
@@ -854,6 +856,35 @@ def run_offline_pipeline(
                     "model": engine.settings.get("model"),
                 })
                 on_stage("note", "done", 100, "复习笔记已生成")
+
+        # Auto-clean transient temp files and, for long videos (>= 30 min) or explicit opt-in,
+        # clean large regenerable intermediate PCM audio-*.wav once transcript.json is safely saved.
+        cleaned_temp_bytes = 0
+        for tmp_p in list(session_dir.glob("*.tmp")) + list(session_dir.glob("*.part")):
+            if tmp_p.is_file() and not tmp_p.is_symlink():
+                try:
+                    cleaned_temp_bytes += tmp_p.stat().st_size
+                    tmp_p.unlink()
+                except OSError:
+                    pass
+        should_clean_audio = (
+            mode != "assets_only"
+            and want_transcript
+            and tr_path.is_file()
+            and (bool(params.get("autoCleanAudioCache")) or duration >= 1800.0)
+            and audio_media_path is not None
+            and audio_media_path.is_file()
+        )
+        if should_clean_audio:
+            for wav_p in list(session_dir.glob("audio-*.wav")):
+                if wav_p.is_file() and not wav_p.is_symlink():
+                    try:
+                        cleaned_temp_bytes += wav_p.stat().st_size
+                        wav_p.unlink()
+                    except OSError:
+                        pass
+        if cleaned_temp_bytes > 0:
+            perf_metrics["autoCleanedBytes"] = cleaned_temp_bytes
 
         final_chapters = load_chapters(session_dir).get("chapters") or chapters_list
         return {

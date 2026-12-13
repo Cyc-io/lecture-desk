@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .errors import friendly_http_error
 from .security.api_keys import (
     ApiKeyStore,
     ApiKeyStoreError,
@@ -258,7 +259,7 @@ class OpenAIProvider:
         try:
             response = self.client.get("models", timeout=20)
             if not response.is_success:
-                raise Problem(f"拉取模型列表失败（HTTP {response.status_code}），请检查 Base URL 和 API Key")
+                raise Problem(friendly_http_error(response.status_code, context="拉取模型列表", body=response.text))
             data = response.json()
             raw = data.get("data") if isinstance(data, dict) else None
             if isinstance(raw, list):
@@ -314,7 +315,7 @@ class OpenAIProvider:
                         "modelAvailable": True,
                         "models": [],
                     }
-                raise Problem(f"连通测试失败（HTTP {res.status_code}），请检查 Base URL、API Key 与模型名称")
+                raise Problem(friendly_http_error(res.status_code, context="连通测试", body=res.text))
             except httpx.HTTPError:
                 raise Problem("连接对话服务失败或超时，请检查网络与 Base URL") from None
 
@@ -338,7 +339,7 @@ class OpenAIProvider:
                     or re.search(r"image_url|vision|multimodal|图片|图像|image input", response.text[:2048], re.I)
                 ):
                     raise ImagesRejected(f"图片请求被拒绝（HTTP {code}）")
-                raise Problem(f"对话接口返回 HTTP {code}，请检查地址、权限和模型名称")
+                raise Problem(friendly_http_error(code, context="对话接口", body=response.text))
             data = response.json()
             if images and isinstance(data, dict) and data.get("error"):
                 raise ImagesRejected("中转站返回图片请求错误")

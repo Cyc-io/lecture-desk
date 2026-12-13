@@ -22,9 +22,19 @@ from .asr import sensevoice_model_files
 from .benchmarks import recommend_modes
 from .browser import BrowserManager
 from .content_filter import load_filter_report, restore_filtered_segment
+from .courseware import (
+    CORRECTED_TRANSCRIPT_NAME,
+    COURSEWARE_MAX_BYTES,
+    SUPPORTED_COURSEWARE_EXTENSIONS,
+    attach_courseware_to_session,
+    load_session_courseware,
+    parse_courseware_file,
+    remove_session_courseware,
+)
 from .diagnostics import DiagnosticReportExporter, EnvironmentDoctor
 from .diagnostics.report import ReportExportError
 from .engine import Engine, NoteConflictProblem, read, save
+from .errors import friendly_error, friendly_port_error
 from .exporters import (
     export_docx,
     export_markdown_course,
@@ -41,6 +51,8 @@ from .fast_media import SUPPORTED_MEDIA_EXTENSIONS, probe_media
 from .intelligence import (
     TemplateError,
     TemplateRegistry,
+    estimate_course_review,
+    generate_course_review,
     generate_rule_chapters,
     load_chapters,
     save_chapters,
@@ -55,6 +67,7 @@ from .provider import (
     APP_VERSION,
     DEFAULTS,
     Problem,
+    UsageCompletionAdapter,
     configure,
     create_provider,
     entry_url,
@@ -64,6 +77,13 @@ from .provider import (
     validate_endpoint,
 )
 from .security import ApiKeyStore, ApiKeyStoreError, get_structured_logger
+from .slide_deck import (
+    DECK_MANIFEST_NAME,
+    export_slide_deck_pdf,
+    extract_slide_deck,
+    render_slide_preview_jpeg,
+    update_slide_deck_selection,
+)
 from .stage_cache import StageCache, compute_media_fingerprint
 from .tasks import TaskCoordinator
 from .timeline import enrich_transcript_with_timeline, load_timeline
@@ -704,6 +724,36 @@ def make_server(home, port):
                 "updatedAt": chapters_data.get("updatedAt"),
                 "warnings": chapters_data.get("warnings") or [],
             }
+            cw_data = load_session_courseware(directory)
+            if cw_data:
+                item["courseware"] = {
+                    "fileName": cw_data.get("fileName"),
+                    "format": cw_data.get("format"),
+                    "pageCount": cw_data.get("pageCount"),
+                    "scope": cw_data.get("scope", "matched_only"),
+                    "matching": cw_data.get("matching"),
+                    "asrCorrection": cw_data.get("asrCorrection"),
+                    "glossaryCount": len(cw_data.get("glossary") or []),
+                    "pagesPreview": [
+                        {"pageNumber": p.get("pageNumber"), "title": p.get("title"), "hasNotes": bool(p.get("notes"))}
+                        for p in (cw_data.get("pages") or [])[:40]
+                    ],
+                }
+            else:
+                item["courseware"] = None
+            deck_file = directory / DECK_MANIFEST_NAME
+            if deck_file.is_file():
+                try:
+                    deck_meta = read(deck_file)
+                    item["slideDeckSummary"] = {
+                        "keptCount": deck_meta.get("keptCount", 0),
+                        "activeCount": deck_meta.get("activeCount", 0),
+                        "autoCrop": bool(deck_meta.get("autoCrop", False)),
+                    }
+                except Exception:
+                    item["slideDeckSummary"] = None
+            else:
+                item["slideDeckSummary"] = None
             conflict = engine.get_conflict(sid)
             if conflict:
                 item["conflict"] = {
@@ -872,7 +922,156 @@ def make_server(home, port):
             if fmt == "pdf":
                 out = export_pdf(library, data["sessionId"], exports_dir)
                 return {"format": fmt, "fileName": out.name, "downloadUrl": register_download(out, "application/pdf")}
-            raise Problem("不支持的导出格式（支持 markdown_session / markdown_course / srt / vtt / transcript_txt / transcript_md / docx / pdf）")
+            if fmt == "slides_pdf":
+                out, meta = export_slide_deck_pdf(
+                    library,
+                    data["sessionId"],
+                    exports_dir,
+                    include_notes=bool(data.get("includeNotes", False)),
+                    auto_crop=(bool(data["autoCrop"]) if "autoCrop" in data and data["autoCrop"] is not None else None),
+                    max_long_edge=int(data.get("maxLongEdge") or 1600),
+                    jpeg_quality=int(data.get("jpegQuality") or 85),
+                )
+                return {
+                    "format": fmt,
+                    "fileName": out.name,
+                    "downloadUrl": register_download(out, "application/pdf"),
+                    "meta": meta,
+                }
+            raise Problem("不支持的导出格式（支持 markdown_session / markdown_course / srt / vtt / transcript_txt / transcript_md / docx / pdf / slides_pdf）")
+
+        if action == "session/slide-deck":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            directory = engine.root / sid
+            if not (directory / "session.json").is_file():
+                raise Problem("未找到对应课程会话")
+            deck = extract_slide_deck(
+                directory,
+                auto_crop=bool(data.get("autoCrop", False)),
+                rebuild=bool(data.get("rebuild", False)),
+                max_long_edge=int(data.get("maxLongEdge") or 1600),
+                jpeg_quality=int(data.get("jpegQuality") or 85),
+            )
+            enriched_slides = [
+                {**s, "previewUrl": f"/api/slide-preview/{sid}/{s['id']}"}
+                for s in (deck.get("slides") or [])
+            ]
+            return {**deck, "slides": enriched_slides}
+
+        if action == "session/slide-deck-update":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            directory = engine.root / sid
+            if not (directory / "session.json").is_file():
+                raise Problem("未找到对应课程会话")
+            deck = update_slide_deck_selection(
+                directory,
+                removed_ids=data.get("removedIds") if isinstance(data.get("removedIds"), list) else None,
+                restore_all=bool(data.get("restoreAll", False)),
+            )
+            enriched_slides = [
+                {**s, "previewUrl": f"/api/slide-preview/{sid}/{s['id']}"}
+                for s in (deck.get("slides") or [])
+            ]
+            return {**deck, "slides": enriched_slides}
+
+        if action == "session/courseware-info":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            directory = engine.root / sid
+            if not (directory / "session.json").is_file():
+                raise Problem("未找到对应课程会话")
+            cw = load_session_courseware(directory)
+            corr_file = directory / CORRECTED_TRANSCRIPT_NAME
+            corr = read(corr_file) if corr_file.is_file() else None
+            return {"courseware": cw, "correctedTranscript": corr}
+
+        if action == "session/courseware-attach":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            directory = engine.root / sid
+            if not (directory / "session.json").is_file():
+                raise Problem("未找到对应课程会话")
+            fp = str(data.get("filePath") or "").strip()
+            if not fp:
+                raise Problem("请提供参考课件文件路径")
+            cw = attach_courseware_to_session(
+                directory,
+                fp,
+                original_name=str(data.get("fileName") or "").strip() or None,
+                scope=str(data.get("scope") or "matched_only"),
+                copy_source=True,
+            )
+            try:
+                library.scan()
+            except Exception:
+                pass
+            return {"attached": True, "sessionId": sid, "courseware": cw}
+
+        if action == "session/courseware-remove":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            directory = engine.root / sid
+            if not (directory / "session.json").is_file():
+                raise Problem("未找到对应课程会话")
+            removed = remove_session_courseware(directory)
+            return {"removed": removed, "sessionId": sid}
+
+        if action == "library/review-estimate":
+            sids = data.get("sessionIds")
+            if not isinstance(sids, list):
+                raise Problem("请提供要合并的课次 ID 列表（sessionIds）")
+            return estimate_course_review(
+                library,
+                engine.root,
+                sids,
+                model=str(engine.settings.get("model") or ""),
+                prices=engine.settings.get("notePrices"),
+                user_requirements=str(data.get("userRequirements") or ""),
+                force_refresh=bool(data.get("forceRefresh", False)),
+            )
+
+        if action == "library/review-generate":
+            sids = data.get("sessionIds")
+            if not isinstance(sids, list):
+                raise Problem("请提供要合并的课次 ID 列表（sessionIds）")
+            offline_only = bool(data.get("offlineOnly", False))
+            cfg = dict(engine.settings)
+            if not offline_only and not engine.has_ai_credentials(cfg):
+                offline_only = True
+            if offline_only:
+                return generate_course_review(
+                    library,
+                    engine.root,
+                    sids,
+                    offline_only=True,
+                    user_requirements=str(data.get("userRequirements") or ""),
+                    force_refresh=bool(data.get("forceRefresh", False)),
+                    update_existing_review_id=data.get("updateExistingReviewId"),
+                )
+            check_destination(data)
+            api_key = key_resolver_fn(cfg)
+            ai = create_provider({**cfg, "apiKey": api_key})
+            with ai.client:
+                adapter = UsageCompletionAdapter(ai)
+                return generate_course_review(
+                    library,
+                    engine.root,
+                    sids,
+                    client=adapter,
+                    model=str(cfg.get("model") or ""),
+                    prices=cfg.get("notePrices"),
+                    user_requirements=str(data.get("userRequirements") or ""),
+                    offline_only=False,
+                    force_refresh=bool(data.get("forceRefresh", False)),
+                    update_existing_review_id=data.get("updateExistingReviewId"),
+                )
 
         # --------------------------------------------------------------
         # Local Models, Storage & Environment Diagnostics
@@ -1176,6 +1375,11 @@ def make_server(home, port):
                 keep_video=data.get("keepVideo", True) is not False,
             )
 
+        if action == "storage-clean-all":
+            if coordinator.is_busy_for_cleanup():
+                raise Problem("任务运行期间不能清理缓存")
+            return engine.storage.clean_all_caches(active_session_ids=coordinator.active_session_ids())
+
         if action == "storage-clean-temp":
             if coordinator.is_busy_for_cleanup():
                 raise Problem("任务运行期间不能清理临时文件")
@@ -1369,6 +1573,19 @@ def make_server(home, port):
             if self.path.startswith("/api/media/"):
                 sid = self.path.removeprefix("/api/media/").split("?", 1)[0]
                 return self._serve_registered_media(sid, head_only=False)
+            if self.path.startswith("/api/slide-preview/"):
+                rest = self.path.removeprefix("/api/slide-preview/").split("?", 1)[0]
+                parts = rest.split("/")
+                if len(parts) != 2 or not re.fullmatch(r"[a-f0-9]{32}", parts[0]) or not re.fullmatch(r"slide-[0-9]{1,6}-[0-9]{1,16}", parts[1]):
+                    return self.reply(404, {"error": "无效的课件预览路径"})
+                base = (engine.root / parts[0]).resolve()
+                if not base.is_dir():
+                    return self.reply(404, {"error": "课程不存在"})
+                try:
+                    jpeg = render_slide_preview_jpeg(base, parts[1])
+                    return self.reply(200, jpeg, "image/jpeg")
+                except ExportError as exc:
+                    return self.reply(404, {"error": str(exc)})
             if self.path.startswith("/api/board/"):
                 rest = self.path.removeprefix("/api/board/").split("?", 1)[0]
                 parts = rest.split("/")
@@ -1423,6 +1640,69 @@ def make_server(home, port):
                 return self.reply(403, {"error": "请从本机控制台操作"})
             try:
                 size = int(self.headers.get("Content-Length", "0"))
+                if self.path == "/api/courseware-upload":
+                    if not 0 < size <= COURSEWARE_MAX_BYTES:
+                        raise Problem("参考课件文件不能为空且需不超过 64 MiB")
+                    self.connection.settimeout(60)
+                    meta = json.loads(unquote(self.headers.get("X-Courseware", "{}")))
+                    if not isinstance(meta, dict):
+                        raise Problem("课件上传参数格式错误")
+                    raw_fname = str(meta.get("fileName") or "").strip()
+                    ext = Path(raw_fname).suffix.lower() if raw_fname else ""
+                    if ext not in SUPPORTED_COURSEWARE_EXTENSIONS:
+                        raise Problem("参考课件暂支持 PDF、PPTX、TXT、Markdown（.md）格式")
+                    staging_dir = home / "courseware_staging"
+                    staging_dir.mkdir(parents=True, exist_ok=True)
+                    import uuid as _uuid
+                    dest = staging_dir / f"cw-{_uuid.uuid4().hex[:16]}{ext}"
+                    part = dest.with_suffix(dest.suffix + ".part")
+                    try:
+                        written = 0
+                        with part.open("xb") as out:
+                            while written < size:
+                                chunk = self.rfile.read(min(1024 * 1024, size - written))
+                                if not chunk:
+                                    raise Problem("课件上传中断")
+                                out.write(chunk)
+                                written += len(chunk)
+                        part.rename(dest)
+                    finally:
+                        part.unlink(missing_ok=True)
+                    target_sid = str(meta.get("sessionId") or "").strip()
+                    scope = str(meta.get("scope") or "matched_only")
+                    if target_sid:
+                        if not re.fullmatch(r"[a-f0-9]{32}", target_sid) or not (engine.root / target_sid / "session.json").is_file():
+                            dest.unlink(missing_ok=True)
+                            raise Problem("未找到目标课程会话")
+                        try:
+                            cw = attach_courseware_to_session(
+                                engine.root / target_sid,
+                                dest,
+                                original_name=raw_fname or dest.name,
+                                scope=scope,
+                                copy_source=True,
+                            )
+                        finally:
+                            dest.unlink(missing_ok=True)
+                        try:
+                            library.scan()
+                        except Exception:
+                            pass
+                        return self.reply(200, {"attached": True, "sessionId": target_sid, "courseware": cw})
+                    try:
+                        parsed = parse_courseware_file(dest, original_name=raw_fname or dest.name)
+                    except Exception:
+                        dest.unlink(missing_ok=True)
+                        raise
+                    return self.reply(200, {
+                        "staged": True,
+                        "filePath": str(dest),
+                        "fileName": parsed["fileName"],
+                        "format": parsed["format"],
+                        "pageCount": parsed["pageCount"],
+                        "glossaryCount": len(parsed.get("glossary") or []),
+                        "scope": scope,
+                    })
                 if self.path == "/api/offline-upload":
                     if not 0 < size <= VIDEO_LIMIT:
                         raise Problem("请选择非空且不超过 8 GiB 的音视频文件")
@@ -1525,8 +1805,10 @@ def make_server(home, port):
                 return self.reply(400, {"error": str(exc)})
             except (KeyError, ValueError, TypeError):
                 return self.reply(400, {"error": "参数或数据格式错误"})
-            except Exception:
-                return self.reply(500, {"error": "操作失败，请检查设备、文件权限或模型服务"})
+            except Exception as exc:
+                from .security.logging import sanitize_text
+                msg = sanitize_text(friendly_error(exc, context="操作"))
+                return self.reply(500, {"error": msg})
             self.reply(200, result)
 
     class LectureServer(ThreadingHTTPServer):
@@ -1549,7 +1831,10 @@ def make_server(home, port):
             finally:
                 _close_logger(app_logger)
 
-    server = LectureServer(("127.0.0.1", port), Handler)
+    try:
+        server = LectureServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        raise Problem(friendly_port_error(port, exc)) from None
     server.coordinator = coordinator
     server.library = library
     server.key_store = key_store
@@ -1563,7 +1848,11 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--home", type=Path, default=ROOT / "data")
     args = parser.parse_args()
-    server, engine, state = make_server(args.home, args.port)
+    try:
+        server, engine, state = make_server(args.home, args.port)
+    except Problem as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        sys.exit(1)
     shutdown = threading.Event()
     if sys.platform == "win32":
         threading.Thread(target=hotkeys, args=(server.coordinator, state, shutdown), daemon=True).start()

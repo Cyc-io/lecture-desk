@@ -38,7 +38,22 @@
 | `/api/storage-clean-cache` | POST | `{ sessionId?, cleanAudio?, cleanSlides? }` | 仅清理可再生缓存（WAV/JPG），绝不删除笔记、逐字稿与任何视频文件。 |
 | `/api/storage-set-dir` | POST | `{ videosDir }` | 验证并切换自定义视频保存目录（空字符串恢复默认 `data/videos`）。 |
 
-## 四、状态快照扩展（`POST /api/status` 与 `POST /api/library/session`）
+## 四、Phase 1 & Phase 2 扩展接口（章节、提取课件、参考课件、跨课次复习与一键清理）
 
-- `POST /api/status` 新增返回：`offlineTasks`（含每阶段真实 `status`、`progress`、`detail` 及下载速度/ETA）、`resourcePolicy`。
-- `POST /api/library/session` 新增返回：`media`（仅暴露 `streamUrl`/`fileName`/`available`/`missing`/`lastPositionSec`，不泄露本机完整路径）、`filterReport`、`stageCache`、`ocrItems`、`rawBoards`。
+| 接口 | 方法 | 请求关键字段 | 响应 / 说明 |
+| :--- | :--- | :--- | :--- |
+| `/api/session/chapters-save` / `chapters-auto` | POST | `{ sessionId, chapters? }` | 保存手动编辑章节（严格校验递增与时长）或按本地规则重新划分章节。 |
+| `/api/session/slide-deck` | POST | `{ sessionId, autoCrop?, rebuild?, maxLongEdge?, jpegQuality? }` | 复用已有 `board-*.jpg` 与 `ocr.json` 生成/加载「提取课件」（视频画面整理版）清单与预览 URL，不重复解码视频。默认 `autoCrop=false`（整帧去重）。 |
+| `/api/session/slide-deck-update` | POST | `{ sessionId, removedIds?, restoreAll? }` | 持久化用户移除/恢复的课件页面选择（不删除原始截图）。 |
+| `/api/slide-preview/<sessionId>/<slideId>` | GET | 路径参数严格正则校验 | 返回单页课件预览 JPEG（开启 `autoCrop` 时返回保守裁剪后的画面）。 |
+| `/api/library/export` (`slides_pdf` / `srt` / `vtt` / `transcript_txt` / `transcript_md`) | POST | `{ format, sessionId, includeNotes?, autoCrop?, maxLongEdge?, jpegQuality?, timeAxis? }` | `slides_pdf` 导出纯课件 PDF（`includeNotes=false`）或课件图片 + 课堂讲解 PDF（`includeNotes=true`）；同时支持 SRT/WebVTT/TXT/MD 离线导出。 |
+| `/api/courseware-upload` | POST | Body 为文件流，Header `X-Courseware` 为 URL 编码 JSON `{ fileName, sessionId?, scope? }` | 上传并校验 PDF / PPTX / TXT / Markdown 参考课件（上限 64 MiB，不执行宏/外部链接）；传 `sessionId` 直接绑定并匹配，否则暂存供新任务附加。 |
+| `/api/session/courseware-info` / `courseware-attach` / `courseware-remove` | POST | `{ sessionId, filePath?, scope? }` | 查询、绑定或移除单课参考课件；返回页码匹配时间轴与非破坏性术语纠错结果（原始 `transcript.json` 与 `transcript_corrected.json` 分离存储）。 |
+| `/api/library/review-estimate` | POST | `{ sessionIds: string[], userRequirements?, forceRefresh? }` | 生成跨课次期末复习总结前估算调用次数、Token、缓存命中数与费用（未配价格时明确返回 `costUnknownReason`）。拒绝跨课程混选。 |
+| `/api/library/review-generate` | POST | `{ sessionIds: string[], offlineOnly?, userRequirements?, updateExistingReviewId?, ... }` | 仅复用已有笔记与关联素材生成或增量更新期末复习总结，以独立 `course_review` 会话写入资料库，绝不覆盖原始课次笔记。 |
+| `/api/storage-clean-all` | POST | `{}` | 一键安全清理临时文件与非活跃课次可再生 WAV 音频缓存，绝不删除笔记、逐字稿、课件或原始音视频。 |
+
+## 五、状态快照扩展（`POST /api/status` 与 `POST /api/library/session`）
+
+- `POST /api/status` 返回：`offlineTasks`（含每阶段真实 `status`、`progress`、`detail` 及下载速度/ETA）、`resourcePolicy`。
+- `POST /api/library/session` 返回：`media`（仅暴露 `streamUrl`/`fileName`/`available`/`missing`/`lastPositionSec`，不泄露本机完整路径）、`filterReport`、`stageCache`、`ocrItems`、`rawBoards`、`chapters`、`chaptersMeta`、`courseware`、`slideDeckSummary`。

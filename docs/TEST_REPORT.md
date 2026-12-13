@@ -18,9 +18,11 @@
 | AI 笔记增强测试 | `unittest discover -s tests/intelligence` | 29 | **PASS** | 6 套内置+自定义模板、否定/排除与强调区分、来源引用与未验证引语拦截、长课分段与分层合并尾部保留、单分段重试、缓存隔离、取消、并发统计 |
 | 本地课程库测试 | `unittest tests.library.test_library` | 17 | **PASS** | 中文路径、FTS5 trigram 与无 trigram 降级搜索、连续中文与短词、标签交集、元数据持久化、版本历史与无损恢复、编辑/生成冲突、损坏库隔离重建、并发读写、回收站与二次确认永久删除 |
 | 多格式导出测试 | `unittest tests.exporters.test_exporters` | 10 | **PASS** | Markdown/Obsidian 单课与整课 ZIP、Windows 保留文件名与路径穿越拦截、Word 原生 OMML 公式与页眉页码、本机 Edge 无头离线 A4 PDF（含 KaTeX 与降级版校验） |
+| Phase 1 音视频/字幕/章节测试 | `python -X utf8 -m unittest -v tests.test_phase1_features` | 9 | **PASS** | 全格式音视频探测、纯音频自动跳过抽帧/OCR 与无 Key 离线、SRT/WebVTT/TXT/MD 导出与双时间轴、AI 附带章节提取校验与本地规则降级、Obsidian 公式规范化 |
+| Phase 2 提取课件/参考课件/复习总结/体验打磨测试 | `python -X utf8 -m unittest -v tests.test_phase2_features` | 5 | **PASS** | >8 页提取课件去重/逐步动画完整页/跨章节重现/黑屏与摄像头过滤/可选 PPT 区域裁剪/PDF 比例与体积控制；PDF/PPTX/TXT/MD 课件解析与宏/外链忽略、跳页重复匹配、原始与纠错逐字稿分离、Prompt 注入隔离与最小片段外发；跨课次复习费用预估、增量缓存复用与纯本地离线汇编；人话报错、一键清理缓存、旧版数据兼容、中文路径与 HTTP/UI 端到端验收 |
 | 实验性音频隔离冒烟 | `python -X utf8 audio_isolation_smoke.py` | 1 | **PASS** | 双 Chrome Headless 标签页 440 Hz & 880 Hz 合成音轨与 1337 Hz 干扰音隔离通过 |
 
-**合计**：**120 项自动化测试全部通过（0 失败，仅 1 项 Windows 平台条件跳过非 Windows 负向用例）**。
+**完整自动化测试合计**：**147 项自动化测试全部通过（146 passed，0 失败，1 项非 Windows 平台条件跳过）**，覆盖 `tests/intelligence` (29)、`tests/library` (17)、`tests/exporters` (10)、`tests/diagnostics` (6)、`tests/downloads` (14)、`tests/security` (14)、`tests/test_integration` (4)、`tests/test_offline_pipeline` (8)、`tests/test_offline_video` (6)、`tests/test_phase1_features` (9)、`tests/test_phase2_features` (5) 与 `smoke.py` (25)。
 
 ---
 

@@ -32,6 +32,13 @@ from .models import (
     format_timestamp,
     parse_timestamp,
 )
+from .review import (
+    REVIEW_SECTIONS,
+    REVIEW_SOURCE_TYPE,
+    PersistentReviewCache,
+    estimate_course_review,
+    generate_course_review,
+)
 from .templates import NoteTemplate, TemplateError, TemplateRegistry, builtin_templates, default_registry
 from .usage import ModelPrice, UsageSnapshot, UsageTracker, price_from_config
 
@@ -90,6 +97,9 @@ __all__ = [
     "NoteGenerator",
     "NoteTemplate",
     "OcrFragment",
+    "PersistentReviewCache",
+    "REVIEW_SECTIONS",
+    "REVIEW_SOURCE_TYPE",
     "SlideText",
     "SummaryCache",
     "TemplateError",
@@ -100,10 +110,12 @@ __all__ = [
     "builtin_templates",
     "default_registry",
     "ensure_material",
+    "estimate_course_review",
     "extract_chapters_block",
     "format_chapter_clock",
     "format_timestamp",
     "from_engine_payload",
+    "generate_course_review",
     "generate_rule_chapters",
     "load_chapters",
     "parse_and_validate_ai_chapters",

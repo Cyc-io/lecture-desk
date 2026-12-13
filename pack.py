@@ -29,7 +29,9 @@ FILES = (
     "replay_companion/browser.py",
     "replay_companion/capture.py",
     "replay_companion/content_filter.py",
+    "replay_companion/courseware.py",
     "replay_companion/engine.py",
+    "replay_companion/errors.py",
     "replay_companion/fast_media.py",
     "replay_companion/health.py",
     "replay_companion/media_registry.py",
@@ -53,6 +55,7 @@ FILES = (
     "replay_companion/security/__init__.py",
     "replay_companion/security/api_keys.py",
     "replay_companion/security/logging.py",
+    "replay_companion/slide_deck.py",
     "replay_companion/downloads/__init__.py",
     "replay_companion/downloads/model_downloader.py",
     "replay_companion/diagnostics/__init__.py",
@@ -65,6 +68,7 @@ FILES = (
     "replay_companion/intelligence/emphasis.py",
     "replay_companion/intelligence/generator.py",
     "replay_companion/intelligence/models.py",
+    "replay_companion/intelligence/review.py",
     "replay_companion/intelligence/templates.py",
     "replay_companion/intelligence/usage.py",
     "replay_companion/library/__init__.py",
@@ -84,6 +88,8 @@ FILES = (
     "docs/OFFLINE_PROCESSING_GUIDE.md",
     "docs/API_CONTRACT.md",
     "docs/PERFORMANCE_REPORT.md",
+    "docs/TEST_REPORT.md",
+    "docs/GITHUB_RELEASE_HANDOFF.md",
 )
 
 FORBIDDEN_PREFIXES = ("data/", ".venv/", "node_modules/", ".git/", "dist/", "logs/")

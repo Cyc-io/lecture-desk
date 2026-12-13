@@ -144,7 +144,11 @@ class StorageMonitor:
                         c_audio += sz
                     elif name.startswith("board-") and name.endswith(".jpg"):
                         c_slides += sz
-                    elif name in ("transcript.json", "ocr.json", "reference.txt", "filter_report.json", "chapters.json"):
+                    elif name in (
+                        "transcript.json", "transcript_corrected.json", "ocr.json",
+                        "reference.txt", "filter_report.json", "chapters.json",
+                        "courseware.json", "slide_deck.json",
+                    ):
                         c_ocr_tr += sz
                     elif name == "note.json" or p.parent.name == "versions":
                         c_notes += sz
@@ -283,6 +287,37 @@ class StorageMonitor:
                         pass
         self._last_usage_at = None
         return {"filesRemoved": removed, "bytesFreed": freed}
+
+    def clean_all_caches(self, *, active_session_ids=()):
+        """One-click safe cleanup: remove temporary files + regenerable PCM audio caches."""
+        temp_res = self.clean_temp_files(active_session_ids=active_session_ids)
+        audio_res = self.clean_regenerable_cache(
+            None,
+            clean_audio=True,
+            clean_slides=False,
+            active_session_ids=active_session_ids,
+        )
+        staging = self.data_root / "courseware_staging"
+        extra_removed = extra_freed = 0
+        if staging.is_dir() and not staging.is_symlink():
+            cutoff = time.time() - 86400
+            for p in list(staging.iterdir()):
+                if not p.is_file() or p.is_symlink():
+                    continue
+                try:
+                    if p.stat().st_mtime < cutoff:
+                        sz = _size(p)
+                        p.unlink()
+                        extra_removed += 1
+                        extra_freed += sz
+                except OSError:
+                    pass
+        return {
+            "filesRemoved": temp_res["filesRemoved"] + audio_res["filesRemoved"] + extra_removed,
+            "bytesFreed": temp_res["bytesFreed"] + audio_res["bytesFreed"] + extra_freed,
+            "tempFilesRemoved": temp_res["filesRemoved"],
+            "audioCacheRemoved": audio_res["filesRemoved"],
+        }
 
     def before_start(self):
         free = self.free_bytes()

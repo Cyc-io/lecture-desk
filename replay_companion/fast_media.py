@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from .capture import Board
+from .errors import friendly_media_error
 from .provider import Problem
 
 AUDIO_SAMPLE_RATE = 16000
@@ -498,8 +499,8 @@ def probe_media(source: Path | io.IOBase) -> dict[str, Any]:
             }
     except Problem:
         raise
-    except av.FFmpegError:
-        raise Problem("音视频容器损坏或无法解析，请检查文件完整性") from None
+    except (av.FFmpegError, OSError) as exc:
+        raise Problem(friendly_media_error(exc, stage="音视频容器探测")) from None
     finally:
         if close_after:
             stream.close()
@@ -675,8 +676,8 @@ def extract_audio_segments(
                 res.duration = round(max_seen_sec, 2)
     except Problem:
         raise
-    except av.FFmpegError:
-        raise Problem("音频轨道解码失败，请确认音视频文件未损坏且未加密") from None
+    except (av.FFmpegError, OSError) as exc:
+        raise Problem(friendly_media_error(exc, stage="音频轨道解码")) from None
     finally:
         if close_after:
             stream.close()
@@ -881,8 +882,8 @@ def extract_slides_sparse(
                     })
                     blank_start = None
                 covered_span += max(0.0, r_end - r_start)
-    except av.FFmpegError:
-        raise Problem("视频关键帧提取失败，请检查 MP4 完整性") from None
+    except (av.FFmpegError, OSError) as exc:
+        raise Problem(friendly_media_error(exc, stage="视频关键帧提取")) from None
     finally:
         if close_after:
             stream.close()

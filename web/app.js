@@ -58,6 +58,10 @@ const state = {
   status: null,
   sessions: [],
   trash: [],
+  selectedSessionIds: new Set(),
+  stagedCourseware: null,
+  currentSlideDeck: null,
+  currentReviewEstimate: null,
   showingTrash: false,
   searchField: '',
   searchQuery: '',
@@ -1259,9 +1263,23 @@ function renderLibraryList() {
       },
     }, [svgIcon('ic-star')]) : null
 
+    const canSelectForReview = !isTrash && item.source_type !== 'course_review'
+    const selectCb = canSelectForReview ? el('input', {
+      type: 'checkbox',
+      className: 'lib-select-cb',
+      title: '勾选以合并生成期末复习总结',
+      checked: state.selectedSessionIds.has(item.session_id),
+      onChange: e => {
+        if (e.target.checked) state.selectedSessionIds.add(item.session_id)
+        else state.selectedSessionIds.delete(item.session_id)
+        updateLibraryReviewBar()
+      },
+    }) : null
+
     container.append(el('div', {className: 'session-row'}, [
       el('div', {}, [
         el('div', {className: 'inline-gap'}, [
+          selectCb,
           starBtn,
           el('button', {
             className: 'session-title-link',
@@ -1269,6 +1287,7 @@ function renderLibraryList() {
             onClick: () => !isTrash && openSessionInReader(item.session_id),
           }),
           el('span', {className: `badge ${stCls}`, text: stLabel}),
+          item.source_type === 'course_review' ? el('span', {className: 'badge accent', text: '期末复习'}) : null,
           item.missing_files ? el('span', {className: 'badge err', text: '文件缺失'}) : null,
         ]),
         el('div', {className: 'session-sub'}, metaParts.map(p => el('span', {text: p}))),
@@ -1277,6 +1296,23 @@ function renderLibraryList() {
       el('div', {className: 'inline-gap'}, actions),
     ]))
   }
+  updateLibraryReviewBar()
+}
+
+function updateLibraryReviewBar() {
+  const bar = $('libReviewBar')
+  if (!bar) return
+  if (state.showingTrash) {
+    bar.hidden = true
+    return
+  }
+  const validIds = new Set(state.sessions.filter(s => s.source_type !== 'course_review').map(s => s.session_id))
+  for (const id of [...state.selectedSessionIds]) {
+    if (!validIds.has(id)) state.selectedSessionIds.delete(id)
+  }
+  const count = state.selectedSessionIds.size
+  bar.hidden = count === 0
+  if ($('libReviewCountText')) $('libReviewCountText').textContent = `已勾选 ${count} 节课次`
 }
 
 async function runFullTextSearch() {
@@ -1508,8 +1544,9 @@ function renderReader(options = {}) {
   renderReaderSlides(s)
   // Right Inspector: Emphasis
   renderReaderEmphasis(s)
-  // Right Inspector: Reference
-  $('readerReferenceBox').textContent = s.referenceText || '暂无课件/OCR 补充文字。可在「编辑 · 版本 · 导出 → 课件/OCR 补充文本」中粘贴讲义内容，或使用「完整图文模式」自动识别 PPT。'
+  // Right Inspector: Reference & Attached Courseware
+  renderReaderCourseware(s)
+  $('readerReferenceBox').textContent = s.referenceText || '暂无课件/OCR 补充文字。可上传参考课件（PDF/PPTX/TXT/MD）或在「编辑 · 版本 · 导出 → 课件/OCR 补充文本」中维护。'
   // Right Inspector: Filter report
   renderReaderFilterReport(s)
   // Local Video Player Dock
@@ -2000,6 +2037,7 @@ function renderEditor() {
   renderMarkdownSafe($('editorPreview'), mdText)
 
   $('referenceTextarea').value = s.referenceText || ''
+  renderEditorCoursewareSummary(s)
   renderVersionsList(s.versions || [])
   $('editorVerCount').textContent = String((s.versions || []).length)
   $('versionPreviewTitle').textContent = '选择左侧版本查看内容'
@@ -2660,6 +2698,43 @@ function bindEvents() {
   })
   document.addEventListener('click', e => {
     if (!$('notifPopover').hidden && !e.target.closest('.notif-wrap')) $('notifPopover').hidden = true
+    const morePop = $('topMorePopover')
+    if (morePop && !morePop.hidden && !e.target.closest('.more-wrap')) {
+      morePop.hidden = true
+      $('topMoreBtn')?.setAttribute('aria-expanded', 'false')
+    }
+  })
+
+  // Topbar "More" Menu (一键导出诊断日志 / 清理缓存 / 存储 / 体检)
+  $('topMoreBtn')?.addEventListener('click', e => {
+    e.stopPropagation()
+    const pop = $('topMorePopover')
+    if (!pop) return
+    pop.hidden = !pop.hidden
+    $('topMoreBtn').setAttribute('aria-expanded', String(!pop.hidden))
+  })
+  $('moreExportDiagBtn')?.addEventListener('click', async () => {
+    $('topMorePopover').hidden = true
+    try {
+      toast('正在打包脱敏诊断日志…')
+      const res = await api('diagnostics-export')
+      if (res.downloadUrl) triggerDownload(res.downloadUrl, res.fileName)
+      toast(`已导出脱敏诊断日志：${res.fileName}`, 'success')
+    } catch (err) { toast(err, 'error') }
+  })
+  $('moreCleanCacheBtn')?.addEventListener('click', () => {
+    $('topMorePopover').hidden = true
+    runOneClickCacheCleanup()
+  })
+  $('moreOpenStorageBtn')?.addEventListener('click', () => {
+    $('topMorePopover').hidden = true
+    navigate('settings')
+    activateSettingsTab('storage')
+  })
+  $('moreOpenDiagBtn')?.addEventListener('click', () => {
+    $('topMorePopover').hidden = true
+    navigate('settings')
+    activateSettingsTab('diagnostics')
   })
 
   // Global Search (Ctrl+K)
@@ -2863,6 +2938,11 @@ function bindEvents() {
         slides: $('offAssetSlides').checked,
         ocr: $('offAssetOcr').checked,
       },
+      ...(state.stagedCourseware ? {
+        coursewarePath: state.stagedCourseware.filePath,
+        coursewareName: state.stagedCourseware.fileName,
+        coursewareScope: $('offCoursewareScope')?.value || 'matched_only',
+      } : {}),
       ...(mode !== 'assets_only' ? destinationPayload() : {}),
     }
     try {
@@ -2876,6 +2956,7 @@ function bindEvents() {
           audioTrackKey: $('offAudioSource').value || 'auto',
           slideTrackKey: $('offSlideSource').value || 'auto',
         })
+        clearStagedCoursewareUI()
         toast(`已加入离线解析队列：《${course}》`, 'success')
         navigate('tasks')
         await pollNow()
@@ -2895,6 +2976,7 @@ function bindEvents() {
             if (!res.ok) throw new Error(body.error || '上传入队失败')
           }
           applyLocalFiles([])
+          clearStagedCoursewareUI()
           $('offLocalFileInput').value = ''
           toast('本地音视频已加入离线解析队列', 'success')
           navigate('tasks')
@@ -2926,6 +3008,7 @@ function bindEvents() {
             })
             toast(`已开始本地直读解析：《${course}》`, 'success')
           }
+          clearStagedCoursewareUI()
           navigate('tasks')
           await pollNow()
         }
@@ -3061,6 +3144,7 @@ function bindEvents() {
 
   // Storage Detail & Cleanup actions
   $('refreshStorageDetailBtn').addEventListener('click', loadStorageDetail)
+  $('cleanAllCacheBtn')?.addEventListener('click', runOneClickCacheCleanup)
   $('cleanTempFilesBtn').addEventListener('click', async () => {
     try {
       const res = await api('storage-clean-temp')
@@ -3426,7 +3510,19 @@ function bindEvents() {
   $('expTranscriptMdBtn')?.addEventListener('click', () => runBackendExport('transcript_md', {timeAxis: $('expTimeAxis')?.value || 'auto'}))
   $('expDocxBtn').addEventListener('click', () => runBackendExport('docx'))
   $('expPdfBtn').addEventListener('click', () => runBackendExport('pdf'))
+  $('expSlidesPreviewBtn')?.addEventListener('click', () => openSlideDeckModal())
+  $('expSlidesOnlyBtn')?.addEventListener('click', () => runBackendExport('slides_pdf', {
+    includeNotes: false,
+    autoCrop: Boolean($('expSlidesAutoCrop')?.checked),
+  }))
+  $('expSlidesWithNotesBtn')?.addEventListener('click', () => runBackendExport('slides_pdf', {
+    includeNotes: true,
+    autoCrop: Boolean($('expSlidesAutoCrop')?.checked),
+  }))
   $('expHtmlBtn').addEventListener('click', exportStandaloneHtml)
+
+  // Phase 2: Reference Courseware, Slide Deck Modal, Cross-Session Review Events
+  bindPhase2Events()
 
   // Settings navigation & forms
   for (const btn of qsa('#settingsSubNav .snav-item')) {
@@ -3770,6 +3866,356 @@ function activateSettingsTab(name) {
   for (const b of qsa('#settingsSubNav .snav-item')) b.classList.toggle('active', b.dataset.stab === name)
   for (const p of qsa('.stab-pane')) p.classList.toggle('active', p.id === 'stab-' + name)
   if (name === 'storage') loadStorageDetail().catch(() => {})
+}
+
+// ------------------------------------------------------------------
+// Phase 2 Helpers: Slide Deck ("提取课件"), Courseware, Cross-Session Review & Cache Cleanup
+// ------------------------------------------------------------------
+function runOneClickCacheCleanup() {
+  openConfirmModal(
+    '一键清理本地缓存？',
+    '将安全清理临时文件（.tmp/.part）与非活跃课程的可再生 WAV 音频缓存，绝不删除原始视频、逐字稿、PPT、参考课件和笔记。',
+    async () => {
+      const res = await api('storage-clean-all')
+      toast(`已清理 ${res.filesRemoved} 个缓存文件，释放 ${formatBytes(res.bytesFreed)}`, 'success')
+      if (state.view === 'settings') await loadStorageDetail().catch(() => {})
+    },
+  )
+}
+
+async function uploadCoursewareFile(file, {sessionId = null, scope = 'matched_only'} = {}) {
+  const res = await fetch('/api/courseware-upload', {
+    method: 'POST',
+    body: file,
+    headers: {
+      'X-Lecture': '1',
+      'X-Courseware': encodeURIComponent(JSON.stringify({fileName: file.name, sessionId, scope})),
+    },
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body.error || '上传参考课件失败')
+  return body
+}
+
+function renderReaderCourseware(s) {
+  const box = $('readerCoursewarePanel')
+  if (!box) return
+  box.replaceChildren()
+  const cw = s.courseware
+  if (!cw) {
+    box.append(el('div', {className: 'inline-bar'}, [
+      el('span', {className: 'hint-inline flex-1', text: '尚未附加原始参考课件（PDF / PPTX / TXT / MD）'}),
+      el('button', {
+        type: 'button',
+        className: 'btn-secondary btn-xs',
+        text: '上传课件',
+        onClick: () => $('editorCoursewareInput')?.click(),
+      }),
+    ]))
+    return
+  }
+  const match = cw.matching || {}
+  const modeLabel = match.mode === 'matched'
+    ? `已自动匹配 ${(match.matchedPages || []).length}/${cw.pageCount} 页（置信度 ${Math.round((match.matchedRatio || 0) * 100)}%）`
+    : (match.reason || '已作为普通参考资料保存')
+  const scopeLabel = cw.scope === 'local_only' ? '仅本地使用（不发给外部 API）' : '仅发送相关片段给 AI'
+  const corr = cw.asrCorrection || {}
+
+  box.append(
+    el('div', {className: 'inline-bar'}, [
+      el('strong', {text: `参考课件：${cw.fileName}`}),
+      el('span', {className: 'tag-subtle', text: `${String(cw.format || '').toUpperCase()} · ${cw.pageCount} 页`}),
+      el('button', {
+        type: 'button',
+        className: 'btn-ghost btn-xs ml-auto',
+        text: '移除',
+        onClick: async () => {
+          try {
+            await api('session/courseware-remove', {sessionId: s.session_id})
+            toast('已移除参考课件')
+            await openSessionData(s.session_id)
+            renderReader()
+          } catch (err) { toast(err, 'error') }
+        },
+      }),
+    ]),
+    el('div', {className: 'hint-text mt-4', text: `${modeLabel} · ${scopeLabel}`}),
+  )
+  if (corr.correctedCount > 0 && Array.isArray(corr.corrections)) {
+    const details = el('details', {className: 'mt-6'}, [
+      el('summary', {text: `术语辅助纠错建议（${corr.correctedCount} 处，原始逐字稿已单独保留）`}),
+      ...corr.corrections.slice(0, 8).map(c => el('div', {className: 'cw-diff-item'}, [
+        el('div', {className: 'cw-diff-raw', text: `原始：${c.rawText}`}),
+        el('div', {className: 'cw-diff-fixed', text: `纠错：${c.correctedText}`}),
+      ])),
+    ])
+    box.append(details)
+  }
+}
+
+function renderEditorCoursewareSummary(s) {
+  const box = $('editorCoursewareSummary')
+  if (!box) return
+  if (!s.courseware) {
+    box.hidden = true
+    return
+  }
+  box.hidden = false
+  const cw = s.courseware
+  const match = cw.matching || {}
+  const status = match.mode === 'matched'
+    ? `已匹配 ${(match.matchedPages || []).length}/${cw.pageCount} 页`
+    : '已降级为普通参考资料'
+  box.textContent = `已关联参考课件：${cw.fileName}（${cw.pageCount} 页，${status}，术语纠错 ${cw.asrCorrection?.correctedCount || 0} 处；原始逐字稿与纠错结果分别保留）`
+}
+
+async function openSlideDeckModal(autoCropOverride = null) {
+  const s = state.currentSession
+  if (!s) return toast('请先选择一节课程', 'warning')
+  const dlg = $('modalSlideDeck')
+  if (!dlg) return
+  const autoCrop = autoCropOverride != null
+    ? Boolean(autoCropOverride)
+    : Boolean($('expSlidesAutoCrop')?.checked)
+  if ($('deckAutoCropToggle')) $('deckAutoCropToggle').checked = autoCrop
+  $('deckStatsLabel').textContent = '正在复用高清关键帧整理课件页面…'
+  $('deckPreviewGrid').replaceChildren()
+  if (!dlg.open) dlg.showModal()
+  try {
+    const deck = await api('session/slide-deck', {sessionId: s.session_id, autoCrop})
+    state.currentSlideDeck = deck
+    renderSlideDeckModal(deck)
+  } catch (err) {
+    $('deckStatsLabel').textContent = err.message || '整理课件失败'
+    toast(err, 'error')
+  }
+}
+
+function renderSlideDeckModal(deck) {
+  const grid = $('deckPreviewGrid')
+  grid.replaceChildren()
+  const st = deck.stats || {}
+  $('deckStatsLabel').textContent = `共保留 ${deck.activeCount}/${deck.keptCount} 页（原帧 ${st.sourceFrames || 0} 张 · 去重 ${st.skippedDuplicate || 0} · 动画合并 ${st.progressiveMerged || 0} · 过滤黑屏/摄像头 ${(st.skippedBlank || 0) + (st.skippedWebcam || 0)}）`
+  const slides = deck.slides || []
+  if (!slides.length) {
+    grid.append(el('p', {className: 'muted-empty', text: '该课程暂无可用 PPT 关键帧（请使用「完整图文模式」或录制模式提取关键帧）。'}))
+    return
+  }
+  slides.forEach((slide, idx) => {
+    const isRemoved = Boolean(slide.removed)
+    const tags = [
+      `第 ${idx + 1} 页 · ${slide.timeLabel || ''}`,
+      slide.chapterTitle ? slide.chapterTitle : null,
+      slide.revisit ? '跨章节重现' : null,
+      slide.cropped ? '已裁剪PPT区域' : null,
+    ].filter(Boolean).join(' · ')
+    const imgUrl = `${slide.previewUrl}?t=${Date.now()}`
+    const card = el('div', {className: `deck-card ${isRemoved ? 'removed' : ''}`}, [
+      el('img', {
+        src: imgUrl,
+        alt: tags,
+        loading: 'lazy',
+        onClick: () => openLightbox(imgUrl, tags),
+      }),
+      el('div', {className: 'deck-card-meta'}, [
+        el('strong', {text: `第 ${idx + 1} 页 · ${slide.timeLabel || ''}`}),
+        slide.chapterTitle ? el('span', {className: 'hint-inline', text: slide.chapterTitle}) : null,
+        slide.ocrSnippet ? el('span', {className: 'hint-inline', text: slide.ocrSnippet.slice(0, 60)}) : null,
+        el('div', {className: 'inline-bar mt-4'}, [
+          slide.revisit ? el('span', {className: 'tag-subtle', text: '重现'}) : null,
+          el('button', {
+            type: 'button',
+            className: isRemoved ? 'btn-secondary btn-xs ml-auto' : 'btn-ghost btn-xs ml-auto',
+            text: isRemoved ? '恢复此页' : '移除此页',
+            onClick: async () => {
+              const nextRemoved = new Set(slides.filter(x => x.removed).map(x => x.id))
+              if (isRemoved) nextRemoved.delete(slide.id)
+              else nextRemoved.add(slide.id)
+              try {
+                const updated = await api('session/slide-deck-update', {
+                  sessionId: state.currentSession.session_id,
+                  removedIds: [...nextRemoved],
+                })
+                state.currentSlideDeck = updated
+                renderSlideDeckModal(updated)
+              } catch (err) { toast(err, 'error') }
+            },
+          }),
+        ]),
+      ]),
+    ])
+    grid.append(card)
+  })
+}
+
+async function openCourseReviewModal() {
+  const sids = [...state.selectedSessionIds]
+  if (!sids.length) return toast('请先在课程资料库勾选同一门课程的课次', 'warning')
+  const dlg = $('modalCourseReview')
+  if (!dlg) return
+  $('reviewEstimateBox').textContent = '正在统计已选课次与预计调用量…'
+  $('reviewSessionsList').replaceChildren()
+  $('reviewReuseRow').hidden = true
+  state.currentReviewEstimate = null
+  dlg.showModal()
+  try {
+    const est = await api('library/review-estimate', {
+      sessionIds: sids,
+      userRequirements: $('reviewUserReq')?.value.trim() || '',
+    })
+    state.currentReviewEstimate = est
+    $('reviewModalTitle').textContent = `生成《${est.course}》期末复习总结`
+    const costText = est.estimatedCost != null
+      ? `预计费用约 ${est.estimatedCost} ${est.currency || 'CNY'}`
+      : (est.costUnknownReason || '费用无法估算')
+    $('reviewEstimateBox').textContent =
+      `已选 ${est.sessionCount} 节课（命中增量缓存 ${est.cachedSessions} 节，新增整理 ${est.newSessions} 节）· ` +
+      `预计调用 ${est.estimatedRequests} 次请求（约 ${est.estimatedTotalTokens} tokens）· ${costText}`
+    $('reviewSessionsList').replaceChildren(
+      ...(est.sessions || []).map(item => el('span', {
+        className: 'file-chip',
+        text: `${item.label}${item.cached ? ' · 复用缓存' : ''}`,
+      })),
+    )
+    if (est.canReusePreviousReview && est.previousReviewSessionId) {
+      $('reviewReuseRow').hidden = false
+      $('reviewUpdatePrevCheck').checked = true
+    }
+  } catch (err) {
+    $('reviewEstimateBox').textContent = err.message || '估算失败'
+    toast(err, 'error')
+  }
+}
+
+async function runCourseReviewGeneration(offlineOnly) {
+  const sids = [...state.selectedSessionIds]
+  if (!sids.length) return
+  const est = state.currentReviewEstimate
+  const updatePrevId = (est?.canReusePreviousReview && $('reviewUpdatePrevCheck')?.checked)
+    ? est.previousReviewSessionId
+    : null
+  const btnAi = $('reviewRunAiBtn')
+  const btnOff = $('reviewRunOfflineBtn')
+  btnAi.disabled = true
+  btnOff.disabled = true
+  try {
+    toast(offlineOnly ? '正在本地汇编期末复习资料…' : '正在生成跨课次期末复习总结…')
+    const res = await api('library/review-generate', {
+      sessionIds: sids,
+      offlineOnly,
+      userRequirements: $('reviewUserReq')?.value.trim() || '',
+      updateExistingReviewId: updatePrevId,
+      ...(offlineOnly ? {} : destinationPayload()),
+    })
+    $('modalCourseReview').close()
+    state.selectedSessionIds.clear()
+    await refreshLibrary()
+    toast(`复习总结已生成：《${res.course}》（复用缓存 ${res.reusedSessions} 节）`, 'success')
+    await openSessionInReader(res.sessionId)
+  } catch (err) {
+    toast(err, 'error')
+  } finally {
+    btnAi.disabled = false
+    btnOff.disabled = false
+  }
+}
+
+function clearStagedCoursewareUI() {
+  state.stagedCourseware = null
+  if ($('offCoursewareStatus')) {
+    $('offCoursewareStatus').textContent = '支持 PDF / PPTX / TXT / Markdown，辅助页码匹配与专业术语纠错（纯音频也可用）'
+  }
+  if ($('offClearCoursewareBtn')) $('offClearCoursewareBtn').hidden = true
+}
+
+function bindPhase2Events() {
+  // Workbench: Optional Reference Courseware attachment
+  $('offPickCoursewareBtn')?.addEventListener('click', () => $('offCoursewareInput')?.click())
+  $('offCoursewareInput')?.addEventListener('change', async e => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    $('offCoursewareStatus').textContent = `正在解析参考课件 ${file.name}…`
+    try {
+      const scope = $('offCoursewareScope')?.value || 'matched_only'
+      const res = await uploadCoursewareFile(file, {scope})
+      state.stagedCourseware = res
+      $('offCoursewareStatus').textContent = `已附加参考课件：${res.fileName}（${res.pageCount} 页 · 术语 ${res.glossaryCount} 个）`
+      $('offClearCoursewareBtn').hidden = false
+      toast(`参考课件已就绪：${res.fileName}`, 'success')
+    } catch (err) {
+      state.stagedCourseware = null
+      $('offCoursewareStatus').textContent = '支持 PDF / PPTX / TXT / Markdown，辅助页码匹配与专业术语纠错（纯音频也可用）'
+      $('offClearCoursewareBtn').hidden = true
+      toast(err, 'error')
+    } finally {
+      e.target.value = ''
+    }
+  })
+  $('offClearCoursewareBtn')?.addEventListener('click', clearStagedCoursewareUI)
+
+  // Editor & Reader: attach reference courseware to an existing session
+  $('editorAttachCoursewareBtn')?.addEventListener('click', () => $('editorCoursewareInput')?.click())
+  $('editorCoursewareInput')?.addEventListener('change', async e => {
+    const file = e.target.files?.[0]
+    const s = state.currentSession
+    if (!file || !s) return
+    try {
+      toast(`正在上传并匹配参考课件：${file.name}…`)
+      await uploadCoursewareFile(file, {sessionId: s.session_id, scope: 'matched_only'})
+      toast(`参考课件已关联并完成页码/术语匹配`, 'success')
+      await openSessionData(s.session_id)
+      renderReader()
+      renderEditor()
+    } catch (err) { toast(err, 'error') }
+    finally { e.target.value = '' }
+  })
+
+  // Reader & Slide Deck Modal ("提取课件")
+  $('readerOpenSlideDeckBtn')?.addEventListener('click', () => openSlideDeckModal())
+  $('deckAutoCropToggle')?.addEventListener('change', e => {
+    if ($('expSlidesAutoCrop')) $('expSlidesAutoCrop').checked = e.target.checked
+    openSlideDeckModal(e.target.checked)
+  })
+  $('deckRestoreAllBtn')?.addEventListener('click', async () => {
+    if (!state.currentSession) return
+    try {
+      const updated = await api('session/slide-deck-update', {
+        sessionId: state.currentSession.session_id,
+        restoreAll: true,
+      })
+      state.currentSlideDeck = updated
+      renderSlideDeckModal(updated)
+      toast('已恢复全部课件页面', 'success')
+    } catch (err) { toast(err, 'error') }
+  })
+  $('deckExportOnlyBtn')?.addEventListener('click', async () => {
+    const autoCrop = Boolean($('deckAutoCropToggle')?.checked)
+    await runBackendExport('slides_pdf', {includeNotes: false, autoCrop})
+  })
+  $('deckExportWithNotesBtn')?.addEventListener('click', async () => {
+    const autoCrop = Boolean($('deckAutoCropToggle')?.checked)
+    await runBackendExport('slides_pdf', {includeNotes: true, autoCrop})
+  })
+
+  // Library: Multi-select & Cross-Session Final Review ("生成复习总结")
+  $('libSelectSameCourseBtn')?.addEventListener('click', () => {
+    const firstId = [...state.selectedSessionIds][0]
+    const first = state.sessions.find(x => x.session_id === firstId)
+    if (!first) return
+    for (const s of state.sessions) {
+      if (s.source_type !== 'course_review' && s.course === first.course) {
+        state.selectedSessionIds.add(s.session_id)
+      }
+    }
+    renderLibraryList()
+  })
+  $('libClearSelectBtn')?.addEventListener('click', () => {
+    state.selectedSessionIds.clear()
+    renderLibraryList()
+  })
+  $('libGenReviewBtn')?.addEventListener('click', openCourseReviewModal)
+  $('reviewRunAiBtn')?.addEventListener('click', () => runCourseReviewGeneration(false))
+  $('reviewRunOfflineBtn')?.addEventListener('click', () => runCourseReviewGeneration(true))
 }
 
 async function boot() {

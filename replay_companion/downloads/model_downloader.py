@@ -426,6 +426,8 @@ class ModelDownloader:
                 part.unlink(missing_ok=True)
                 metadata.unlink(missing_ok=True)
             reason = ", ".join(errors[-4:]) or "unknown"
+            if any("Timeout" in e for e in errors):
+                raise DownloadError(f"语音模型下载超时（{reason}）：网络连接缓慢，请点击「继续」断点续传或使用离线导入。")
             raise DownloadError(f"模型文件下载或校验失败；已尝试配置源并重试（{reason}）。")
 
     def import_file(self, source_path: str | os.PathLike[str], spec: DownloadSpec) -> DownloadResult:

@@ -223,6 +223,20 @@
               </div>
             </div>
           </div>
+          <div class="more-wrap">
+            <button class="pill-btn" id="topMoreBtn" title="更多工具与诊断日志" aria-haspopup="true" aria-expanded="false">
+              <span>更多</span>
+            </button>
+            <div class="popover more-popover" id="topMorePopover" hidden>
+              <div class="popover-head"><strong>快捷工具</strong></div>
+              <div class="more-menu-list">
+                <button type="button" class="more-menu-item" id="moreExportDiagBtn">一键导出诊断日志 (.zip)</button>
+                <button type="button" class="more-menu-item" id="moreCleanCacheBtn">一键清理本地缓存</button>
+                <button type="button" class="more-menu-item" id="moreOpenStorageBtn">打开存储空间管理</button>
+                <button type="button" class="more-menu-item" id="moreOpenDiagBtn">运行环境体检</button>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -372,6 +386,18 @@
               <label class="checkbox-label compact"><input type="checkbox" id="offAssetTranscript" checked> 本地逐字稿</label>
               <label class="checkbox-label compact"><input type="checkbox" id="offAssetSlides" checked> PPT 关键帧</label>
               <label class="checkbox-label compact"><input type="checkbox" id="offAssetOcr"> 本地 OCR</label>
+            </div>
+
+            <!-- Optional Reference Courseware Attachment (Phase 2) -->
+            <div class="courseware-bar mt-10" id="offCoursewareBar">
+              <input id="offCoursewareInput" type="file" accept=".pdf,.pptx,.txt,.md,.markdown" hidden>
+              <button type="button" class="btn-secondary btn-sm" id="offPickCoursewareBtn">添加参考课件（可选）</button>
+              <span class="hint-inline flex-1" id="offCoursewareStatus">支持 PDF / PPTX / TXT / Markdown，辅助页码匹配与专业术语纠错（纯音频也可用）</span>
+              <select id="offCoursewareScope" class="input-sm" aria-label="课件发送范围" title="默认仅发送与课堂匹配的相关片段，不上传整份课件">
+                <option value="matched_only" selected>仅发送相关片段给 AI（默认）</option>
+                <option value="local_only">仅本地匹配（不发给外部 API）</option>
+              </select>
+              <button type="button" class="btn-ghost btn-sm" id="offClearCoursewareBtn" hidden>移除</button>
             </div>
 
             <!-- Collapsible Advanced Options -->
@@ -805,9 +831,18 @@
             <div class="panel-head">
               <div>
                 <h2 id="libListHeading">全部课程资料</h2>
-                <p class="panel-desc" id="libListDesc">本地 SQLite FTS5 索引管理，原始录音与 JSON 资料始终保留在 data/notes/。</p>
+                <p class="panel-desc" id="libListDesc">本地 SQLite FTS5 索引管理，原始录音与 JSON 资料始终保留在 data/notes/。可勾选同一门课程多节课次生成期末复习总结。</p>
               </div>
               <span class="hint-inline" id="libTotalLabel">0 节课程</span>
+            </div>
+            <div class="review-select-bar mt-10" id="libReviewBar" hidden>
+              <strong id="libReviewCountText">已勾选 0 节课次</strong>
+              <button type="button" class="btn-ghost btn-sm" id="libSelectSameCourseBtn">勾选同课全部</button>
+              <button type="button" class="btn-ghost btn-sm" id="libClearSelectBtn">清空勾选</button>
+              <button type="button" class="btn-primary btn-sm ml-auto" id="libGenReviewBtn">
+                <svg class="icon"><use href="#ic-spark"/></svg>
+                <span>生成复习总结</span>
+              </button>
             </div>
             <div id="libSessionList" class="session-table">
               <p class="muted-empty">暂无课程记录。</p>
@@ -938,12 +973,17 @@
                   <div id="readerTranscriptList" class="transcript-list"></div>
                 </div>
                 <div class="inspector-pane" id="ipane-slides">
+                  <div class="inline-bar mb-8">
+                    <span class="hint-inline">视频画面整理版 · 可筛选导出 PDF</span>
+                    <button type="button" class="btn-secondary btn-xs ml-auto" id="readerOpenSlideDeckBtn">提取课件</button>
+                  </div>
                   <div id="readerSlidesList" class="slides-grid"></div>
                 </div>
                 <div class="inspector-pane" id="ipane-emphasis">
                   <div id="readerEmphasisList" class="emphasis-list"></div>
                 </div>
                 <div class="inspector-pane" id="ipane-reference">
+                  <div id="readerCoursewarePanel" class="cw-inspector-box mb-8"></div>
                   <div id="readerReferenceBox" class="reference-view"></div>
                 </div>
                 <div class="inspector-pane" id="ipane-filter">
@@ -1035,11 +1075,16 @@
               <div class="panel">
                 <div class="panel-head">
                   <div>
-                    <h3>课件文字与补充资料（reference.txt）</h3>
-                    <p class="panel-desc">保存后立即纳入本地全文搜索，并在下次 AI 生成笔记时作为课件参考来源。当前版本暂未内置自动本地截图 OCR 引擎，可在此粘贴课件讲义或开启视觉模型识图。</p>
+                    <h3>原始参考课件与补充文本（reference.txt）</h3>
+                    <p class="panel-desc">支持上传 PDF / PPTX / TXT / Markdown 参考课件以自动匹配页码与辅助术语纠错（原始逐字稿与纠错结果分别保留）；下方也可手工维护课件或 OCR 补充文本并纳入本地全文搜索。</p>
                   </div>
-                  <button class="btn-primary btn-sm" id="saveReferenceBtn">保存补充文本</button>
+                  <div class="inline-gap">
+                    <input id="editorCoursewareInput" type="file" accept=".pdf,.pptx,.txt,.md,.markdown" hidden>
+                    <button type="button" class="btn-secondary btn-sm" id="editorAttachCoursewareBtn">上传参考课件</button>
+                    <button class="btn-primary btn-sm" id="saveReferenceBtn">保存补充文本</button>
+                  </div>
                 </div>
+                <div id="editorCoursewareSummary" class="info-callout mt-10" hidden></div>
                 <textarea id="referenceTextarea" class="ref-textarea mt-12" placeholder="粘贴本节课 PPT 文字、讲义大纲或补充公式说明…"></textarea>
               </div>
             </div>
@@ -1105,6 +1150,20 @@
                   </div>
                   <p class="panel-desc">使用本机无头浏览器隔离配置离线渲染 KaTeX 公式与图片并打印为 A4 PDF，全程不上传任何资料。</p>
                   <div class="mt-12"><button class="btn-primary btn-sm" id="expPdfBtn">导出 A4 PDF</button></div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>提取课件（视频画面整理版）</strong>
+                    <span class="tag-subtle">.pdf · 复用高清关键帧</span>
+                  </div>
+                  <p class="panel-desc">自动去重、保留逐步动画完整页与板书批注，不拉伸比例并控制 PDF 体积；明确为视频画面整理版，不由 AI 凭空补全。</p>
+                  <label class="checkbox-label mt-8"><input type="checkbox" id="expSlidesAutoCrop"> 自动识别与裁剪 PPT 区域（关闭时默认整帧去重，防误裁公式）</label>
+                  <div class="inline-gap mt-12" style="flex-wrap:wrap">
+                    <button type="button" class="btn-secondary btn-sm" id="expSlidesPreviewBtn">预览与筛选页面</button>
+                    <button type="button" class="btn-primary btn-sm" id="expSlidesOnlyBtn">导出纯课件 PDF</button>
+                    <button type="button" class="btn-secondary btn-sm" id="expSlidesWithNotesBtn">导出课件 + 课堂讲解 PDF</button>
+                  </div>
                 </div>
 
                 <div class="panel export-card">
@@ -1333,8 +1392,9 @@
                     </div>
                     <div class="inline-gap">
                       <button class="btn-secondary btn-sm" id="refreshStorageDetailBtn">刷新统计</button>
-                      <button class="btn-secondary btn-sm" id="cleanTempFilesBtn">清理临时文件</button>
-                      <button class="btn-secondary btn-sm" id="cleanAudioCacheBtn">清理可再生音频缓存</button>
+                      <button class="btn-primary btn-sm" id="cleanAllCacheBtn">一键清理缓存</button>
+                      <button class="btn-secondary btn-sm" id="cleanTempFilesBtn">仅清临时文件</button>
+                      <button class="btn-secondary btn-sm" id="cleanAudioCacheBtn">仅清音频缓存</button>
                       <button class="btn-secondary btn-sm" id="previewCleanupBtn">预览模型缓存清理</button>
                     </div>
                   </div>
@@ -1597,6 +1657,57 @@
     </div>
     <div class="lightbox-body">
       <img id="lightboxImg" alt="PPT 关键帧大图">
+    </div>
+  </dialog>
+
+  <!-- MODAL 7: Slide Deck Preview & Curation (提取课件) -->
+  <dialog id="modalSlideDeck" class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h3>提取课件（视频画面整理版）</h3>
+        <p class="panel-desc">复用已提取高清关键帧自动去重与筛选，不宣称恢复原始可编辑 PPT；点击任意页面可移除或恢复。</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-modal="modalSlideDeck"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div class="inline-bar mb-8" style="flex-wrap:wrap">
+        <span class="hint-inline" id="deckStatsLabel">正在整理课件页面…</span>
+        <label class="checkbox-label compact ml-auto"><input type="checkbox" id="deckAutoCropToggle"> 自动识别与裁剪 PPT 区域（默认整帧去重）</label>
+        <button type="button" class="btn-ghost btn-sm" id="deckRestoreAllBtn">恢复全部页面</button>
+      </div>
+      <div id="deckPreviewGrid" class="deck-grid"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" data-close-modal="modalSlideDeck">关闭</button>
+      <button type="button" class="btn-secondary" id="deckExportWithNotesBtn">导出课件 + 课堂讲解 PDF</button>
+      <button type="button" class="btn-primary" id="deckExportOnlyBtn">导出纯课件 PDF</button>
+    </div>
+  </dialog>
+
+  <!-- MODAL 8: Cross-Session Final Review Generator (生成复习总结) -->
+  <dialog id="modalCourseReview" class="modal modal-lg">
+    <div class="modal-head">
+      <div>
+        <h3 id="reviewModalTitle">生成跨课次期末复习总结</h3>
+        <p class="panel-desc">仅复用已有笔记与关联素材，不重下视频、不重跑语音转写或 OCR，绝不覆盖原始课堂笔记。</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-modal="modalCourseReview"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <div id="reviewEstimateBox" class="info-callout">正在估算调用量与费用…</div>
+      <div id="reviewSessionsList" class="file-chip-list mt-10"></div>
+      <div class="field mt-12">
+        <label for="reviewUserReq">补充复习重点要求（可选）</label>
+        <input id="reviewUserReq" maxlength="500" placeholder="例如：重点整理计算题公式与易错概念辨析">
+      </div>
+      <div class="inline-bar mt-10" id="reviewReuseRow" hidden>
+        <label class="checkbox-label compact"><input type="checkbox" id="reviewUpdatePrevCheck" checked> 增量更新已有复习总结（保留原历史版本并复用未变动课次缓存）</label>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" data-close-modal="modalCourseReview">取消</button>
+      <button type="button" class="btn-secondary" id="reviewRunOfflineBtn">仅本地离线汇编</button>
+      <button type="button" class="btn-primary" id="reviewRunAiBtn">开始生成复习总结</button>
     </div>
   </dialog>
 </body>
