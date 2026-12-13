@@ -286,6 +286,13 @@ def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
         dll.unlink(missing_ok=True)
         print(f"Stripped unused OpenCV FFmpeg DLL: {dll.name}", flush=True)
 
+    # Strip Windows SDK UCRT API-set forwarders/ucrtbase if picked up from build hosts
+    # (Windows 10/11 ships UCRT as an OS component in System32; keep reviewed inventory exact)
+    for pattern in ("api-ms-win-*.dll", "ucrtbase.dll"):
+        for dll in sorted((bundle_dir / "_internal").glob(pattern)):
+            dll.unlink(missing_ok=True)
+            print(f"Stripped host OS UCRT DLL: {dll.name}", flush=True)
+
     # Copy LICENSE, THIRD_PARTY_NOTICES, and bundled package license texts for top-level visibility
     shutil.copy2(ROOT / "LICENSE", bundle_dir / "LICENSE")
     if notices.is_file():
