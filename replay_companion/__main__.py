@@ -2038,7 +2038,19 @@ def _smoke_boot_check(home: Path) -> int:
         server.server_close()
 
 
+def _configure_utf8_stdio() -> None:
+    """Use UTF-8 console output with replacement so non-UTF-8 Windows locales never crash on Chinese logs."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="LectureDesk", description="Lecture Desk 本地优先课堂实录工作台")
     parser.add_argument("--headless", action="store_true", help="do not open browser")
     parser.add_argument("--port", type=int, default=0)
