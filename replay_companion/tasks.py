@@ -78,6 +78,8 @@ class TaskCoordinator:
         self._isolated: dict[str, _IsolatedTask] = {}
         self._recent_isolated: list[dict[str, Any]] = []
         self._gen_tasks: dict[str, dict[str, Any]] = {}
+        self._gen_tokens: dict[str, CancellationToken] = {}
+        self._gen_tokens_by_session: dict[str, CancellationToken] = {}
         self._download_lock = threading.RLock()
         self._download_control: Optional[DownloadControl] = None
         self._download_thread: Optional[threading.Thread] = None
@@ -428,6 +430,8 @@ class TaskCoordinator:
         force_refresh: bool = False,
         direct_video: bool = False,
         direct_video_confirmed: bool = False,
+        direct_video_consent: Optional[dict[str, Any]] = None,
+        require_consent_binding: bool = False,
     ) -> dict[str, Any]:
         if self.engine.capture or self.engine.generation.locked():
             raise Problem("正在录制或已有笔记生成任务运行中，请稍后重试")
@@ -437,6 +441,8 @@ class TaskCoordinator:
                 raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
             if direct_video_confirmed is not True:
                 raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
+            if require_consent_binding and not isinstance(direct_video_consent, dict):
+                raise Problem("缺少与实际文件和目标地址绑定的逐任务上传授权凭据，已拒绝上传（本地视频未离开本机）。")
         task_id = uuid.uuid4().hex
         token = CancellationToken()
         tpl_id = template_id or effective_cfg.get("noteTemplate", "standard")
@@ -459,6 +465,8 @@ class TaskCoordinator:
         }
         with self._lock:
             self._gen_tasks[task_id] = record
+            self._gen_tokens[task_id] = token
+            self._gen_tokens_by_session[session_id] = token
             # Keep last 20 entries
             if len(self._gen_tasks) > 20:
                 oldest = next(iter(self._gen_tasks))
@@ -480,7 +488,7 @@ class TaskCoordinator:
                 note = self.engine.generate(
                     course,
                     session_id,
-                    config=config,
+                    config=effective_cfg,
                     template_id=template_id,
                     chunk_strategy=chunk_strategy,
                     user_requirements=user_requirements,
@@ -491,6 +499,8 @@ class TaskCoordinator:
                     force_refresh=force_refresh,
                     direct_video=direct_video,
                     direct_video_confirmed=direct_video_confirmed,
+                    direct_video_consent=direct_video_consent,
+                    require_consent_binding=require_consent_binding,
                 )
                 intel = note.get("intelligence") or {}
                 with self._lock:
@@ -531,9 +541,41 @@ class TaskCoordinator:
                         "error": "生成笔记时发生意外错误，请检查网络、模型服务和日志",
                         "updatedAt": datetime.now().astimezone().isoformat(),
                     })
+            finally:
+                with self._lock:
+                    self._gen_tokens.pop(task_id, None)
+                    if self._gen_tokens_by_session.get(session_id) is token:
+                        self._gen_tokens_by_session.pop(session_id, None)
 
         threading.Thread(target=worker, daemon=True).start()
         return dict(record)
+
+    def cancel_generation_task(self, session_id: Optional[str] = None) -> dict[str, Any]:
+        """Cancel an active or just-queued generation task cleanly without startup race."""
+        cancelled_any = False
+        matched_task_id = None
+        matched_sid = session_id
+        with self._lock:
+            if session_id:
+                tok = self._gen_tokens_by_session.get(session_id)
+                if tok is not None:
+                    tok.cancel()
+                    cancelled_any = True
+            else:
+                for tid, tok in list(self._gen_tokens.items()):
+                    tok.cancel()
+                    cancelled_any = True
+                    matched_task_id = tid
+                    rec = self._gen_tasks.get(tid)
+                    if rec:
+                        matched_sid = rec.get("sessionId")
+        try:
+            res = self.engine.cancel_generation(session_id)
+            return res
+        except Problem:
+            if cancelled_any:
+                return {"cancelled": True, "taskId": matched_task_id, "sessionId": matched_sid}
+            raise
 
     def list_generation_tasks(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -735,6 +777,9 @@ class TaskCoordinator:
             for item in raw[-30:]:
                 if not isinstance(item, dict) or not item.get("taskId"):
                     continue
+                if isinstance(item.get("params"), dict):
+                    for transient_key in ("directVideoConfirmed", "directVideoConsent", "requireConsentBinding"):
+                        item["params"].pop(transient_key, None)
                 if item.get("status") in ("queued", "running", "paused"):
                     item["status"] = "interrupted"
                     item["error"] = "上次运行异常退出，点击「重试」可从最近完成阶段继续"
@@ -743,7 +788,10 @@ class TaskCoordinator:
             pass
 
     def _persist_queue(self) -> None:
-        secret_keys = {"apikey", "api_key", "key", "authorization", "cookie", "token", "secret"}
+        secret_keys = {
+            "apikey", "api_key", "key", "authorization", "cookie", "token", "secret",
+            "directvideoconfirmed", "directvideoconsent", "requireconsentbinding",
+        }
         with self._lock:
             items = []
             for item in list(self._offline_tasks.values())[-30:]:
@@ -793,10 +841,15 @@ class TaskCoordinator:
                 raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
             if params.get("directVideoConfirmed") is not True:
                 raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
+            if params.get("requireConsentBinding") and not isinstance(params.get("directVideoConsent"), dict):
+                raise Problem("缺少与实际文件和目标地址绑定的逐任务上传授权凭据，已拒绝上传（本地视频未离开本机）。")
             if source_kind == "cloud":
                 raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM）。")
             if mode == "assets_only":
                 raise Problem("「仅保存素材模式」不会调用外部模型；如需直接视频理解请切换非纯素材模式。")
+            raw_ranges = params.get("timeRanges")
+            if (isinstance(raw_ranges, str) and raw_ranges.strip()) or (isinstance(raw_ranges, list) and len(raw_ranges) > 0):
+                raise Problem("GPT-6.3 Astra 直接视频理解会上传完整本地视频文件，暂不支持「自定义处理时间段」裁剪；请清空时间段后再确认，或改用原有本地离线解析模式。")
         course = course_name(params.get("course") or "离线课程")
         task_id = uuid.uuid4().hex
         sid = params.get("sessionId") if (isinstance(params.get("sessionId"), str) and len(params.get("sessionId")) == 32) else uuid.uuid4().hex
@@ -809,6 +862,9 @@ class TaskCoordinator:
             if str(k).lower() not in {"apikey", "api_key", "key", "authorization", "cookie", "token"}
         }
         stored_params.update({"course": course, "mode": mode, "sourceKind": source_kind, "sessionId": sid})
+        if direct_video:
+            stored_params["confirmedBaseURL"] = str(self.engine.settings.get("baseURL") or "").strip().rstrip("/")
+            stored_params["confirmedModel"] = str(self.engine.settings.get("model") or "").strip()
 
         assets_opts = stored_params.get("assets") or {}
         want_slides = (mode == "full_multimedia") or (mode == "assets_only" and bool(assets_opts.get("slides", True)))
@@ -983,13 +1039,42 @@ class TaskCoordinator:
                 record["updatedAt"] = datetime.now().astimezone().isoformat()
             return self._public_offline_task(record)
 
-    def retry_offline_task(self, task_id: str, *, asr_fn=None, ocr_fn=None, note_fn=None) -> dict[str, Any]:
+    def is_offline_task_direct_video(self, task_id: str) -> bool:
+        with self._lock:
+            record = self._offline_tasks.get(task_id)
+            return bool(record and isinstance(record.get("params"), dict) and record["params"].get("directVideo") is True)
+
+    def retry_offline_task(
+        self,
+        task_id: str,
+        *,
+        asr_fn=None,
+        ocr_fn=None,
+        note_fn=None,
+        direct_video_confirmed: bool = False,
+        direct_video_consent: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         with self._lock:
             record = self._offline_tasks.get(task_id)
             if not record:
                 raise Problem("未找到指定的离线任务")
             if record["status"] in ("queued", "running", "paused"):
                 raise Problem("任务正在运行中，无需重试")
+            params = record.get("params") or {}
+            if params.get("directVideo") is True:
+                if self.engine.settings.get("astraDirectVideo") is not True:
+                    raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置，无法重试直传任务。")
+                if direct_video_confirmed is not True or not isinstance(direct_video_consent, dict):
+                    raise Problem("GPT-6.3 Astra 直接视频任务不允许免确认断点重试；请在工作台或阅读器重新逐任务确认上传范围与目标地址。")
+                cur_url = str(self.engine.settings.get("baseURL") or "").strip().rstrip("/")
+                cur_model = str(self.engine.settings.get("model") or "").strip()
+                if str(direct_video_consent.get("baseURL") or "").strip().rstrip("/") != cur_url or str(direct_video_consent.get("model") or "").strip() != cur_model:
+                    raise Problem("重试确认的上传目的地或模型与当前配置不一致，请刷新后重新确认。")
+                params["directVideoConfirmed"] = True
+                params["directVideoConsent"] = dict(direct_video_consent)
+                params["requireConsentBinding"] = True
+                params["confirmedBaseURL"] = cur_url
+                params["confirmedModel"] = cur_model
             cancel_ev = threading.Event()
             pause_ev = threading.Event()
             pause_ev.set()

@@ -24,7 +24,8 @@
 10. `feat(phase2)`: 完成提取课件 PDF、参考课件辅助理解、跨课次期末复习总结与发布前体验打磨并冻结功能范围
 
 ### 交给 Codex / 发布流程做最终验收的注意事项
-- 确认 `git status` 干净，且 `pack.py` 生成的 `dist/lecture-desk-source.zip` 包含所有 Phase 1 & Phase 2 新模块（`chapters.py`、`subtitles.py`、`slide_deck.py`、`courseware.py`、`review.py`、`errors.py` 及全部离线/资料库模块）并严格排除 `data/`、`.venv/`、`node_modules/`。
+- 确认 `git status` 干净，且 `pack.py` 生成的 `dist/lecture-desk-source.zip` 包含所有 Phase 1、Phase 2 与 Astra 可选直传模块（`astra_video.py`、`chapters.py`、`subtitles.py`、`slide_deck.py`、`courseware.py`、`review.py`、`errors.py` 及全部离线/资料库模块）并严格排除 `data/`、`.venv/`、`node_modules/`。
+- **二进制发布阻塞提示**：Windows 便携 ZIP / 安装包因捆绑 `av==18.1.1` 内置的 FFmpeg（`--enable-version3 --enable-libx264 --enable-libx265`）与 `libx264`/`libx265`/`libiconv` DLL，在补齐 GPL-3.0/LGPL-3.0/GPL-2.0/LGPL-2.1 全文及精确 Corresponding Source 归档（或替换为 LGPL-only / 固定源码归档构建）前，**请勿公开发布 Windows 二进制资产**。
 - 依赖变更：`requirements.txt` 仅新增 1 项轻量纯 Python 依赖 `pypdf>=5,<8`（用于解析参考 PDF 课件，`.pptx` 使用标准库 `zipfile` + XML 零外部依赖解析，不依赖 Microsoft Office）。
 - 在发布说明中如实标注：离线解析、提取课件、参考课件匹配与跨课次总结均基于本地合成短样本与 Mock AI 完成验证，尚未执行真实完整 90 分钟课堂或真实付费 API 实测；「提取课件」明确标注为视频画面整理版而非可编辑 PPT。
 

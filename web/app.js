@@ -746,10 +746,20 @@ function renderOfflineTasks(s) {
         onClick: () => api('offline-task-cancel', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
       }))
     } else if (t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted') {
-      actions.push(el('button', {
-        className: 'btn-primary btn-sm', text: '断点重试',
-        onClick: () => api('offline-task-retry', {taskId: t.taskId}).then(() => { toast('已从最近完成阶段继续'); return pollNow() }).catch(err => toast(err, 'error')),
-      }))
+      if (t.directVideo) {
+        actions.push(el('button', {
+          className: 'btn-secondary btn-sm', text: '重新确认上传',
+          onClick: () => {
+            if (t.sessionId) openSessionInReader(t.sessionId)
+            else { navigate('dashboard'); setDashboardEntry('local_mp4') }
+          },
+        }))
+      } else {
+        actions.push(el('button', {
+          className: 'btn-primary btn-sm', text: '断点重试',
+          onClick: () => api('offline-task-retry', {taskId: t.taskId}).then(() => { toast('已从最近完成阶段继续'); return pollNow() }).catch(err => toast(err, 'error')),
+        }))
+      }
       if (t.fallbackRealtimeSuggested) {
         actions.push(el('button', {
           className: 'btn-secondary btn-sm', text: '改用实时后台挂课',
@@ -3028,7 +3038,7 @@ function bindEvents() {
       && mode !== 'assets_only'
       && $('offUseAstraVideo')?.checked
     )
-    const runStart = async (directConfirmed = false) => {
+    const runStart = async (directConfirmed = false, directConsent = null) => {
       const common = {
         course,
         mode,
@@ -3042,7 +3052,11 @@ function bindEvents() {
         enableFilter: $('offEnableFilter').checked,
         vision: $('offVision').checked,
         keepVideo: $('offKeepVideo').checked,
-        ...(wantAstraDirect ? {directVideo: true, directVideoConfirmed: directConfirmed} : {}),
+        ...(wantAstraDirect ? {
+          directVideo: true,
+          directVideoConfirmed: directConfirmed,
+          directVideoConsent: directConsent,
+        } : {}),
         assets: {
           audio: $('offAssetAudio').checked,
           transcript: $('offAssetTranscript').checked,
@@ -3128,19 +3142,67 @@ function bindEvents() {
     }
 
     if (wantAstraDirect) {
-      const filesSummary = state.offlineLocalFiles.length
-        ? state.offlineLocalFiles.map(f => `${f.name}（${formatBytes(f.size)}）`).join('、')
-        : ($('offLocalPathInput').value.trim() || state.offlineLocalPaths.join('、'))
-      if (!filesSummary) return toast('请先选择或填写要分析的本地 MP4/WebM 视频', 'warning')
+      if ($('offTimeRanges').value.trim()) {
+        return toast('GPT-6.3 Astra 直接视频理解会上传完整本地视频，暂不支持自定义时间段裁剪；请清空时间段后再确认', 'warning')
+      }
+      const maxBytes = state.astraVideo?.maxVideoBytes || (512 * 1024 * 1024)
       const priceNote = state.astraVideo?.referencePriceNote || '按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M、输出 $40 / 1M）。'
-      openConfirmModal(
-        '确认上传本地视频至 GPT-6.3 Astra',
-        `本次任务将把已授权的本地视频（${filesSummary}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
-        () => runStart(true),
-      )
+      if (state.offlineLocalFiles.length > 0) {
+        if (state.offlineLocalFiles.length > 1) {
+          return toast('GPT-6.3 Astra 直接视频理解需逐任务确认单个本地视频，请一次仅选择 1 个 MP4/WebM 文件', 'warning')
+        }
+        const f = state.offlineLocalFiles[0]
+        if (f.size > maxBytes) {
+          return toast(`文件 ${f.name}（${formatBytes(f.size)}）超过 512 MB 单文件上限，请压缩或改用本地离线解析`, 'warning')
+        }
+        const consent = {
+          baseURL: state.config.baseURL,
+          model: state.config.model,
+          fileName: f.name,
+          sizeBytes: f.size,
+        }
+        openConfirmModal(
+          '确认上传本地视频至 GPT-6.3 Astra',
+          `本次任务将把已授权的本地视频「${f.name}」（${formatBytes(f.size)}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
+          () => runStart(true, consent),
+        )
+        return
+      }
+      const raw = $('offLocalPathInput').value.trim()
+      const paths = raw ? raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean) : state.offlineLocalPaths
+      if (!paths.length) return toast('请先选择或填写要分析的本地 MP4/WebM 视频', 'warning')
+      if (paths.length > 1) {
+        return toast('GPT-6.3 Astra 直接视频理解需逐任务确认单个本地视频，请一次仅输入 1 个 MP4/WebM 路径', 'warning')
+      }
+      try {
+        const probe = await api('offline-probe-local', {paths: [paths[0]], mode})
+        const fInfo = probe.files?.[0]
+        if (!fInfo || !fInfo.hasVideo) {
+          return toast('目标文件为纯音频或不含有效视频轨，无法使用 GPT-6.3 Astra 直接视频理解', 'warning')
+        }
+        const fmt = String(fInfo.containerFormat || '').toLowerCase()
+        if (fmt !== 'mp4' && fmt !== 'webm') {
+          return toast(`文件格式（${fmt || '未知'}）不受支持，GPT-6.3 Astra 直传仅支持 MP4 / WebM`, 'warning')
+        }
+        if (Number(fInfo.sizeBytes || 0) > maxBytes) {
+          return toast(`文件 ${fInfo.fileName}（${formatBytes(fInfo.sizeBytes)}）超过 512 MB 单文件上限`, 'warning')
+        }
+        const consent = {
+          baseURL: state.config.baseURL,
+          model: state.config.model,
+          fileName: fInfo.fileName,
+          sizeBytes: fInfo.sizeBytes,
+          fingerprint: fInfo.fingerprint,
+        }
+        openConfirmModal(
+          '确认上传本地视频至 GPT-6.3 Astra',
+          `本次任务将把已授权的本地视频「${fInfo.fileName}」（${fmt.toUpperCase()} · ${formatBytes(fInfo.sizeBytes)} · 时长 ${formatDuration(fInfo.duration)}，包含${fInfo.hasAudio ? '画面与音频' : '视频画面（无音轨）'}）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
+          () => runStart(true, consent),
+        )
+      } catch (err) { toast(err, 'error') }
       return
     }
-    await runStart(false)
+    await runStart(false, null)
   })
 
   // Resource Policy buttons
@@ -3882,7 +3944,17 @@ function bindEvents() {
         userRequirements: $('genRequirements').value.trim(),
         expectedRevision: state.genTarget.revision,
         forceRefresh: $('genForceRefresh').checked,
-        ...(useAstra ? {directVideo: true, directVideoConfirmed: true} : {}),
+        ...(useAstra ? {
+          directVideo: true,
+          directVideoConfirmed: true,
+          directVideoConsent: {
+            baseURL: state.config.baseURL,
+            model: state.config.model,
+            fileName: state.genTarget.media?.fileName || '',
+            sizeBytes: Number(state.genTarget.media?.sizeBytes || 0),
+            fingerprint: state.genTarget.media?.fingerprint || '',
+          },
+        } : {}),
         ...destinationPayload(),
       })
       toast(

@@ -1,7 +1,7 @@
 # Lecture Desk 全仓库独立代码审查报告（Release Candidate `v1.0.0-rc.1`）
 
-- **审查日期**：2026-12-13
-- **审查分支 / 工作树**：`codex/lecture-release`（基于 `codex/lecture-integration` `8560dcc1cec4bb16e086c6ce1a31bed6e25e29ae` 独立派生）
+- **审查日期**：2026-12-13（已包含 `GPT-6.3 Astra` 可选直传视频理解与发布前只读代码审核修复）
+- **审查分支 / 工作树**：`codex/lecture-release`（合入 `codex/lecture-astra-video` 并完成发布前只读审核发现的 P0/P1/P2 修复）
 - **审查范围**：全部 Python 后端模块（39 个文件）、原生 Web 前端（`web/index.html`, `web/app.js`, `web/style.css`）、浏览器采集脚本（`player_audio.js`）、离线解析/提取课件/参考课件/跨课次复习模块、打包脚本及全部测试套件。
 
 ---
@@ -68,4 +68,11 @@
 | AI 笔记增强（6 模板、分段合并、引用校验、费用统计） | **已实现并验证（Mock AI）** | `tests/intelligence` (29/29) |
 | DPAPI 安全存储、脱敏日志、可信模型下载、环境诊断 | **已实现并验证** | `tests/security` (14) + `tests/downloads` (14) + `tests/diagnostics` (6) |
 | 统一版本管理、安全更新检查、Windows 独立客户端打包 | **已实现并验证** | `test_release_candidate.py` (5/5) + 独立中文路径 `LectureDesk.exe` 实测 |
-| GitHub Actions CI & Draft Release 工作流 + 开源包装 | **已本地就绪（未推送）** | `.github/workflows/ci.yml`, `release.yml`, `THIRD_PARTY_NOTICES.md` 等 |
+| GitHub Actions CI & Draft Release 工作流 + 开源包装 | **源码包就绪 / 二进制包受 PyAV-FFmpeg 许可门禁阻塞** | `.github/workflows/ci.yml`, `release.yml`, `THIRD_PARTY_NOTICES.md` 等（见下方未闭合阻塞项） |
+| GPT-6.3 Astra 直接从视频生成笔记（可选 · 默认关闭） | **已实现并验证（合成短视频 + Mock API + 实浏览器验收）** | `tests/test_astra_video.py` + 实浏览器验收；尚未调用真实付费线上 API |
+
+---
+
+## 三、当前已知发布阻塞（公开发布前必看）
+
+- **Windows 独立二进制包 PyAV/FFmpeg 对应源码与 Copyleft 许可全文门禁（未闭合）**：`av==18.1.1` 预编译轮子在 `av.libs/` 中捆绑了 `--enable-version3 --enable-libx264 --enable-libx265` 构建的 FFmpeg DLL、`libx264-165.dll`/`libx265.dll`（GPL-2.0+）及 `libiconv-2.dll`（LGPL-2.1+）。已移除未使用的 `opencv_videoio_ffmpeg4140_64.dll` 并补齐本地可收集的 `THIRD_PARTY_LICENSES/`，但仓库尚缺 GPL-3.0/LGPL-3.0/GPL-2.0/LGPL-2.1 全文及与打包 DLL 精确匹配的 Corresponding Source 归档，公开发布 Windows 独立二进制包前必须先闭合该合规门禁。

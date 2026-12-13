@@ -34,6 +34,7 @@ FILES = (
     "replay_companion/__init__.py",
     "replay_companion/__main__.py",
     "replay_companion/asr.py",
+    "replay_companion/astra_video.py",
     "replay_companion/benchmarks.py",
     "replay_companion/browser.py",
     "replay_companion/capture.py",

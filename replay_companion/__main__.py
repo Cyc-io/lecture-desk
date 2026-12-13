@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from .asr import sensevoice_model_files
-from .astra_video import ASTRA_MAX_VIDEO_BYTES, ASTRA_MODEL_ID, ASTRA_REFERENCE_PRICE_NOTE
+from .astra_video import ASTRA_MAX_VIDEO_BYTES, ASTRA_MODEL_ID, ASTRA_REFERENCE_PRICE_NOTE, is_astra_video_model
 from .benchmarks import recommend_modes
 from .browser import BrowserManager
 from .content_filter import load_filter_report, restore_filtered_segment
@@ -376,8 +376,8 @@ def make_server(home, port):
             return check_for_updates(current_version=APP_VERSION, include_prerelease=include_pre)
 
         if action == "settings":
-            if coordinator.has_active_recording() or engine.auto_generating or engine.generation.locked():
-                raise Problem("录制或生成期间不能更改设置")
+            if coordinator.has_active_recording() or coordinator.has_active_offline_tasks() or engine.auto_generating or engine.generation.locked():
+                raise Problem("录制、离线解析或生成笔记期间不能更改设置")
             old_url = engine.settings["baseURL"]
             updated = configure(engine.settings, data)
             submitted_key = (data.get("apiKey") or "").strip() if isinstance(data.get("apiKey"), str) else ""
@@ -610,6 +610,7 @@ def make_server(home, port):
         # --------------------------------------------------------------
         if action == "generate":
             check_destination(data)
+            is_direct = data.get("directVideo") is True
             return engine.generate(
                 data["course"],
                 data["sessionId"],
@@ -618,12 +619,15 @@ def make_server(home, port):
                 user_requirements=data.get("userRequirements"),
                 expected_revision=data.get("expectedRevision"),
                 force_refresh=bool(data.get("forceRefresh")),
-                direct_video=data.get("directVideo") is True,
+                direct_video=is_direct,
                 direct_video_confirmed=data.get("directVideoConfirmed") is True,
+                direct_video_consent=data.get("directVideoConsent") if isinstance(data.get("directVideoConsent"), dict) else None,
+                require_consent_binding=is_direct,
             )
 
         if action == "generate-start":
             check_destination(data)
+            is_direct = data.get("directVideo") is True
             return coordinator.start_generation_task(
                 data["course"],
                 data["sessionId"],
@@ -632,12 +636,14 @@ def make_server(home, port):
                 user_requirements=data.get("userRequirements"),
                 expected_revision=data.get("expectedRevision"),
                 force_refresh=bool(data.get("forceRefresh")),
-                direct_video=data.get("directVideo") is True,
+                direct_video=is_direct,
                 direct_video_confirmed=data.get("directVideoConfirmed") is True,
+                direct_video_consent=data.get("directVideoConsent") if isinstance(data.get("directVideoConsent"), dict) else None,
+                require_consent_binding=is_direct,
             )
 
         if action == "generate-cancel":
-            return engine.cancel_generation(data.get("sessionId"))
+            return coordinator.cancel_generation_task(data.get("sessionId"))
 
         if action == "generate-retry-chunks":
             chunk_ids = data.get("chunkIds")
@@ -1228,9 +1234,21 @@ def make_server(home, port):
                 file_size=total_size,
                 keep_video=False,
             )
+            per_file_info = []
+            for p_resolved, p_info in zip(resolved_paths, probed_infos):
+                per_file_info.append({
+                    "fileName": p_resolved.name,
+                    "sizeBytes": p_resolved.stat().st_size,
+                    "fingerprint": compute_media_fingerprint(p_resolved),
+                    "containerFormat": p_info.get("containerFormat") or "",
+                    "hasVideo": bool(p_info.get("hasVideo")),
+                    "hasAudio": bool(p_info.get("hasAudio")),
+                    "duration": float(p_info.get("duration") or 0.0),
+                })
             return {
                 "multicam": mc,
                 "media": probed_infos,
+                "files": per_file_info,
                 "mediaType": "video" if any_video else "audio",
                 "fingerprint": fp,
                 "duplicates": dups,
@@ -1255,9 +1273,11 @@ def make_server(home, port):
         if action == "offline-enqueue":
             mode = str(data.get("mode") or "fast_text")
             will_call_ai = mode in ("fast_text", "full_multimedia") and data.get("skipNote") is not True
-            if data.get("directVideo") is True or (will_call_ai and data.get("baseURL")):
+            is_direct = data.get("directVideo") is True
+            if is_direct or (will_call_ai and data.get("baseURL")):
                 check_destination(data)
-            return coordinator.enqueue_offline_task(data)
+            payload = {**data, "requireConsentBinding": True} if is_direct else data
+            return coordinator.enqueue_offline_task(payload)
 
         if action == "offline-batch":
             items = data.get("items")
@@ -1268,9 +1288,11 @@ def make_server(home, port):
                 if not isinstance(item, dict):
                     continue
                 mode = str(item.get("mode") or "fast_text")
-                if item.get("directVideo") is True or (mode in ("fast_text", "full_multimedia") and item.get("skipNote") is not True and item.get("baseURL")):
+                is_direct = item.get("directVideo") is True
+                if is_direct or (mode in ("fast_text", "full_multimedia") and item.get("skipNote") is not True and item.get("baseURL")):
                     check_destination(item)
-                created.append(coordinator.enqueue_offline_task(item))
+                payload = {**item, "requireConsentBinding": True} if is_direct else item
+                created.append(coordinator.enqueue_offline_task(payload))
             return {"tasks": created, "count": len(created)}
 
         if action == "offline-task-pause":
@@ -1283,7 +1305,16 @@ def make_server(home, port):
             return coordinator.cancel_offline_task(str(data.get("taskId") or ""))
 
         if action == "offline-task-retry":
-            return coordinator.retry_offline_task(str(data.get("taskId") or ""))
+            tid = str(data.get("taskId") or "")
+            if coordinator.is_offline_task_direct_video(tid) or data.get("directVideo") is True:
+                if data.get("baseURL") or data.get("directVideoConfirmed") is True:
+                    check_destination(data)
+                return coordinator.retry_offline_task(
+                    tid,
+                    direct_video_confirmed=data.get("directVideoConfirmed") is True,
+                    direct_video_consent=data.get("directVideoConsent") if isinstance(data.get("directVideoConsent"), dict) else None,
+                )
+            return coordinator.retry_offline_task(tid)
 
         if action == "offline-reprocess":
             sid = str(data.get("sessionId") or "")
@@ -1302,8 +1333,11 @@ def make_server(home, port):
             }
             mode = str(payload.get("mode") or old_meta.get("processingMode") or "fast_text")
             payload["mode"] = mode
-            if payload.get("directVideo") is True or (mode in ("fast_text", "full_multimedia") and payload.get("skipNote") is not True and payload.get("baseURL")):
+            is_direct = payload.get("directVideo") is True
+            if is_direct or (mode in ("fast_text", "full_multimedia") and payload.get("skipNote") is not True and payload.get("baseURL")):
                 check_destination(payload)
+            if is_direct:
+                payload["requireConsentBinding"] = True
             return coordinator.enqueue_offline_task(payload)
 
         if action == "resource-policy":
@@ -1754,12 +1788,40 @@ def make_server(home, port):
                     if not isinstance(meta, dict):
                         raise Problem("媒体参数格式错误")
                     mode = str(meta.get("mode") or "fast_text")
-                    if meta.get("directVideo") is True or (mode in ("fast_text", "full_multimedia") and meta.get("skipNote") is not True and meta.get("baseURL")):
+                    is_direct = meta.get("directVideo") is True
+                    if is_direct or (mode in ("fast_text", "full_multimedia") and meta.get("skipNote") is not True and meta.get("baseURL")):
                         check_destination(meta)
+                    raw_fname = str(meta.get("fileName") or "").strip()
+                    if is_direct:
+                        if engine.settings.get("astraDirectVideo") is not True:
+                            raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
+                        if meta.get("directVideoConfirmed") is not True:
+                            raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
+                        if mode == "assets_only":
+                            raise Problem("「仅保存素材模式」不会调用外部模型；如需直接视频理解请切换非纯素材模式。")
+                        raw_ranges = meta.get("timeRanges")
+                        if (isinstance(raw_ranges, str) and raw_ranges.strip()) or (isinstance(raw_ranges, list) and len(raw_ranges) > 0):
+                            raise Problem("GPT-6.3 Astra 直接视频理解会上传完整本地视频文件，暂不支持「自定义处理时间段」裁剪；请清空时间段后再确认。")
+                        cur_model = str(engine.settings.get("model") or "").strip()
+                        if not is_astra_video_model(cur_model):
+                            raise Problem(f"当前模型（{cur_model or '未配置'}）不支持 GPT-6.3 Astra 直接视频理解，请将模型设置为 {ASTRA_MODEL_ID} 后重试。")
+                        if size > ASTRA_MAX_VIDEO_BYTES:
+                            raise Problem(f"本地视频文件大小（{size / (1024 * 1024):.1f} MB）超过 GPT-6.3 Astra 官方单文件直传上限（512 MB）。")
+                        consent_in = meta.get("directVideoConsent")
+                        if not isinstance(consent_in, dict):
+                            raise Problem("缺少与实际文件和目标地址绑定的逐任务上传授权凭据，已拒绝上传。")
+                        if str(consent_in.get("baseURL") or "").strip().rstrip("/") != str(engine.settings.get("baseURL") or "").strip().rstrip("/") or str(consent_in.get("model") or "").strip() != cur_model:
+                            raise Problem("上传授权绑定的目标 API 地址或模型与当前配置不一致，已拒绝上传。")
+                        try:
+                            if int(consent_in.get("sizeBytes")) != size:
+                                raise Problem("上传文件大小与确认授权时不一致，已拒绝上传。")
+                        except (TypeError, ValueError):
+                            raise Problem("上传授权中的文件大小无效，已拒绝上传。") from None
+                        if raw_fname and str(consent_in.get("fileName") or "").strip() and str(consent_in.get("fileName")).strip() != raw_fname:
+                            raise Problem("上传文件名与确认授权时不一致，已拒绝上传。")
                     videos_dir = engine.storage.videos_root
                     videos_dir.mkdir(parents=True, exist_ok=True)
                     import uuid as _uuid
-                    raw_fname = str(meta.get("fileName") or "").strip()
                     ext = Path(raw_fname).suffix.lower() if raw_fname else ".mp4"
                     if ext not in SUPPORTED_MEDIA_EXTENSIONS:
                         ext = ".media"
@@ -1788,11 +1850,23 @@ def make_server(home, port):
                                 dest = renamed
                     finally:
                         part.unlink(missing_ok=True)
-                    task = coordinator.enqueue_offline_task({
+                    task_payload = {
                         **meta,
                         "sourceKind": "local",
                         "filePath": str(dest),
-                    })
+                    }
+                    if is_direct:
+                        bound_consent = dict(meta.get("directVideoConsent") or {})
+                        bound_consent["fingerprint"] = compute_media_fingerprint(dest)
+                        bound_consent["sizeBytes"] = dest.stat().st_size
+                        bound_consent["allowRenamedCopy"] = True
+                        task_payload["directVideoConsent"] = bound_consent
+                        task_payload["requireConsentBinding"] = True
+                    try:
+                        task = coordinator.enqueue_offline_task(task_payload)
+                    except BaseException:
+                        dest.unlink(missing_ok=True)
+                        raise
                     return self.reply(200, task)
                 if self.path in ("/api/file", "/api/link"):
                     if not busy.acquire(False):

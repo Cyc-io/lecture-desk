@@ -15,9 +15,11 @@ import unittest
 from unittest.mock import patch
 import uuid
 import wave
+import zipfile
 
 import httpx
 
+import pack
 from replay_companion.__main__ import make_server
 from replay_companion.astra_video import (
     ASTRA_MAX_VIDEO_BYTES,
@@ -25,8 +27,10 @@ from replay_companion.astra_video import (
     AstraVideoError,
     generate_note_from_video_astra,
     is_astra_video_model,
+    is_valid_remote_file_id,
     validate_video_timeline_citations,
 )
+from replay_companion.stage_cache import compute_media_fingerprint
 from replay_companion.benchmarks import SpeedHistory
 from replay_companion.engine import Engine, save
 from replay_companion.exporters import export_transcript_markdown, export_transcript_txt
@@ -593,6 +597,18 @@ class AstraDirectVideoTests(unittest.TestCase):
                     self.assertNotIn("apiKey", disk_cfg)
                     self.assertNotIn("sk-mock-astra-test", json.dumps(save_res.json()))
 
+                    # Probe local file first (same as real UI) to obtain bound fileName/sizeBytes/fingerprint
+                    probe_res = client.post("/api/offline-probe-local", json={"paths": [str(self.video_path)], "mode": "fast_text"})
+                    self.assertEqual(probe_res.status_code, 200, probe_res.text)
+                    f_info = probe_res.json()["files"][0]
+                    valid_consent = {
+                        "baseURL": mock.base_url,
+                        "model": ASTRA_MODEL_ID,
+                        "fileName": f_info["fileName"],
+                        "sizeBytes": f_info["sizeBytes"],
+                        "fingerprint": f_info["fingerprint"],
+                    }
+
                     # Refusal without per-task confirmation -> HTTP 400, zero mock requests
                     refuse_res = client.post("/api/offline-enqueue", json={
                         "course": "拒绝上传测试",
@@ -601,6 +617,7 @@ class AstraDirectVideoTests(unittest.TestCase):
                         "filePath": str(self.video_path),
                         "directVideo": True,
                         "directVideoConfirmed": False,
+                        "directVideoConsent": valid_consent,
                         "baseURL": mock.base_url,
                         "model": ASTRA_MODEL_ID,
                         "vision": False,
@@ -608,6 +625,62 @@ class AstraDirectVideoTests(unittest.TestCase):
                     })
                     self.assertEqual(refuse_res.status_code, 400)
                     self.assertEqual(mock.requests, [])
+
+                    # Refusal when directVideoConsent is missing or tampered (swapped fingerprint) -> HTTP 400, zero upload
+                    no_consent_res = client.post("/api/offline-enqueue", json={
+                        "course": "缺少绑定凭据测试",
+                        "mode": "fast_text",
+                        "sourceKind": "local",
+                        "filePath": str(self.video_path),
+                        "directVideo": True,
+                        "directVideoConfirmed": True,
+                        "baseURL": mock.base_url,
+                        "model": ASTRA_MODEL_ID,
+                        "vision": False,
+                        "astraDirectVideo": True,
+                    })
+                    self.assertEqual(no_consent_res.status_code, 400)
+                    self.assertEqual(mock.requests, [])
+
+                    # Refusal when timeRanges specified on direct video -> HTTP 400, zero upload
+                    range_res = client.post("/api/offline-enqueue", json={
+                        "course": "区间冲突测试",
+                        "mode": "fast_text",
+                        "sourceKind": "local",
+                        "filePath": str(self.video_path),
+                        "timeRanges": "00:00:01-00:00:03",
+                        "directVideo": True,
+                        "directVideoConfirmed": True,
+                        "directVideoConsent": valid_consent,
+                        "baseURL": mock.base_url,
+                        "model": ASTRA_MODEL_ID,
+                        "vision": False,
+                        "astraDirectVideo": True,
+                    })
+                    self.assertEqual(range_res.status_code, 400)
+                    self.assertEqual(mock.requests, [])
+
+                    # /api/offline-upload refusal before disk write -> HTTP 400 and ZERO orphan files in videos/
+                    from urllib.parse import quote as _quote
+                    bad_upload_meta = {
+                        "course": "拒绝上传不落盘",
+                        "mode": "fast_text",
+                        "fileName": self.video_path.name,
+                        "directVideo": True,
+                        "directVideoConfirmed": False,
+                        "baseURL": mock.base_url,
+                        "model": ASTRA_MODEL_ID,
+                        "vision": False,
+                        "astraDirectVideo": True,
+                    }
+                    up_refuse = client.post(
+                        "/api/offline-upload",
+                        content=self.video_path.read_bytes(),
+                        headers={"X-Video": _quote(json.dumps(bad_upload_meta))},
+                    )
+                    self.assertEqual(up_refuse.status_code, 400)
+                    videos_dir = srv_home / "videos"
+                    self.assertEqual(list(videos_dir.glob("import-*")) if videos_dir.exists() else [], [])
 
                     # Confirmed per-task direct video via offline-enqueue -> succeeds and stores in library
                     ok_res = client.post("/api/offline-enqueue", json={
@@ -617,6 +690,7 @@ class AstraDirectVideoTests(unittest.TestCase):
                         "filePath": str(self.video_path),
                         "directVideo": True,
                         "directVideoConfirmed": True,
+                        "directVideoConsent": valid_consent,
                         "baseURL": mock.base_url,
                         "model": ASTRA_MODEL_ID,
                         "vision": False,
@@ -641,9 +715,30 @@ class AstraDirectVideoTests(unittest.TestCase):
                     self.assertEqual(final_task["result"]["transcriptCount"], 0)
                     self.assertEqual(final_task["result"]["boardCount"], 0)
 
+                    # Verify offline_queue.json NEVER persists directVideoConfirmed or directVideoConsent
+                    queue_text = (srv_home / "offline_queue.json").read_text("utf-8")
+                    self.assertNotIn("directVideoConfirmed", queue_text)
+                    self.assertNotIn("directVideoConsent", queue_text)
+
                     sess = client.post("/api/library/session", json={"sessionId": target_sid}).json()
                     self.assertIn("[视频 00:01]", sess["note"]["report"])
                     self.assertEqual(sess["note"]["intelligence"]["mode"], "astra_direct_video")
+
+                    # Reader-side /api/generate with tampered file fingerprint -> HTTP 400, zero new requests
+                    req_before = len(mock.requests)
+                    tampered_res = client.post("/api/generate", json={
+                        "course": "直传端到端测试",
+                        "sessionId": target_sid,
+                        "directVideo": True,
+                        "directVideoConfirmed": True,
+                        "directVideoConsent": {**valid_consent, "fingerprint": "tampered-fp-0000"},
+                        "baseURL": mock.base_url,
+                        "model": ASTRA_MODEL_ID,
+                        "vision": False,
+                        "astraDirectVideo": True,
+                    })
+                    self.assertEqual(tampered_res.status_code, 400)
+                    self.assertEqual(len(mock.requests), req_before)
 
                     # Reader-side /api/generate with stale destination -> HTTP 400
                     stale_res = client.post("/api/generate", json={
@@ -651,6 +746,7 @@ class AstraDirectVideoTests(unittest.TestCase):
                         "sessionId": target_sid,
                         "directVideo": True,
                         "directVideoConfirmed": True,
+                        "directVideoConsent": valid_consent,
                         "baseURL": "https://other.example/v1",
                         "model": ASTRA_MODEL_ID,
                         "vision": False,
@@ -659,12 +755,12 @@ class AstraDirectVideoTests(unittest.TestCase):
                     self.assertEqual(stale_res.status_code, 400)
 
                     # Reader-side /api/generate with upload refusal -> HTTP 400
-                    req_before = len(mock.requests)
                     gen_refuse = client.post("/api/generate", json={
                         "course": "直传端到端测试",
                         "sessionId": target_sid,
                         "directVideo": True,
                         "directVideoConfirmed": False,
+                        "directVideoConsent": valid_consent,
                         "baseURL": mock.base_url,
                         "model": ASTRA_MODEL_ID,
                         "vision": False,
@@ -676,7 +772,7 @@ class AstraDirectVideoTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
-        # 3. Offline queue cancellation during slow /v1/responses -> cancels promptly and cleans remote file
+        # 3. Offline queue cancellation during slow /v1/responses + settings locked + bare retry refused + recordingState reset
         with _MockAstraServer(responses_delay=8.0) as slow_mock, patch(
             "replay_companion.__main__.assets",
             return_value={"/": (b"<!doctype html>", "text/html; charset=utf-8")},
@@ -699,6 +795,14 @@ class AstraDirectVideoTests(unittest.TestCase):
                         "noteRequirements": "",
                         "notePrices": {},
                     })
+                    fp2 = compute_media_fingerprint(self.video_path)
+                    consent2 = {
+                        "baseURL": slow_mock.base_url,
+                        "model": ASTRA_MODEL_ID,
+                        "fileName": self.video_path.name,
+                        "sizeBytes": self.video_path.stat().st_size,
+                        "fingerprint": fp2,
+                    }
                     enq = client2.post("/api/offline-enqueue", json={
                         "course": "取消离线直传测试",
                         "mode": "fast_text",
@@ -706,6 +810,7 @@ class AstraDirectVideoTests(unittest.TestCase):
                         "filePath": str(self.video_path),
                         "directVideo": True,
                         "directVideoConfirmed": True,
+                        "directVideoConsent": consent2,
                         "baseURL": slow_mock.base_url,
                         "model": ASTRA_MODEL_ID,
                         "vision": False,
@@ -713,7 +818,19 @@ class AstraDirectVideoTests(unittest.TestCase):
                     })
                     self.assertEqual(enq.status_code, 200, enq.text)
                     tid = enq.json()["taskId"]
+                    cancel_sid = enq.json()["sessionId"]
                     self.assertTrue(slow_mock.responses_started.wait(timeout=5.0))
+
+                    # Settings change must be blocked while offline Astra task is active
+                    set_while_busy = client2.post("/api/settings", json={
+                        "baseURL": "https://other.example/v1",
+                        "apiKey": "",
+                        "model": ASTRA_MODEL_ID,
+                        "vision": False,
+                        "astraDirectVideo": True,
+                    })
+                    self.assertEqual(set_while_busy.status_code, 400)
+
                     cancel_res = client2.post("/api/offline-task-cancel", json={"taskId": tid})
                     self.assertEqual(cancel_res.status_code, 200)
                     deadline = time.monotonic() + 6.0
@@ -723,9 +840,109 @@ class AstraDirectVideoTests(unittest.TestCase):
                     status2 = client2.post("/api/status", json={}).json()
                     task_after = next(t for t in status2["offlineTasks"] if t["taskId"] == tid)
                     self.assertEqual(task_after["status"], "cancelled")
+
+                    # Verify session.json recordingState was reset to stopped (not stuck in processing)
+                    s_meta = json.loads((srv_home2 / "notes" / cancel_sid / "session.json").read_text("utf-8"))
+                    self.assertEqual(s_meta.get("recordingState"), "stopped")
+
+                    # Bare retry without fresh per-task confirmation MUST be rejected (HTTP 400)
+                    reqs_before_retry = len(slow_mock.requests)
+                    bare_retry = client2.post("/api/offline-task-retry", json={"taskId": tid})
+                    self.assertEqual(bare_retry.status_code, 400)
+                    self.assertEqual(len(slow_mock.requests), reqs_before_retry)
             finally:
                 server2.shutdown()
                 server2.server_close()
+
+    def test_security_hardening_file_id_sanitization_silent_mp4_and_pack_allowlist(self) -> None:
+        templates = TemplateRegistry()
+        tpl = templates.get("standard")
+
+        # 1. Unsafe file_id traversal from malicious/buggy /v1/files response -> rejected, zero DELETE sent
+        self.assertTrue(is_valid_remote_file_id("file-abc_123.mp4"))
+        self.assertFalse(is_valid_remote_file_id("../evil/delete"))
+        self.assertFalse(is_valid_remote_file_id("file/sub"))
+        with _MockAstraServer(upload_body={"id": "../escape/secret"}) as bad_id_mock:
+            with self.assertRaises(AstraVideoError) as ctx_id:
+                generate_note_from_video_astra(
+                    video_path=self.video_path,
+                    course_name="测试",
+                    settings={"baseURL": bad_id_mock.base_url, "model": ASTRA_MODEL_ID, "astraDirectVideo": True},
+                    api_key="sk-mock-astra-test",
+                    template=tpl,
+                    confirmed=True,
+                )
+            self.assertIn("无效或不安全", str(ctx_id.exception))
+            self.assertEqual(bad_id_mock.deleted_file_ids, [])
+            self.assertFalse(any(r["method"] == "DELETE" for r in bad_id_mock.requests))
+
+        # 2. Error detail sanitization + failed remote cleanup surfaced on error path
+        with _MockAstraServer(
+            responses_status=500,
+            responses_body={"error": {"message": "Upstream leaked sk-secretkey1234567890abcd"}},
+            delete_status=500,
+        ) as leak_mock:
+            with self.assertRaises(AstraVideoError) as ctx_leak:
+                generate_note_from_video_astra(
+                    video_path=self.video_path,
+                    course_name="测试",
+                    settings={"baseURL": leak_mock.base_url, "model": ASTRA_MODEL_ID, "astraDirectVideo": True},
+                    api_key="sk-mock-astra-test",
+                    template=tpl,
+                    confirmed=True,
+                )
+            self.assertNotIn("sk-secretkey1234567890abcd", str(ctx_leak.exception))
+            self.assertIn("云端临时视频文件自动清理未确认成功", str(ctx_leak.exception))
+
+        # 3. Silent MP4 (video-only, no audio track) succeeds in direct_video mode even under fast_text
+        silent_mp4 = make_synthetic_mp4(self.home / "silent_slides.mp4", duration=4.0, fps=4, include_audio=False)
+        with _MockAstraServer() as mock_silent:
+            eng = Engine(
+                self.notes_root / "silent_eng",
+                {
+                    **DEFAULTS,
+                    "baseURL": mock_silent.base_url,
+                    "apiKey": "sk-mock-astra-test",
+                    "model": ASTRA_MODEL_ID,
+                    "astraDirectVideo": True,
+                },
+            )
+            res = run_offline_pipeline(
+                engine=eng,
+                media_registry=MediaRegistry(self.home / "silent_home"),
+                fingerprints=FingerprintIndex(self.home / "silent_home"),
+                speed_history=SpeedHistory(self.home / "silent_home"),
+                models_dir=self.home / "models",
+                videos_dir=self.home / "videos",
+                params={
+                    "course": "无音轨板书课",
+                    "mode": "fast_text",
+                    "sourceKind": "local",
+                    "filePath": str(silent_mp4),
+                    "directVideo": True,
+                    "directVideoConfirmed": True,
+                    "directVideoConsent": {
+                        "baseURL": mock_silent.base_url,
+                        "model": ASTRA_MODEL_ID,
+                        "fileName": silent_mp4.name,
+                        "sizeBytes": silent_mp4.stat().st_size,
+                        "fingerprint": compute_media_fingerprint(silent_mp4),
+                    },
+                    "requireConsentBinding": True,
+                },
+                policy=build_resource_policies()["balanced"],
+                on_stage=lambda k, s, p, d: None,
+            )
+            self.assertTrue(res["directVideo"])
+            self.assertTrue(res["noteGenerated"])
+
+        # 4. pack.py source allowlist includes replay_companion/astra_video.py
+        src_zip = self.home / "source_check.zip"
+        pack.build_archive(src_zip)
+        with zipfile.ZipFile(src_zip) as zf:
+            names = set(zf.namelist())
+            self.assertIn("lecture-desk/replay_companion/astra_video.py", names)
+            self.assertIn("lecture-desk/THIRD_PARTY_NOTICES.md", names)
 
 
 if __name__ == "__main__":

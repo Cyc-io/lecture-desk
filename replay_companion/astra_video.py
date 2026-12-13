@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any, Callable, Mapping, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -31,9 +31,11 @@ from .intelligence.templates import NoteTemplate
 from .intelligence.usage import UsageTracker
 from .presets import PRESETS
 from .provider import Problem
+from .security.logging import sanitize_text
 
 ASTRA_MODEL_ID = "gpt-6.3-astra"
 ASTRA_MODEL_RE = re.compile(r"^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$", re.I)
+_FILE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 ASTRA_SUPPORTED_FORMATS = frozenset({"mp4", "webm"})
 ASTRA_SUPPORTED_EXTENSIONS = frozenset({".mp4", ".webm"})
 ASTRA_MAX_VIDEO_BYTES = 512 * 1024 * 1024  # 512 MiB official Files/video understanding limit
@@ -61,10 +63,18 @@ def _is_loopback_url(base_url: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+def is_valid_remote_file_id(file_id: Any) -> bool:
+    if not isinstance(file_id, str):
+        return False
+    cleaned = file_id.strip()
+    return bool(_FILE_ID_RE.fullmatch(cleaned) and ".." not in cleaned)
+
+
 def _extract_error_detail(body: str) -> str:
     text = (body or "").strip()
     if not text:
         return ""
+    raw = text[:220]
     try:
         import json
 
@@ -75,14 +85,14 @@ def _extract_error_detail(body: str) -> str:
                 msg = str(err.get("message") or "").strip()
                 code = str(err.get("code") or err.get("type") or "").strip()
                 if msg and code:
-                    return f"{code}: {msg}"[:260]
-                if msg:
-                    return msg[:260]
+                    raw = f"{code}: {msg}"[:260]
+                elif msg:
+                    raw = msg[:260]
             elif isinstance(err, str) and err.strip():
-                return err.strip()[:260]
+                raw = err.strip()[:260]
     except Exception:
         pass
-    return text[:220]
+    return sanitize_text(raw)
 
 
 def validate_astra_request(
@@ -91,9 +101,11 @@ def validate_astra_request(
     api_key: str,
     video_path: Optional[Path],
     confirmed: bool,
+    consent: Optional[Mapping[str, Any]] = None,
+    require_consent_binding: bool = False,
     max_video_bytes: int = ASTRA_MAX_VIDEO_BYTES,
 ) -> dict[str, Any]:
-    """Validate toggle, per-task consent, model, auth, and local video media before any upload."""
+    """Validate toggle, per-task consent binding, model, auth, and local video media before any upload."""
     if settings.get("astraDirectVideo") is not True:
         raise AstraVideoError(
             "未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。"
@@ -101,6 +113,10 @@ def validate_astra_request(
     if confirmed is not True:
         raise AstraVideoError(
             "未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。"
+        )
+    if require_consent_binding and not isinstance(consent, Mapping):
+        raise AstraVideoError(
+            "缺少与实际文件和目标地址绑定的逐任务上传授权凭据，已拒绝上传（本地视频未离开本机）。"
         )
     base_url = str(settings.get("baseURL") or "").strip().rstrip("/")
     if not base_url:
@@ -141,6 +157,36 @@ def validate_astra_request(
             "请先裁剪/分段压缩，或改用原有本地离线解析流程（系统不会自动切换服务商）。"
         )
 
+    from .stage_cache import compute_media_fingerprint
+
+    actual_fingerprint = compute_media_fingerprint(resolved)
+    if isinstance(consent, Mapping):
+        c_url = str(consent.get("baseURL") or "").strip().rstrip("/")
+        c_model = str(consent.get("model") or "").strip()
+        if c_url != base_url or c_model != model:
+            raise AstraVideoError(
+                "上传授权绑定的目标 API 地址或模型与当前配置不一致，已拒绝上传；请刷新后重新逐任务确认。"
+            )
+        c_size = consent.get("sizeBytes")
+        if c_size is None:
+            if require_consent_binding:
+                raise AstraVideoError("上传授权缺少已确认文件大小信息，已拒绝上传；请重新确认。")
+        else:
+            try:
+                if int(c_size) != size_bytes:
+                    raise AstraVideoError("本地视频文件大小与确认授权时不一致（文件可能已被替换或修改），已拒绝上传。")
+            except (TypeError, ValueError):
+                raise AstraVideoError("上传授权中的文件大小格式无效，已拒绝上传。") from None
+        c_fp = str(consent.get("fingerprint") or "").strip()
+        if c_fp:
+            if c_fp != actual_fingerprint:
+                raise AstraVideoError("本地视频文件指纹与确认授权时不一致（文件已被替换或修改），已拒绝上传。")
+        elif require_consent_binding:
+            raise AstraVideoError("上传授权缺少实际文件指纹绑定，已拒绝上传；请重新确认。")
+        c_name = str(consent.get("fileName") or "").strip()
+        if c_name and not consent.get("allowRenamedCopy") and c_name != resolved.name:
+            raise AstraVideoError("本地视频文件名与确认授权时不一致，已拒绝上传；请重新确认。")
+
     media_info = probe_media(resolved)
     if not media_info.get("hasVideo"):
         raise AstraVideoError(
@@ -158,6 +204,7 @@ def validate_astra_request(
         "path": resolved,
         "file_name": resolved.name,
         "size_bytes": size_bytes,
+        "fingerprint": actual_fingerprint,
         "container": container,
         "mime_type": mime_type,
         "duration": float(media_info.get("duration") or 0.0),
@@ -468,8 +515,9 @@ class AstraVideoNoteResult:
 
 def _cleanup_remote_file(base_url: str, api_key: str, file_id: str) -> bool:
     """Best-effort deletion of the temporary uploaded video file from OpenAI Files API."""
-    if not file_id:
+    if not is_valid_remote_file_id(file_id):
         return False
+    safe_id = quote(file_id.strip(), safe="")
     headers = {"Authorization": "Bearer " + api_key} if api_key else {}
     try:
         with httpx.Client(
@@ -479,7 +527,7 @@ def _cleanup_remote_file(base_url: str, api_key: str, file_id: str) -> bool:
             trust_env=False,
             follow_redirects=False,
         ) as cleanup_client:
-            res = cleanup_client.delete(f"files/{file_id}")
+            res = cleanup_client.delete(f"files/{safe_id}")
             return bool(res.is_success or res.status_code == 404)
     except Exception:
         return False
@@ -495,6 +543,8 @@ def generate_note_from_video_astra(
     subject_preset: str = "general",
     user_requirements: str = "",
     confirmed: bool = False,
+    consent: Optional[Mapping[str, Any]] = None,
+    require_consent_binding: bool = False,
     task_id: Optional[str] = None,
     cancellation: Optional[CancellationToken] = None,
     progress: Optional[Callable[[dict[str, Any]], None]] = None,
@@ -510,6 +560,8 @@ def generate_note_from_video_astra(
         api_key=api_key,
         video_path=video_path,
         confirmed=confirmed,
+        consent=consent,
+        require_consent_binding=require_consent_binding,
         max_video_bytes=max_video_bytes,
     )
     base_url = validated["base_url"]
@@ -586,7 +638,7 @@ def generate_note_from_video_astra(
             )
         except GenerationCancelled:
             raise
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, RuntimeError, OSError, ValueError) as exc:
             if token.cancelled:
                 raise GenerationCancelled("生成已由用户取消") from None
             raise AstraVideoError(
@@ -606,11 +658,12 @@ def generate_note_from_video_astra(
             )
         try:
             upload_data = upload_res.json()
-            file_id = str(upload_data.get("id") or "").strip() if isinstance(upload_data, Mapping) else ""
+            raw_file_id = str(upload_data.get("id") or "").strip() if isinstance(upload_data, Mapping) else ""
         except ValueError:
-            file_id = ""
-        if not file_id:
-            raise AstraVideoError("Files API 未返回有效的 file_id，无法继续视频理解。")
+            raw_file_id = ""
+        if not is_valid_remote_file_id(raw_file_id):
+            raise AstraVideoError("Files API 返回无效或不安全的 file_id，已中止操作。")
+        file_id = raw_file_id
 
         token.raise_if_cancelled()
         emit("astra_analyzing", 1, 2, 0.52, f"正在由 {model} 直接分析视频画面与音频…")
@@ -643,7 +696,7 @@ def generate_note_from_video_astra(
         started_req = tracker.start_request(image_count=0)
         try:
             resp = client.post("responses", json=payload)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, RuntimeError, OSError, ValueError) as exc:
             if token.cancelled:
                 raise GenerationCancelled("生成已由用户取消") from None
             tracker.record_failure(started_at=started_req, prompt=prompt)
@@ -719,6 +772,15 @@ def generate_note_from_video_astra(
             remote_file_deleted=None,
             media_meta=validated,
         )
+    except AstraVideoError as exc:
+        if file_id:
+            remote_deleted = _cleanup_remote_file(base_url, api_key, file_id)
+            file_id = None
+            if not remote_deleted:
+                raise AstraVideoError(
+                    f"{exc}（另：云端临时视频文件自动清理未确认成功，请在服务商控制台核对 Files 存储。）"
+                ) from None
+        raise
     finally:
         try:
             client.close()

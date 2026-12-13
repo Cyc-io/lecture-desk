@@ -200,6 +200,8 @@ def run_offline_pipeline(
     source_kind = str(params.get("sourceKind") or "local")  # "local" | "cloud" | "reprocess"
     direct_video = params.get("directVideo") is True
     direct_video_confirmed = params.get("directVideoConfirmed") is True
+    direct_video_consent = params.get("directVideoConsent") if isinstance(params.get("directVideoConsent"), dict) else None
+    require_consent_binding = bool(params.get("requireConsentBinding"))
     if direct_video:
         if source_kind == "cloud":
             raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM），请先选择本地视频。")
@@ -209,6 +211,9 @@ def run_offline_pipeline(
             raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
         if not direct_video_confirmed:
             raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
+        raw_ranges = params.get("timeRanges")
+        if (isinstance(raw_ranges, str) and raw_ranges.strip()) or (isinstance(raw_ranges, list) and len(raw_ranges) > 0):
+            raise Problem("GPT-6.3 Astra 直接视频理解会上传完整本地视频文件，暂不支持「自定义处理时间段」裁剪；请清空时间段后再确认，或改用原有本地离线解析模式。")
     existing_sid = params.get("sessionId")
     sid = existing_sid if (isinstance(existing_sid, str) and len(existing_sid) == 32) else uuid.uuid4().hex
     session_dir = engine.root / sid
@@ -390,7 +395,7 @@ def run_offline_pipeline(
         duration = float(media_info.get("duration") or 0.0)
         parsed_ranges = parse_time_ranges(params.get("timeRanges"), duration if duration > 0 else None)
 
-        if mode == "fast_text" and media_info.get("hasAudio") is False:
+        if not direct_video and mode == "fast_text" and media_info.get("hasAudio") is False:
             raise Problem("该媒体没有音轨，无法使用「极速文字模式」，请切换「完整图文模式」或选择含音轨机位")
 
         info_key = stage_key(fp=fingerprint, duration=duration)
@@ -438,70 +443,95 @@ def run_offline_pipeline(
             for st_key in ("audio", "asr", "slides", "ocr", "align"):
                 on_stage(st_key, "skipped", 100, skip_detail)
 
-            gen_cfg = {**engine.settings, "vision": False}
-            api_key = engine._resolve_key(gen_cfg)
-            validate_astra_request(
-                settings=gen_cfg,
-                api_key=api_key,
-                video_path=audio_media_path,
-                confirmed=direct_video_confirmed,
-            )
+            def _reset_session_stopped() -> None:
+                try:
+                    cur_meta = read(session_json_path) if session_json_path.is_file() else dict(session_meta)
+                    if cur_meta.get("recordingState") == "processing":
+                        cur_meta["recordingState"] = "stopped"
+                        save(session_json_path, cur_meta)
+                except Exception:
+                    pass
 
-            token = CancellationToken()
-            watcher_stop = threading.Event()
+            try:
+                gen_cfg = {**engine.settings, "vision": False}
+                confirmed_url = str(params.get("confirmedBaseURL") or "").strip().rstrip("/")
+                confirmed_model = str(params.get("confirmedModel") or "").strip()
+                if confirmed_url and confirmed_url != str(gen_cfg.get("baseURL") or "").strip().rstrip("/"):
+                    raise Problem("API Base URL 已在任务入队后发生变化，与授权目的地不一致，已拒绝上传。")
+                if confirmed_model and confirmed_model != str(gen_cfg.get("model") or "").strip():
+                    raise Problem("模型设置已在任务入队后发生变化，与授权模型不一致，已拒绝上传。")
 
-            def _watch_cancel() -> None:
-                while not watcher_stop.is_set():
-                    if cancel_check() or (cancel_event is not None and cancel_event.is_set()):
-                        token.cancel()
-                        return
-                    if cancel_event is not None:
-                        if cancel_event.wait(0.1):
+                api_key = engine._resolve_key(gen_cfg)
+                validate_astra_request(
+                    settings=gen_cfg,
+                    api_key=api_key,
+                    video_path=audio_media_path,
+                    confirmed=direct_video_confirmed,
+                    consent=direct_video_consent,
+                    require_consent_binding=require_consent_binding,
+                )
+
+                token = CancellationToken()
+                watcher_stop = threading.Event()
+
+                def _watch_cancel() -> None:
+                    while not watcher_stop.is_set():
+                        if cancel_check() or (cancel_event is not None and cancel_event.is_set()):
                             token.cancel()
                             return
-                    else:
-                        watcher_stop.wait(0.1)
+                        if cancel_event is not None:
+                            if cancel_event.wait(0.1):
+                                token.cancel()
+                                return
+                        else:
+                            watcher_stop.wait(0.1)
 
-            watcher = threading.Thread(target=_watch_cancel, daemon=True)
-            watcher.start()
-            try:
-                on_stage("note", "running", 5, "正在通过 GPT-6.3 Astra 直接分析本地视频…")
-                with _acquire(ai_semaphore):
-                    if note_fn is not None:
-                        note_result = note_fn(
-                            course,
-                            sid,
-                            gen_cfg,
-                            template_id=template_id,
-                            direct_video=True,
-                            direct_video_confirmed=True,
-                            video_path=audio_media_path,
-                        )
-                    else:
-                        note_result = engine.generate(
-                            course,
-                            sid,
-                            config=gen_cfg,
-                            template_id=template_id,
-                            user_requirements=user_requirements,
-                            force_refresh=bool(params.get("forceRefresh")),
-                            direct_video=True,
-                            direct_video_confirmed=True,
-                            video_path=audio_media_path,
-                            cancellation=token,
-                            progress_callback=lambda ev: on_stage(
-                                "note",
-                                "running",
-                                min(99.0, float(ev.get("progress") or 0.0) * 100.0),
-                                str(ev.get("detail") or ev.get("event") or "GPT-6.3 Astra 分析中…"),
-                            ),
-                        )
-            finally:
-                watcher_stop.set()
-                watcher.join(timeout=1.0)
+                watcher = threading.Thread(target=_watch_cancel, daemon=True)
+                watcher.start()
+                try:
+                    on_stage("note", "running", 5, "正在通过 GPT-6.3 Astra 直接分析本地视频…")
+                    with _acquire(ai_semaphore):
+                        if note_fn is not None:
+                            note_result = note_fn(
+                                course,
+                                sid,
+                                gen_cfg,
+                                template_id=template_id,
+                                direct_video=True,
+                                direct_video_confirmed=True,
+                                video_path=audio_media_path,
+                            )
+                        else:
+                            note_result = engine.generate(
+                                course,
+                                sid,
+                                config=gen_cfg,
+                                template_id=template_id,
+                                user_requirements=user_requirements,
+                                force_refresh=bool(params.get("forceRefresh")),
+                                direct_video=True,
+                                direct_video_confirmed=True,
+                                direct_video_consent=direct_video_consent,
+                                require_consent_binding=require_consent_binding,
+                                video_path=audio_media_path,
+                                cancellation=token,
+                                progress_callback=lambda ev: on_stage(
+                                    "note",
+                                    "running",
+                                    min(99.0, float(ev.get("progress") or 0.0) * 100.0),
+                                    str(ev.get("detail") or ev.get("event") or "GPT-6.3 Astra 分析中…"),
+                                ),
+                            )
+                finally:
+                    watcher_stop.set()
+                    watcher.join(timeout=1.0)
 
-            if isinstance(note_result, dict) and note_result.get("cancelled"):
-                raise Problem("任务已取消")
+                if isinstance(note_result, dict) and note_result.get("cancelled"):
+                    _reset_session_stopped()
+                    raise Problem("任务已取消")
+            except BaseException:
+                _reset_session_stopped()
+                raise
 
             on_stage("note", "done", 100, "GPT-6.3 Astra 直接视频笔记已生成")
             final_chapters = load_chapters(session_dir).get("chapters") or []

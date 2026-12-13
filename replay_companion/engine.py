@@ -758,6 +758,8 @@ class Engine:
         force_refresh: bool = False,
         direct_video: bool = False,
         direct_video_confirmed: bool = False,
+        direct_video_consent: Optional[dict[str, Any]] = None,
+        require_consent_binding: bool = False,
         video_path: Optional[Path] = None,
         max_video_bytes: Optional[int] = None,
     ):
@@ -849,6 +851,8 @@ class Engine:
                     "subject_preset": session.get("preset", "general"),
                     "user_requirements": req_text,
                     "confirmed": direct_video_confirmed is True,
+                    "consent": direct_video_consent,
+                    "require_consent_binding": require_consent_binding,
                     "task_id": gen_task_id,
                     "cancellation": token,
                     "progress": on_astra_progress,
