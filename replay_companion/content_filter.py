@@ -8,7 +8,6 @@ import re
 from typing import Any, Optional
 import wave
 
-import numpy as np
 
 from .engine import read, save
 
@@ -26,6 +25,8 @@ def detect_silence_intervals(
 ) -> list[dict[str, Any]]:
     """Lightweight energy + zero-crossing-rate VAD over 16 kHz mono PCM16 WAV segments.
     Conservative mid-lecture threshold (18s) protects normal teacher pauses from false removal."""
+    import numpy as np
+
     silent_spans: list[tuple[float, float]] = []
     for path in sorted(wav_files):
         parts = path.stem.split("-")

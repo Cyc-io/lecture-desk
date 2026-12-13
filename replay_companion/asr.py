@@ -8,7 +8,6 @@ import wave
 from pathlib import Path
 from typing import Callable
 
-import numpy as np
 
 from .diagnostics.environment import ModelFile
 from .downloads import (
@@ -264,6 +263,8 @@ def _split_samples_by_pauses(
     silence_rms: float = 180.0,
 ) -> list[tuple[int, int]]:
     """Split PCM16 samples along natural low-energy speech pauses for tighter ASR timestamps."""
+    import numpy as np
+
     total = int(samples.size)
     if total <= 0:
         return []
@@ -327,6 +328,8 @@ def transcribe_chunk(
     window_sec: int = 20,
 ) -> list[str]:
     """Transcribe a single mono PCM16 WAV segment using the reusable recognizer."""
+    import numpy as np
+
     path = Path(path)
     if recognizer is None:
         if progress:

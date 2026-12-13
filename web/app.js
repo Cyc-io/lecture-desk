@@ -287,7 +287,7 @@ function navigate(view) {
   }
   state.view = view
   for (const v of qsa('.view')) v.classList.toggle('active', v.id === 'view-' + view)
-  for (const b of qsa('#mainNav .nav-item')) b.classList.toggle('active', b.dataset.view === view)
+  for (const b of qsa('#mainNav .nav-item')) b.classList.toggle('active', b.dataset.view === (['reader', 'editor'].includes(view) ? 'library' : view))
   const activeEl = $('view-' + view)
   $('pageHeading').textContent = activeEl?.dataset.title || '工作台'
   $('appShell').classList.remove('sidebar-open')
@@ -296,7 +296,32 @@ function navigate(view) {
   if (view === 'tasks') refreshWindows().catch(() => {})
   if (view === 'settings') renderSettingsView()
   if (view === 'reader' && state.currentSession) renderReader()
-  if (view === 'editor' && state.currentSession) renderEditor()
+  if (view === 'editor' && state.currentSession) {
+    renderEditor()
+    selectEditorTab('markdown')
+  }
+}
+
+function setCourseMode(mode) {
+  if (!state.currentSession) return navigate('library')
+  if (mode === 'read') {
+    if (state.view !== 'reader') navigate('reader')
+    return
+  }
+  if (state.view !== 'editor') navigate('editor')
+  selectEditorTab(mode === 'export' ? 'export' : 'markdown')
+}
+
+function selectEditorTab(name) {
+  const exporting = name === 'export'
+  $('editorSubTabs').hidden = exporting
+  $('editorLayoutMode').hidden = exporting
+  $('editorSaveBtn').hidden = exporting
+  for (const button of qsa('#editorShell [data-course-mode]')) {
+    button.classList.toggle('active', button.dataset.courseMode === (exporting ? 'export' : 'edit'))
+  }
+  for (const button of qsa('#editorSubTabs .tab-btn')) button.classList.toggle('active', button.dataset.etab === name)
+  for (const pane of qsa('.etab-pane')) pane.classList.toggle('active', pane.id === 'etab-' + name)
 }
 
 // ------------------------------------------------------------------
@@ -505,22 +530,6 @@ function renderStatus(s) {
     $('topLivePill').hidden = true
   }
 
-  // Dashboard metrics
-  $('metricRecording').textContent = singleRec
-    ? `单课录制 · ${formatDuration(s.elapsed)}`
-    : isolated.length
-      ? `独立并行 · ${isolated.length} 门`
-      : genActive ? 'AI 生成中' : '空闲'
-  $('metricRecordingSub').textContent = singleRec
-    ? `${s.session?.course || ''} · 板书 ${s.boardCount} 张`
-    : isolated.length
-      ? isolated.map(t => t.course).join('、')
-      : (s.progress || '随时可开启单课挂课或导入 MP4')
-
-  $('metricDisk').textContent = freeBytes != null ? formatBytes(freeBytes) : '--'
-  const diskStateMap = {ok: '空间充足', low: '空间偏低，建议清理缓存', critical: '空间不足，已禁止/停止录制', unknown: '无法读取'}
-  $('metricDiskSub').textContent = diskStateMap[s.storage?.state || 'unknown'] || ''
-
   // Recovery Banner & Panel
   const recoveries = s.recoveries || []
   const banner = $('globalRecoveryBanner')
@@ -536,13 +545,12 @@ function renderStatus(s) {
 
   // Import status indicator
   if (s.importing) {
-    $('dashImportState').textContent = s.importing
     $('taskImportProgress').hidden = false
     $('taskImportProgress').textContent = s.importing
   } else if (!state.importing) {
-    $('dashImportState').textContent = '填写上方课程名后即可导入'
     $('taskImportProgress').hidden = true
   }
+
 
   // Active recording cards in Task Center
   renderActiveRecordingList(s)
@@ -701,6 +709,16 @@ function renderActiveRecordingList(s) {
   }
 }
 
+function directSummary(result) {
+  if (!result) return null
+  const usage = result.usage
+  const cleanup = result.remoteDeleted === true ? '已清理云端临时文件' : '云端清理未确认'
+  const cost = usage?.cost == null ? '费用未知' : `${usage.cost_is_estimate ? '预估' : ''}${usage.cost.toFixed(4)} ${usage.currency || 'USD'}`
+  return el('p', {className: 'hint-text', text: usage
+    ? `${cleanup} · Token 输入 ${usage.input_tokens} / 输出 ${usage.output_tokens} · ${cost}`
+    : cleanup})
+}
+
 function renderOfflineTasks(s) {
   const list = $('offlineTaskList')
   if (!list) return
@@ -709,7 +727,7 @@ function renderOfflineTasks(s) {
   $('offlineQueueSummary').textContent = activeCount ? `进行中 ${activeCount} 项 · 共 ${tasks.length} 条` : (tasks.length ? `共 ${tasks.length} 条历史记录` : '当前无离线解析任务')
   list.replaceChildren()
   if (!tasks.length) {
-    list.append(el('p', {className: 'muted-empty', text: '暂无离线解析任务。在工作台点击「云课堂快速生成笔记」或「本地视频导入」即可加入队列。'}))
+    list.append(el('p', {className: 'muted-empty', text: '在工作台开始处理后，可在这里查看进度。'}))
     return
   }
   const statusMap = {
@@ -774,10 +792,12 @@ function renderOfflineTasks(s) {
       }))
     }
 
-    const stageRows = (t.stages || []).map(st => el('div', {className: `stage-row ${st.status}`}, [
+    const displayedStages = (t.stages || []).filter(st => !t.directVideo || st.status !== 'skipped')
+    const stageRows = displayedStages.map(st => el('div', {className: `stage-row ${st.status}`}, [
       el('span', {className: 'st-sym', text: stageSym[st.status] || '○'}),
       el('span', {text: st.label}),
       el('span', {className: 'st-pct', text: st.status === 'skipped' ? '跳过' : st.status === 'done' ? '100%' : st.status === 'running' ? `${Math.round(st.progress || 0)}%` : ''}),
+
     ]))
 
     let dlLine = ''
@@ -792,12 +812,13 @@ function renderOfflineTasks(s) {
         el('div', {className: 'inline-gap'}, [
           el('strong', {text: t.course || '离线课程'}),
           el('span', {className: `badge ${cls}`, text: lbl}),
-          el('span', {className: 'tag-subtle', text: modeMap[t.mode] || t.mode}),
+          el('span', {className: 'tag-subtle', text: t.directVideo ? 'GPT-6.3 Astra' : modeMap[t.mode] || t.mode}),
           t.timeRanges ? el('span', {className: 'tag-subtle', text: '自定义区间'}) : null,
         ]),
         el('div', {className: 'inline-gap'}, actions),
       ]),
       el('div', {className: 'stage-checklist'}, stageRows),
+      t.directVideo ? directSummary(t.result) : null,
       dlLine ? el('p', {className: 'hint-text mt-6', text: dlLine}) : null,
       activeDetail ? el('p', {className: 'hint-text mt-6', text: activeDetail}) : null,
       t.error ? el('p', {className: 'hint-text mt-6', text: t.error}) : null,
@@ -820,8 +841,9 @@ function renderResourcePolicySummary(pol) {
 
 function setDashboardEntry(entry) {
   state.dashEntry = entry
-  for (const card of qsa('#dashEntryHero .entry-card')) {
+  for (const card of qsa('#dashEntryHero [data-entry]')) {
     card.classList.toggle('active', card.dataset.entry === entry)
+    card.setAttribute('aria-pressed', String(card.dataset.entry === entry))
   }
   const isRealtime = entry === 'realtime'
   $('offlineComposerPanel').hidden = isRealtime
@@ -832,13 +854,7 @@ function setDashboardEntry(entry) {
   $('offDetectTracksBtn').hidden = entry !== 'cloud_offline'
   $('offFallbackBanner').hidden = true
   $('offDuplicateBanner').hidden = true
-  if (entry === 'cloud_offline') {
-    $('offComposerTitle').textContent = '云课堂快速生成笔记（离线高速解析）'
-    $('offComposerDesc').textContent = '仅需确认课程名、处理模式与笔记模板即可开始；高级机位、时间段与采样参数按需展开。'
-  } else if (entry === 'local_mp4') {
-    $('offComposerTitle').textContent = '导入音视频与高速离线解析'
-    $('offComposerDesc').textContent = '支持拖拽或批量导入 MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG；纯音频自动跳过抽帧与 OCR，未配置 API Key 时自动按纯本地离线模式保存逐字稿与基础章节。'
-  }
+  $('offComposerTitle').textContent = entry === 'cloud_offline' ? '选择课程标签页' : '选择音视频'
   updateOfflineModeUI()
   refreshModeRecommendation().catch(() => {})
 }
@@ -859,8 +875,8 @@ function updateOfflineModeUI() {
   $('offPrivacyNote').textContent = mode === 'assets_only'
     ? '仅保存素材模式：全程本机运行，绝不调用任何付费 AI 模型，稍后可随时生成笔记。'
     : useAstra
-      ? `GPT-6.3 Astra 直接视频理解：提交前将逐任务弹窗确认上传授权本地视频（画面与音频，MP4/WebM ≤ 512 MB）至 ${state.config.baseURL}（模型：${state.config.model}）；不使用本地转写或抽帧冒充，不自动切换服务商。`
-      : '默认本机解码与 SenseVoice 离线转写；未配置 API Key 时将自动以纯本地离线模式保存逐字稿与基础章节。'
+      ? `完整视频将发送至 ${state.config.baseURL}，提交前需授权。`
+      : state.config?.hasKey ? `本机转写 · 生成笔记时发送至 ${state.config.baseURL}` : '未配置密钥，仅在本机处理。'
   renderRecommendHint()
 }
 
@@ -989,8 +1005,8 @@ function renderGenerationTasks(s) {
         el('div', {className: 'inline-gap'}, actions),
       ]),
       t.status === 'running' ? el('div', {className: 'progress-track mt-8'}, [barFill]) : null,
-      t.status === 'running' ? el('p', {className: 'hint-text', text: state.status?.progress || `${t.event || '处理中'} (${t.current || 0}/${t.total || 0})`}) : null,
-      usageLine ? el('p', {className: 'hint-text', text: usageLine}) : null,
+      t.status === 'running' ? el('p', {className: 'hint-text', text: t.detail || state.status?.progress || `${t.event || '处理中'} (${t.current || 0}/${t.total || 0})`}) : null,
+      t.directVideo && t.status !== 'running' ? directSummary(t) : usageLine ? el('p', {className: 'hint-text', text: usageLine}) : null,
       t.error ? el('p', {className: 'hint-text', text: t.error}) : null,
     ]))
   }
@@ -1007,7 +1023,7 @@ function syncActionButtons() {
 
   // Dashboard quick browser start
   $('dashBrowserStart').disabled = state.importing || genBusy || (!singleRec && !$('dashBrowserTab').value) || isolatedCount > 0
-  $('dashBrowserStart').textContent = singleRec ? '停止当前录制' : '2. 一键后台挂课'
+  $('dashBrowserStart').textContent = singleRec ? '停止当前录制' : '开始录制'
   $('dashBrowserOpen').disabled = state.importing
 
   // Task Center browser start
@@ -1023,7 +1039,6 @@ function syncActionButtons() {
 
   // Screen & Import buttons
   $('startScreenBtn').disabled = busy || !state.region
-  $('dashLocalMp4Btn').disabled = $('dashLinkBtn').disabled = busy
   $('taskLocalMp4Btn').disabled = $('taskLinkBtn').disabled = busy
 
   // Mode strip labels
@@ -1125,9 +1140,9 @@ async function doImportVideo(course, preset, file, linkUrl) {
 // ------------------------------------------------------------------
 // Library, Full-Text Search & Trash (View 3)
 // ------------------------------------------------------------------
-async function refreshLibrary() {
+async function refreshLibrary(startup = false) {
   const [sessRes, trashRes] = await Promise.all([
-    api('library/sessions', {includeDeleted: false}),
+    api('library/sessions', {includeDeleted: false, startup}),
     api('library/trash', {}),
   ])
   state.sessions = sessRes.sessions || []
@@ -1135,9 +1150,6 @@ async function refreshLibrary() {
 
   $('navLibCount').textContent = String(state.sessions.length)
   $('libTrashCount').textContent = String(state.trash.length)
-  const readyCount = state.sessions.filter(s => s.note_status === 'ready').length
-  $('metricLibrary').textContent = `${state.sessions.length} 节`
-  $('metricLibrarySub').textContent = `已生成 ${readyCount} 份复习笔记`
 
   renderDashboardRecent()
   renderLibraryList()
@@ -1427,7 +1439,6 @@ async function openSessionInEditor(sessionId) {
   try {
     await openSessionData(sessionId)
     navigate('editor')
-    renderEditor()
   } catch (err) { toast(err, 'error') }
 }
 
@@ -2203,7 +2214,13 @@ async function exportStandaloneHtml() {
   const s = state.currentSession
   if (!s) return
   try {
-    const mathCss = await fetch('/math.css').then(r => { if (!r.ok) throw new Error('无法读取公式样式'); return r.text() })
+    let mathCss = await fetch('/math.css').then(r => { if (!r.ok) throw new Error('无法读取公式样式'); return r.text() })
+    await Promise.all([...mathCss.matchAll(/url\((\/math-fonts\/[\w-]+\.woff2)\)/g)].map(async ([source, path]) => {
+      const response = await fetch(path)
+      if (!response.ok) throw new Error('无法读取公式字体')
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      mathCss = mathCss.replace(source, 'url(data:font/woff2;base64,' + btoa(String.fromCharCode(...bytes)) + ')')
+    }))
     const temp = document.createElement('div')
     renderMarkdownSafe(temp, s.note?.report || '')
     const framesHtml = (s.note?.frames || []).map((f, i) => {
@@ -2245,6 +2262,7 @@ function renderSettingsView() {
   $('setModel').value = state.config.model || ''
   $('setVision').checked = Boolean(state.config.vision)
   if ($('setAstraDirectVideo')) $('setAstraDirectVideo').checked = Boolean(state.config.astraDirectVideo)
+  $('setAstraDirectVideoDetails').open = Boolean(state.config.astraDirectVideo)
   $('setNoteTemplate').value = state.config.noteTemplate || 'standard'
   $('setChunkStrategy').value = state.config.chunkStrategy || 'hybrid'
   $('setNoteRequirements').value = state.config.noteRequirements || ''
@@ -2408,9 +2426,6 @@ function renderLocalModels(statusPayload) {
         el('span', {className: `badge ${cls}`, text: lbl}),
       ]))
     }
-    const overallMap = {ready: '本地语音已就绪', partial: '语音模型断点续传', mismatch: '语音模型校验失败', missing: '语音模型待下载'}
-    $('metricReadiness').textContent = overallMap[cat.status] || '检测中'
-    $('metricReadinessSub').textContent = (state.keyStatus?.protected ? 'DPAPI 密钥保护' : '密钥未加密/未配置')
   }
   if (dl) renderModelDownloadState(dl)
 }
@@ -2760,6 +2775,15 @@ function activateComposerTab(name) {
 async function pollNow() {
   const s = await api('status', {notificationCursor: state.notifCursor})
   renderStatus(s)
+  if (state.waitingForLibrary && s.libraryReady) {
+    await refreshLibrary(true)
+    state.waitingForLibrary = false
+    maybeOnboard()
+  }
+}
+
+function maybeOnboard() {
+  if (!state.preferences.onboardingCompleted && !state.sessions.length && state.view === 'dashboard') openOnboarding(1)
 }
 
 async function pollLoop() {
@@ -2884,11 +2908,15 @@ function bindEvents() {
   }
 
   // Dashboard 3-entry offline-first workflow controls
-  for (const card of qsa('#dashEntryHero .entry-card')) {
+  for (const card of qsa('#dashEntryHero [data-entry]')) {
     card.addEventListener('click', () => setDashboardEntry(card.dataset.entry))
   }
   $('offMode').addEventListener('change', updateOfflineModeUI)
   $('offUseAstraVideo')?.addEventListener('change', updateOfflineModeUI)
+  for (const button of qsa('[data-course-mode]')) button.addEventListener('click', () => setCourseMode(button.dataset.courseMode))
+  $('setAstraDirectVideo')?.addEventListener('change', event => {
+    $('setAstraDirectVideoDetails').open = event.target.checked
+  })
   $('genUseAstraVideo')?.addEventListener('change', updateGenerateModalPrivacy)
   $('offBrowserOpenBtn').addEventListener('click', () => openBrowserFn())
   $('offSwitchRealtimeBtn').addEventListener('click', () => setDashboardEntry('realtime'))
@@ -3364,7 +3392,6 @@ function bindEvents() {
   // Dashboard shortcuts & quick recording
   $('dashGoTasks').addEventListener('click', () => navigate('tasks'))
   $('dashViewAllLib').addEventListener('click', () => navigate('library'))
-  $('dashOpenScreenMode').addEventListener('click', () => { navigate('tasks'); activateComposerTab('screen') })
   for (const id of ['dashCourse', 'taskCourse']) {
     $(id).addEventListener('input', e => {
       state.userEditedCourse = Boolean(e.target.value.trim())
@@ -3430,21 +3457,6 @@ function bindEvents() {
     } catch (err) { toast(err, 'error') }
   })
 
-  // Dashboard MP4 / Link import
-  $('dashLocalMp4Btn').addEventListener('click', () => {
-    if (!$('dashCourse').value.trim()) return toast('请先填写课程名称', 'warning')
-    $('dashFileInput').click()
-  })
-  $('dashFileInput').addEventListener('change', () => {
-    const f = $('dashFileInput').files[0]
-    $('dashFileInput').value = ''
-    if (f) doImportVideo($('dashCourse').value, $('dashPreset').value, f, null)
-  })
-  $('dashLinkBtn').addEventListener('click', () => {
-    const url = $('dashLinkUrl').value
-    $('dashLinkUrl').value = ''
-    doImportVideo($('dashCourse').value, $('dashPreset').value, null, url)
-  })
 
   // Task Center composer tabs & experimental mode
   for (const btn of qsa('#taskComposerTabs .tab-btn')) {
@@ -3620,7 +3632,6 @@ function bindEvents() {
   })
   $('readerEditMetaBtn').addEventListener('click', () => state.currentSession && openMetadataModal(state.currentSession))
   $('readerGenerateBtn').addEventListener('click', () => state.currentSession && openGenerateModal(state.currentSession))
-  $('readerGoEditorBtn').addEventListener('click', () => state.currentSession && openSessionInEditor(state.currentSession.session_id))
   for (const btn of qsa('#inspectorTabs .tab-btn')) {
     btn.addEventListener('click', () => activateInspectorTab(btn.dataset.itab))
   }
@@ -3628,7 +3639,6 @@ function bindEvents() {
 
   // Editor, Versions, Reference & Export events
   $('editorPickLibBtn').addEventListener('click', () => navigate('library'))
-  $('editorBackReaderBtn').addEventListener('click', () => state.currentSession && openSessionInReader(state.currentSession.session_id))
   $('editorSaveBtn').addEventListener('click', saveEditorNote)
   $('editorTextarea').addEventListener('input', scheduleEditorPreview)
   for (const btn of qsa('#editorLayoutMode .seg-btn')) {
@@ -3639,11 +3649,7 @@ function bindEvents() {
     })
   }
   for (const btn of qsa('#editorSubTabs .tab-btn')) {
-    btn.addEventListener('click', () => {
-      for (const b of qsa('#editorSubTabs .tab-btn')) b.classList.remove('active')
-      btn.classList.add('active')
-      for (const p of qsa('.etab-pane')) p.classList.toggle('active', p.id === 'etab-' + btn.dataset.etab)
-    })
+    btn.addEventListener('click', () => selectEditorTab(btn.dataset.etab))
   }
   for (const btn of qsa('[data-md-insert]')) {
     btn.addEventListener('click', () => {
@@ -3774,8 +3780,9 @@ function bindEvents() {
         notePrices: state.config?.notePrices || {},
       })
       applyInitPayload(res)
+      updateOfflineModeUI()
       renderSettingsView()
-      toast('设置已保存（API Key 已加密存储）', 'success')
+      toast('设置已保存', 'success')
     } catch (err) { toast(err, 'error') }
   })
 
@@ -4349,7 +4356,7 @@ async function runCourseReviewGeneration(offlineOnly) {
 function clearStagedCoursewareUI() {
   state.stagedCourseware = null
   if ($('offCoursewareStatus')) {
-    $('offCoursewareStatus').textContent = '支持 PDF / PPTX / TXT / Markdown，辅助页码匹配与专业术语纠错（纯音频也可用）'
+    $('offCoursewareStatus').textContent = 'PDF、PPTX、TXT 或 Markdown'
   }
   if ($('offClearCoursewareBtn')) $('offClearCoursewareBtn').hidden = true
 }
@@ -4370,7 +4377,7 @@ function bindPhase2Events() {
       toast(`参考课件已就绪：${res.fileName}`, 'success')
     } catch (err) {
       state.stagedCourseware = null
-      $('offCoursewareStatus').textContent = '支持 PDF / PPTX / TXT / Markdown，辅助页码匹配与专业术语纠错（纯音频也可用）'
+      $('offCoursewareStatus').textContent = 'PDF、PPTX、TXT 或 Markdown'
       $('offClearCoursewareBtn').hidden = true
       toast(err, 'error')
     } finally {
@@ -4505,15 +4512,14 @@ async function boot() {
     }
     setDashboardEntry('cloud_offline')
     updateOfflineModeUI()
-    await refreshLibrary()
-    refreshWindows().catch(() => {})
+    state.waitingForLibrary = !data.libraryReady
     pollLoop()
+    refreshWindows().catch(() => {})
+    if (data.libraryReady) await refreshLibrary(true)
     if (state.preferences.checkUpdatesOnStartup) {
       runUpdateCheck(true).catch(() => {})
     }
-    if (!state.preferences.onboardingCompleted && state.sessions.length === 0) {
-      openOnboarding(1)
-    }
+    if (data.libraryReady) maybeOnboard()
   } catch (err) {
     toast(err, 'error')
   }

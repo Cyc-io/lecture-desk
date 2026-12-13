@@ -11,8 +11,6 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-import av
-import cv2
 
 from .capture import Board
 from .engine import course_name, save
@@ -81,6 +79,9 @@ def download(url, out):
 
 
 def extract(src, folder, progress):
+    import av
+    import cv2
+
     src.seek(0)
     if src.read(12)[4:8] != b"ftyp":
         raise Problem("文件不是可识别的 MP4")

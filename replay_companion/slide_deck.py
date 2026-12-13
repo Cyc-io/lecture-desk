@@ -28,9 +28,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-import cv2
-import numpy as np
-from PIL import Image, ImageOps
 
 from .exporters.common import (
     ExportError,
@@ -50,6 +47,9 @@ DECK_DISCLAIMER = "视频画面整理版（根据课堂视频实际出现画面�
 
 
 def _read_bgr(path: Path) -> Optional[np.ndarray]:
+    import cv2
+    import numpy as np
+
     try:
         raw = np.fromfile(str(path), dtype=np.uint8)
         if raw.size == 0:
@@ -106,6 +106,9 @@ def _text_similarity(a: str, b: str) -> tuple[float, float]:
 
 def _frame_metrics(bgr: np.ndarray) -> dict[str, Any]:
     """Compute grayscale thumbnail, masked comparison thumbnail, sharpness, blank/webcam heuristics."""
+    import cv2
+    import numpy as np
+
     h, w = bgr.shape[:2]
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     thumb = cv2.resize(gray, (320, 180), interpolation=cv2.INTER_AREA)
@@ -163,6 +166,9 @@ def _masked_diff(core_a: np.ndarray, core_b: np.ndarray) -> tuple[float, float]:
 
     Returns (overall_diff_ratio, added_content_ratio_in_b).
     """
+    import cv2
+    import numpy as np
+
     diff = cv2.absdiff(core_a, core_b)
     # Ignore small top-right or bottom-right PIP region (18% x 22%) if the rest of the frame is static
     h, w = diff.shape[:2]
@@ -197,6 +203,9 @@ def detect_ppt_crop_box(bgr: np.ndarray) -> Optional[tuple[int, int, int, int]]:
     confidently identified (35%–96% of frame area). Otherwise returns None so edge
     formulas and blackboard notes are never accidentally cut off.
     """
+    import cv2
+    import numpy as np
+
     h, w = bgr.shape[:2]
     if h < 120 or w < 160:
         return None
@@ -271,6 +280,9 @@ def compress_slide_image(
     jpeg_quality: int = 85,
 ) -> tuple[bytes, int, int]:
     """Read slide image, optionally apply crop_box, resize keeping exact aspect ratio, encode JPEG."""
+    from PIL import Image
+    from PIL import ImageOps
+
     max_edge = max(400, min(3200, int(max_long_edge)))
     quality = max(55, min(95, int(jpeg_quality)))
     try:
@@ -410,6 +422,8 @@ def extract_slide_deck(
     jpeg_quality: int = 85,
 ) -> dict[str, Any]:
     """Build or load the curated chronological slide deck manifest from existing keyframes."""
+    import numpy as np
+
     session_dir = Path(session_dir)
     manifest_path = session_dir / DECK_MANIFEST_NAME
     existing = _load_json(manifest_path, None)

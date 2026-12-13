@@ -13,8 +13,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
-import cv2
-import numpy as np
 
 from .asr import transcribe
 from .astra_video import generate_note_from_video_astra
@@ -651,6 +649,9 @@ class Engine:
         return result
 
     def _boards(self, sessionId):
+        import cv2
+        import numpy as np
+
         files = sorted(p for p in (self.root / sessionId).glob("board-*.jpg")
                        if re.fullmatch(r"board-[0-9]{1,12}\.jpg", p.name))
         result, thumbnails = [], []

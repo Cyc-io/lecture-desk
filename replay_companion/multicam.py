@@ -5,9 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Sequence
 
-import av
-import cv2
-import numpy as np
 
 from .capture import Board
 from .fast_media import _is_real_video_stream, _open_media_container, probe_media
@@ -17,6 +14,9 @@ from .provider import Problem
 
 def _frame_text_density(gray: np.ndarray) -> float:
     """Estimate slide/text visual density using edge density + high-contrast horizontal structure."""
+    import cv2
+    import numpy as np
+
     small = cv2.resize(gray, (320, 180), interpolation=cv2.INTER_AREA)
     edges = cv2.Canny(small, 60, 150)
     edge_ratio = float(np.mean(edges > 0))
@@ -29,6 +29,10 @@ def _frame_text_density(gray: np.ndarray) -> float:
 
 def analyze_local_cameras(paths: Sequence[str | Path]) -> dict[str, Any]:
     """Analyze 1..N local audio/video files using real stream probing + sparse visual sampling."""
+    import av
+    import cv2
+    import numpy as np
+
     analyzed: list[dict[str, Any]] = []
     for idx, raw_path in enumerate(paths):
         p = Path(raw_path)

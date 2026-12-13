@@ -4,9 +4,6 @@ import threading
 import time
 import wave
 
-import cv2
-import numpy as np
-
 
 def open_exclusive_media(directory, prefix, stamp_ms, suffix):
     """Create a uniquely timestamped media file exclusively without overwriting."""
@@ -27,6 +24,8 @@ class Board:
         self.score = self.count = 0
 
     def sample(self, image, elapsed):
+        import cv2
+
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         thumb = cv2.resize(gray, (320, 180), interpolation=cv2.INTER_AREA)
         sharpness = cv2.Laplacian(gray, cv2.CV_32F).var()
@@ -53,6 +52,9 @@ class Board:
 
     @staticmethod
     def diff(a, b):
+        import cv2
+        import numpy as np
+
         return np.mean(cv2.absdiff(a, b) > 25)
 
 
@@ -78,6 +80,9 @@ class Capture:
         self.stop.set()
 
     def sample(self, board, frame):
+        import cv2
+        import numpy as np
+
         self.last_frame_at = time.monotonic()
         self.last_frame_brightness = float(np.mean(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)))
         result = board.sample(frame, self.elapsed())
@@ -89,6 +94,8 @@ class Capture:
             self.board_count += 1
 
     def restore_board(self, board):
+        import cv2
+
         for path in sorted(self.directory.glob("board-*.jpg"), reverse=True):
             gray = read_board(path, cv2.IMREAD_GRAYSCALE)
             if gray is not None:
@@ -117,6 +124,8 @@ class Capture:
             self.ready[i].set()
 
     def audio(self):
+        import numpy as np
+
         import pyaudiowpatch as pa
 
         with pa.PyAudio() as audio:
@@ -169,6 +178,9 @@ class Capture:
                 stream.close()
 
     def video(self):
+        import cv2
+        import numpy as np
+
         import mss
 
         if sys.platform == "win32":
@@ -186,7 +198,12 @@ class Capture:
                 self.stop.wait(1 / self.speed)
 
 
-def read_board(path, mode=cv2.IMREAD_COLOR):
+def read_board(path, mode=None):
+    import cv2
+    import numpy as np
+
+    if mode is None:
+        mode = cv2.IMREAD_COLOR
     try:
         raw = path.read_bytes()
         if raw:
