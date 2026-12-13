@@ -1,30 +1,91 @@
-"""Build a source-only archive from an explicit list. No Git history or user data."""
+"""Build a source-only archive from an explicit allowlist. No Git history, models, or user data."""
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent
 FILES = (
-    "replay_companion/asr.py", "replay_companion/video.py",
+    ".gitignore",
+    ".gitattributes",
+    "README.md",
+    "LICENSE",
+    "requirements.txt",
+    "package.json",
+    "package-lock.json",
+    "start.cmd",
+    "start.bat",
+    "smoke.py",
+    "audio_isolation_smoke.py",
+    "P0_AUDIO_ISOLATION_HANDOFF.md",
+    "sync_core.py",
+    "pack.py",
+    "web/index.html",
+    "web/app.js",
+    "web/style.css",
+    "replay_companion/__init__.py",
+    "replay_companion/__main__.py",
+    "replay_companion/asr.py",
+    "replay_companion/browser.py",
+    "replay_companion/capture.py",
+    "replay_companion/engine.py",
+    "replay_companion/health.py",
+    "replay_companion/notifications.py",
+    "replay_companion/player_audio.js",
+    "replay_companion/power.py",
+    "replay_companion/presets/__init__.py",
+    "replay_companion/provider.py",
+    "replay_companion/recovery.py",
+    "replay_companion/region.py",
+    "replay_companion/storage_monitor.py",
+    "replay_companion/tasks.py",
+    "replay_companion/timeline.py",
+    "replay_companion/video.py",
     "replay_companion/windows.py",
-    "replay_companion/browser.py", "replay_companion/player_audio.js",
-    ".gitignore", ".gitattributes", "README.md", "LICENSE", "requirements.txt", "package.json",
-    "package-lock.json", "start.cmd", "start.bat", "smoke.py", "audio_isolation_smoke.py", "P0_AUDIO_ISOLATION_HANDOFF.md", "sync_core.py", "pack.py",
-    "web/index.html", "web/app.js", "web/style.css",
-    "replay_companion/__init__.py", "replay_companion/__main__.py",
-    "replay_companion/presets/__init__.py", "replay_companion/capture.py",
-    "replay_companion/engine.py", "replay_companion/provider.py", "replay_companion/region.py",
+    "replay_companion/security/__init__.py",
+    "replay_companion/security/api_keys.py",
+    "replay_companion/security/logging.py",
+    "replay_companion/downloads/__init__.py",
+    "replay_companion/downloads/model_downloader.py",
+    "replay_companion/diagnostics/__init__.py",
+    "replay_companion/diagnostics/environment.py",
+    "replay_companion/diagnostics/report.py",
+    "replay_companion/intelligence/__init__.py",
+    "replay_companion/intelligence/chunking.py",
+    "replay_companion/intelligence/citations.py",
+    "replay_companion/intelligence/emphasis.py",
+    "replay_companion/intelligence/generator.py",
+    "replay_companion/intelligence/models.py",
+    "replay_companion/intelligence/templates.py",
+    "replay_companion/intelligence/usage.py",
+    "replay_companion/library/__init__.py",
+    "replay_companion/library/core.py",
+    "replay_companion/exporters/__init__.py",
+    "replay_companion/exporters/common.py",
+    "replay_companion/exporters/equations.py",
+    "replay_companion/exporters/markdown.py",
+    "replay_companion/exporters/pdf.py",
+    "replay_companion/exporters/word.py",
     "docs/recording-reliability-integration.md",
-    "replay_companion/health.py", "replay_companion/recovery.py", "replay_companion/power.py",
-    "replay_companion/storage_monitor.py", "replay_companion/notifications.py",
+    "docs/integration/security.md",
+    "docs/integration/intelligence.md",
+    "docs/integration/library.md",
 )
 
-if __name__ == "__main__":
-    target = ROOT / "dist/lecture-desk-source.zip"
-    target.parent.mkdir(exist_ok=True)
-    with ZipFile(target, "w", ZIP_DEFLATED) as archive:
+FORBIDDEN_PREFIXES = ("data/", ".venv/", "node_modules/", ".git/", "dist/", "logs/")
+
+
+def build_archive(target: Path | None = None) -> Path:
+    dest = target or (ROOT / "dist/lecture-desk-source.zip")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(dest, "w", ZIP_DEFLATED) as archive:
         for name in FILES:
+            if name.startswith(FORBIDDEN_PREFIXES):
+                raise ValueError(f"Forbidden path in release whitelist: {name}")
             path = ROOT / name
-            if path.resolve() != path:
-                raise ValueError(name)
+            if not path.is_file() or path.is_symlink() or path.resolve() != path:
+                raise ValueError(f"Invalid source file: {name}")
             archive.write(path, "lecture-desk/" + name)
-    print(target)
+    return dest
+
+
+if __name__ == "__main__":
+    print(build_archive())

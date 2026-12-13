@@ -878,12 +878,17 @@ def make_server(home, port):
                     payload = resolved.read_bytes()
                 except OSError:
                     return self.reply(404, {"error": "无法读取导出文件"})
-                encoded_name = quote(resolved.name)
+                encoded_name = quote(resolved.name, safe="")
+                ascii_fallback = re.sub(r"[^A-Za-z0-9._-]+", "_", resolved.name).strip("._") or ("export" + resolved.suffix)
+                if not ascii_fallback.endswith(resolved.suffix):
+                    ascii_fallback += resolved.suffix
                 return self.reply(
                     200,
                     payload,
                     mime,
-                    extra_headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"},
+                    extra_headers={
+                        "Content-Disposition": f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_name}'
+                    },
                 )
             if self.path not in static:
                 return self.reply(404, {})
@@ -955,6 +960,15 @@ def make_server(home, port):
             self.reply(200, result)
 
     class LectureServer(ThreadingHTTPServer):
+        allow_reuse_address = False
+
+        def server_bind(self):
+            if sys.platform == "win32" and hasattr(self.socket, "setsockopt"):
+                import socket
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
         def server_close(self):
             try:
                 coordinator.shutdown()

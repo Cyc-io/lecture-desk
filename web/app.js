@@ -144,7 +144,7 @@ function toast(message, kind = 'info') {
   const text = message instanceof Error ? message.message : String(message || '')
   if (!text) return
   const stack = $('toastStack')
-  const item = el('div', {className: `toast ${kind}`, text})
+  const item = el('div', {className: `toast ${kind}`, text, title: '点击关闭', onClick: () => item.remove()})
   stack.append(item)
   setTimeout(() => item.remove(), kind === 'error' ? 5600 : 3600)
 }

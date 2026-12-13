@@ -808,7 +808,7 @@ textarea { resize: vertical; line-height: 1.6; }
 .notif-item strong { display: block; font-size: 12.5px; }
 .notif-item p { margin: 2px 0 0; color: var(--ink-secondary); }
 
-.toast-stack { position: fixed; right: 20px; bottom: 20px; z-index: 80; display: flex; flex-direction: column; gap: 8px; max-width: 380px; }
+.toast-stack { position: fixed; right: 20px; top: 64px; z-index: 80; display: flex; flex-direction: column; gap: 8px; max-width: 380px; pointer-events: none; }
 .toast {
   padding: 11px 14px;
   border-radius: var(--radius-sm);
@@ -819,6 +819,8 @@ textarea { resize: vertical; line-height: 1.6; }
   box-shadow: var(--shadow-md);
   font-size: 13px;
   overflow-wrap: anywhere;
+  pointer-events: auto;
+  cursor: pointer;
 }
 .toast.error { border-left-color: var(--danger); }
 .toast.warning { border-left-color: var(--warning); }
@@ -883,6 +885,7 @@ kbd { padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border-stron
   .view-container { padding: 14px 12px 28px; }
   .form-grid { grid-template-columns: 1fr; }
   .field.span-2 { grid-column: auto; }
+  .inline-bar > .flex-1 { flex-basis: 100%; width: 100%; }
   .session-row { grid-template-columns: 1fr; }
   .reader-paper { padding: 18px 16px; }
 }
