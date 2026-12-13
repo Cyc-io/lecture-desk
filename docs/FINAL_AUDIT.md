@@ -1,7 +1,7 @@
 # Lecture Desk 全仓库独立代码审查报告（Release Candidate `v1.0.0-rc.1`）
 
-- **审查日期**：2026-12-13（已包含 `GPT-6.3 Astra` 可选直传视频理解与发布前只读代码审核修复）
-- **审查分支 / 工作树**：`codex/lecture-release`（合入 `codex/lecture-astra-video` 并完成发布前只读审核发现的 P0/P1/P2 修复）
+- **审查日期**：2026-12-13（已合入 `codex/ffmpeg-lgpl-compliance` 与 `codex/ui-simplify`，并完成发布集成修复与重打校验）
+- **审查分支 / 工作树**：`codex/lecture-release`（位于 `C:/Users/cyc/Desktop/lecture-desk-release`，已合入 `7b9641a` 与 `36156fa`，并包含 `pack.py` 白名单补全与 `do_POST` `_CountingReader` Loopback 早退断连/超时修复）
 - **审查范围**：全部 Python 后端模块（39 个文件）、原生 Web 前端（`web/index.html`, `web/app.js`, `web/style.css`）、浏览器采集脚本（`player_audio.js`）、离线解析/提取课件/参考课件/跨课次复习模块、打包脚本及全部测试套件。
 
 ---
@@ -73,23 +73,28 @@
 
 ---
 
-## 三、Windows x64 媒体发布复核（2026-12-13）
+## 三、Windows x64 媒体与集成发布复核（2026-12-13）
 
-方案 A 从无补丁源码构建 FFmpeg 8.1.3、PyAV 18.1.1。FFmpeg 发布签名和原始输入 SHA-256 已核实。两次本机构建的 7 个 DLL 与 49 个 PyAV 扩展哈希一致。详见 [第三方告知](../THIRD_PARTY_NOTICES.md)。此前的预编译轮子产物仍禁止分发。
+方案 A 从无补丁源码构建 FFmpeg 8.1.3、PyAV 18.1.1。FFmpeg 发布签名和原始输入 SHA-256 已核实。详见 [第三方告知](../THIRD_PARTY_NOTICES.md)。此前的预编译轮子产物仍禁止分发。
 
-本地 `1.0.0-rc.1` 便携 ZIP 内有 1306 个文件。审计 JSON 的 `dlls` 和 `licenses` 分别记录 23 个 DLL 和 54 份许可文件的路径与 SHA-256。`libraries` 保存直接从 ZIP 所含七个库读取的版本、许可与完整编译参数。avutil 60.26.103、avcodec 62.28.103 和 avformat 62.12.103 均报告 `LGPL version 2.1 or later`。已枚举确认零编码器，无 x264、x265、iconv、独立 GCC 运行库或 OpenCV FFmpeg DLL。Inno Setup 6.7.4 使用与 ZIP 逐文件核对过的目录编译。
+合并 `codex/ui-simplify` 后保持 `1306` 个便携 ZIP 文件与既定 `LAYOUT_SHA256` 不变。审计 JSON 的 `dlls` 和 `licenses` 分别记录 23 个 DLL 和 54 份许可文件的路径与 SHA-256。`libraries` 保存直接从 ZIP 所含七个库读取的版本、许可与完整编译参数。avutil 60.26.103、avcodec 62.28.103 和 avformat 62.12.103 均报告 `LGPL version 2.1 or later`。已枚举确认零编码器，无 x264、x265、iconv、独立 GCC 运行库或 OpenCV FFmpeg DLL。Inno Setup 6.7.4 使用与 ZIP 逐文件核对过的目录编译。
 
 | 本地产物 | 字节 | SHA-256 |
 | --- | ---: | --- |
-| portable.zip | 81966587 | `0eff761ab2691e2252999da0cc690404d3832354a564eab1f421377b2ed5e791` |
-| setup.exe | 54114932 | `5e8a9198f4113728cdd35165b3a43b5e9fa9ef2881b3a9215ab01fc47bd82141` |
-| third-party-corresponding-source.zip | 16403578 | `4bfac8a97d1099a4d6d6662bd3a1a26c8aefbaa594383f2cf9b5428725184434` |
+| LectureDesk-1.0.0-rc.1-windows-x64-portable.zip | 81966456 | `cc50d33a4bfa333facf686840cf92488f75e7d1881265dea81640bd0edad98fb` |
+| LectureDesk-1.0.0-rc.1-windows-x64-setup.exe | 54122533 | `408da25e49ac7aa4b6234fe7d22572696bc0b78b5fbff4598b44c0ff8dec40ea` |
+| LectureDesk-1.0.0-rc.1-third-party-corresponding-source.zip | 16403578 | `702fcff8e4b9fef42d449445ef2abf4afdde25f97724e892f5298f62166b389d` |
+| LectureDesk-1.0.0-rc.1-windows-x64-audit.json | 16837 | `dd85457f729fd51285d0032ee1681f1f4fb22ae72421dba8fe7a0fb67ce08761` |
 
-独立中文含空格目录的 EXE 通过版本、启动及无 Key 离线测试。H.264/AAC MP4 和 VP9/Opus WebM 各解码 55/200 帧，采样 13 次，输出 4 张 JPEG。单声道 16 kHz、16 位 PCM 分别为 20.096 秒和 20.000 秒。MP3、WAV、M4A、AAC、FLAC、OGG 均通过短音频测试。
+`lecture-desk-source.zip` 的具体字节数与 SHA-256 见 `dist/SHA256SUMS.txt`（随最终 `pack.py` 生成）。
 
-仅覆盖所测合成样本。未启用 AV1 解码、网络协议和 x86 汇编优化，长课性能及其他编码组合待测。未测试真实课堂、付费 API、远端工作流、签名和安装升级。此归档仅对应媒体栈，NumPy 的 GCC 运行时例外另见其许可文件。发布时需按当次哈希提供同版源码，禁止复用本表校验新构建。
+独立临时目录解压运行 `smoke_windows.py` 通过 `--version`、`--smoke-boot` 及无 Key 离线多格式解码验证：H.264/AAC MP4 和 VP9/Opus WebM 各解码 55/200 帧，采样 13 次，输出 4 张 JPEG，单声道 16 kHz PCM 分别为 20.096 秒和 20.000 秒；MP3、WAV、M4A、AAC、FLAC、OGG 均通过短音频测试。Playwright 实浏览器验收通过（4 个主导航、3 个分段入口、Astra 默认关闭/取消拒绝 0 请求/确认上传/云端临时文件清理与 Token/费用显示、`/math-fonts/*.woff2`、KaTeX 公式、`.cite-chip` 时间轴跳转、`read/edit/export` 模式切换、无真实控制台报错）。
 
-本轮 `unittest discover -s tests` 运行 83 项，82 项通过，1 项仅适用于非 Windows。六个子目录各自复跑也通过（其中 diagnostics、downloads、security 已计在顶层）。去重后共 139 项，138 项通过、1 项跳过。首次 Astra 本地 HTTP 拒绝上传测试遇到 WinError 10053，隔离代理变量后整套重跑通过，未证实根因。`smoke.py` 25 项及合成音轨隔离通过。测试造样环境包含编码器，发行环境独立构建。
+`do_POST` 早先在 400/500 早退响应上偶发 `[WinError 10053]` / `httpx.ReadTimeout` 的根因已查明并修复：改用 `_CountingReader` 精确统计已读取字节数并仅在 `0 < size - bytes_read <= 4 MiB` 时排空未读请求体，消除了误判整包未读或客户端提前断连导致的异常。
+
+仅覆盖所测合成样本与本地 Mock 服务。未启用 AV1 解码、网络协议和 x86 汇编优化，长课性能及其他编码组合待测。未测试真实课堂、付费 API、远端工作流、代码签名与升级覆盖安装。此归档仅对应媒体栈，NumPy 的 GCC 运行时例外另见其许可文件。发布时需按当次构建哈希提供同版源码。
+
+集成后回归套件：`unittest discover -s tests` 86 项（85 通过，1 项非 Windows 跳过）；6 个子目录（`intelligence` 29、`library` 17、`exporters` 10、`diagnostics` 6、`downloads` 14、`security` 14 其中 1 跳过）全部通过；`smoke.py` 25 项及 `audio_isolation_smoke.py` 通过；测试环境保留编码器用于造样，发行构建环境独立隔离。
 
 ### 最终 ZIP 的 avutil 实测值
 

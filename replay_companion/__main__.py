@@ -1722,6 +1722,32 @@ def make_server(home, port):
             if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
                     or self.headers.get("X-Lecture") != "1" or not self.path.startswith("/api/")):
                 return self.reply(403, {"error": "请从本机控制台操作"})
+            bytes_read = 0
+            raw_rfile = self.rfile
+
+            class _CountingReader:
+                def read(self, n: int = -1) -> bytes:
+                    nonlocal bytes_read
+                    data = raw_rfile.read(n)
+                    if data:
+                        bytes_read += len(data)
+                    return data
+
+            counted_rfile = _CountingReader()
+            size = 0
+
+            def _drain_small_unread() -> None:
+                remaining = size - bytes_read
+                if 0 < remaining <= 4 * 1024 * 1024:
+                    try:
+                        while remaining > 0:
+                            chunk = raw_rfile.read(min(65536, remaining))
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                    except OSError:
+                        pass
+
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 if self.path == "/api/courseware-upload":
@@ -1744,7 +1770,7 @@ def make_server(home, port):
                         written = 0
                         with part.open("xb") as out:
                             while written < size:
-                                chunk = self.rfile.read(min(1024 * 1024, size - written))
+                                chunk = counted_rfile.read(min(1024 * 1024, size - written))
                                 if not chunk:
                                     raise Problem("课件上传中断")
                                 out.write(chunk)
@@ -1838,7 +1864,7 @@ def make_server(home, port):
                         written = 0
                         with part.open("xb") as out:
                             while written < size:
-                                chunk = self.rfile.read(min(1024 * 1024, size - written))
+                                chunk = counted_rfile.read(min(1024 * 1024, size - written))
                                 if not chunk:
                                     raise Problem("媒体上传中断")
                                 out.write(chunk)
@@ -1885,11 +1911,11 @@ def make_server(home, port):
                         if self.path == "/api/file":
                             self.connection.settimeout(60)
                             meta = json.loads(unquote(self.headers["X-Video"]))
-                            result = import_video(engine, meta, state, self.rfile, size)
+                            result = import_video(engine, meta, state, counted_rfile, size)
                         else:
                             if not 0 < size <= 16384:
                                 raise Problem("链接长度无效")
-                            result = import_video(engine, json.loads(self.rfile.read(size)), state)
+                            result = import_video(engine, json.loads(counted_rfile.read(size)), state)
                         try:
                             library.scan()
                         except Exception:
@@ -1902,7 +1928,8 @@ def make_server(home, port):
                 max_size = 4 * 1024 * 1024 if action in LARGE_BODY_ACTIONS else 65536
                 if not 0 < size <= max_size:
                     raise Problem("请求大小无效")
-                data = json.loads(self.rfile.read(size))
+                raw_body = counted_rfile.read(size)
+                data = json.loads(raw_body)
                 if not isinstance(data, dict):
                     raise Problem("请求格式无效")
                 result = dispatch(action, data)
@@ -1926,10 +1953,13 @@ def make_server(home, port):
             except SessionNotFound as exc:
                 return self.reply(404, {"error": str(exc)})
             except (Problem, ExportError, UnsafeSessionPath, LibraryError) as exc:
+                _drain_small_unread()
                 return self.reply(400, {"error": str(exc)})
             except (KeyError, ValueError, TypeError):
+                _drain_small_unread()
                 return self.reply(400, {"error": "参数或数据格式错误"})
             except Exception as exc:
+                _drain_small_unread()
                 from .security.logging import sanitize_text
                 msg = sanitize_text(friendly_error(exc, context="操作"))
                 return self.reply(500, {"error": msg})

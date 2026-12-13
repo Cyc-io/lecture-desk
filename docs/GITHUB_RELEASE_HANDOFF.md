@@ -6,10 +6,10 @@
 
 ## 一、分支与提交状态
 
-- 本地验证工作树为 `lecture-desk-lgpl`。旧目录保留原包。
-- `codex/ffmpeg-lgpl-compliance` 从 `codex/lecture-release` 的 `9a09af49d1fd82836fda537f30447bdc05d25f4d` 派生。
-- **原始分支保护状态**：`codex/preview`、`codex/lecture-integration`、`codex/recording-reliability`、`codex/lecture-intelligence`、`codex/lecture-security`、`codex/lecture-library`、`codex/lecture-offline` 及其各自工作树均未改动。
-- **建议发布版本 / Tag**：`v1.0.0-rc.1`（Pre-release 候选版；经真实校园课堂人工冒烟后再升级正式版 `v1.0.0`）
+- 当前集成工作树为 `C:/Users/cyc/Desktop/lecture-desk-release`（分支 `codex/lecture-release`），已按顺序合入 `codex/ffmpeg-lgpl-compliance`（`7b9641a`）与 `codex/ui-simplify`（`36156fa`），无合并冲突。旧目录与旧存档保留未动。
+- **补充集成修复**：在 `pack.py` 白名单补齐 `tests/test_astra_video.py` 与 `tests/test_startup_assets.py`；在 `replay_companion/__main__.py` 为 early 400/500 POST 响应补充 `_drain_small_unread()`，消除 Windows loopback 上传被拒时的 `[WinError 10053]`。
+- **原始分支保护状态**：`codex/preview`、`codex/lecture-integration`、`codex/lecture-astra-video`、`codex/ffmpeg-lgpl-compliance`、`codex/ui-simplify` 等分支及各自工作树均未改动。
+- **发布版本与 Tag 注意事项**：远端已存在仅含源码的 `v1.0.0-rc.1` Pre-release（指向 `9a09af4`）。请不要强推或移动既有 `v1.0.0-rc.1` Tag；建议在确认版本号后（如升级 `v1.0.0-rc.2` 或 `v1.0.0`）使用新标签触发发布。
 
 ### 本地提交拆分清单（Conventional Commits）
 1. 合并五个功能分支并解决 `browser.py` 冲突
@@ -53,7 +53,7 @@
 ## 三、建议 GitHub Release 说明草稿（`v1.0.0-rc.1`）
 
 ```markdown
-## Lecture Desk v1.0.0-rc.1 · 课堂实录统一集成候选版
+## Lecture Desk · 课堂实录统一集成候选版（含界面精简、启动提速与 Windows LGPL 媒体重建）
 
 Windows 版动态使用 FFmpeg 8.1.3（LGPL-2.1-or-later）。同页 `LectureDesk-1.0.0-rc.1-third-party-corresponding-source.zip` 提供 FFmpeg 与 PyAV 18.1.1 的对应源码、配置和构建脚本。替换方法见 `THIRD_PARTY_NOTICES.md`。
 
