@@ -742,8 +742,11 @@ class TaskCoordinator:
     def _public_offline_task(self, task: dict[str, Any]) -> dict[str, Any]:
         pub = {k: v for k, v in task.items() if k != "params"}
         params = task.get("params") or {}
+        res = task.get("result") or {}
         pub["sourceKind"] = params.get("sourceKind", "local")
         pub["mode"] = params.get("mode", "fast_text")
+        pub["mediaType"] = res.get("mediaType") or params.get("mediaType")
+        pub["offlineMode"] = bool(res.get("offlineMode"))
         pub["templateId"] = params.get("templateId")
         pub["timeRanges"] = params.get("timeRanges")
         pub["keepVideo"] = params.get("keepVideo", True)

@@ -28,11 +28,24 @@ from .engine import Engine, NoteConflictProblem, read, save
 from .exporters import (
     export_docx,
     export_markdown_course,
+    export_markdown_file,
     export_markdown_session,
     export_pdf,
+    export_srt,
+    export_transcript_markdown,
+    export_transcript_txt,
+    export_vtt,
 )
 from .exporters.common import ExportError
-from .intelligence import TemplateError, TemplateRegistry
+from .fast_media import SUPPORTED_MEDIA_EXTENSIONS, probe_media
+from .intelligence import (
+    TemplateError,
+    TemplateRegistry,
+    generate_rule_chapters,
+    load_chapters,
+    save_chapters,
+    validate_manual_chapters,
+)
 from .library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
 from .multicam import analyze_cloud_tracks, analyze_local_cameras
 from .ocr import shared_ocr
@@ -668,6 +681,29 @@ def make_server(home, port):
                             "url": f"/api/board/{sid}/{bp.name}",
                         })
             item["rawBoards"] = raw_boards
+            chapters_data = load_chapters(directory)
+            if not chapters_data.get("chapters") and (transcript_raw or item["ocrItems"] or raw_boards):
+                auto_ch = generate_rule_chapters(
+                    transcript=transcript_raw,
+                    ocr_items=item["ocrItems"],
+                    frames=raw_boards,
+                    note_markdown=((item.get("note") or {}).get("report") or ""),
+                    timeline=timeline,
+                    source_type=source_type,
+                    duration=float(item.get("duration") or 0.0),
+                )
+                chapters_data = {
+                    "chapters": auto_ch,
+                    "source": "rules" if auto_ch else "none",
+                    "updatedAt": None,
+                    "warnings": [],
+                }
+            item["chapters"] = chapters_data.get("chapters") or []
+            item["chaptersMeta"] = {
+                "source": chapters_data.get("source") or "none",
+                "updatedAt": chapters_data.get("updatedAt"),
+                "warnings": chapters_data.get("warnings") or [],
+            }
             conflict = engine.get_conflict(sid)
             if conflict:
                 item["conflict"] = {
@@ -767,8 +803,20 @@ def make_server(home, port):
             fmt = str(data.get("format", "")).strip().lower()
             exports_dir = home / "exports"
             exports_dir.mkdir(parents=True, exist_ok=True)
+            time_axis = str(data.get("timeAxis") or "auto").strip().lower()
             if fmt == "markdown_session":
                 zip_bundle = data.get("zip", True) is not False
+                if not zip_bundle and data.get("singleFile") is True:
+                    out = export_markdown_file(
+                        library, data["sessionId"], exports_dir,
+                        include_front_matter=data.get("includeFrontMatter", True) is not False,
+                    )
+                    return {
+                        "format": fmt,
+                        "fileName": out.name,
+                        "downloadUrl": register_download(out, "text/markdown"),
+                        "isDirectory": False,
+                    }
                 out = export_markdown_session(
                     library, data["sessionId"], exports_dir,
                     include_front_matter=data.get("includeFrontMatter", True) is not False,
@@ -785,6 +833,38 @@ def make_server(home, port):
                 )
                 download_url = register_download(out, "application/zip") if zip_bundle else None
                 return {"format": fmt, "fileName": out.name, "downloadUrl": download_url, "isDirectory": not zip_bundle}
+            if fmt == "srt":
+                out, meta = export_srt(library, data["sessionId"], exports_dir, time_axis=time_axis)
+                return {
+                    "format": fmt,
+                    "fileName": out.name,
+                    "downloadUrl": register_download(out, "application/x-subrip"),
+                    "meta": meta,
+                }
+            if fmt == "vtt":
+                out, meta = export_vtt(library, data["sessionId"], exports_dir, time_axis=time_axis)
+                return {
+                    "format": fmt,
+                    "fileName": out.name,
+                    "downloadUrl": register_download(out, "text/vtt"),
+                    "meta": meta,
+                }
+            if fmt == "transcript_txt":
+                out, meta = export_transcript_txt(library, data["sessionId"], exports_dir, time_axis=time_axis)
+                return {
+                    "format": fmt,
+                    "fileName": out.name,
+                    "downloadUrl": register_download(out, "text/plain"),
+                    "meta": meta,
+                }
+            if fmt == "transcript_md":
+                out, meta = export_transcript_markdown(library, data["sessionId"], exports_dir, time_axis=time_axis)
+                return {
+                    "format": fmt,
+                    "fileName": out.name,
+                    "downloadUrl": register_download(out, "text/markdown"),
+                    "meta": meta,
+                }
             if fmt == "docx":
                 out = export_docx(library, data["sessionId"], exports_dir)
                 mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -792,7 +872,7 @@ def make_server(home, port):
             if fmt == "pdf":
                 out = export_pdf(library, data["sessionId"], exports_dir)
                 return {"format": fmt, "fileName": out.name, "downloadUrl": register_download(out, "application/pdf")}
-            raise Problem("不支持的导出格式（支持 markdown_session / markdown_course / docx / pdf）")
+            raise Problem("不支持的导出格式（支持 markdown_session / markdown_course / srt / vtt / transcript_txt / transcript_md / docx / pdf）")
 
         # --------------------------------------------------------------
         # Local Models, Storage & Environment Diagnostics
@@ -874,25 +954,30 @@ def make_server(home, port):
 
         if action == "offline-probe-local":
             raw_paths = data.get("paths") or ([] if not data.get("path") else [data.get("path")])
-            if not isinstance(raw_paths, list) or not raw_paths or len(raw_paths) > 3:
-                raise Problem("请提供 1 到 3 个本地 MP4 文件路径")
+            if not isinstance(raw_paths, list) or not raw_paths or len(raw_paths) > 20:
+                raise Problem("请提供 1 到 20 个本地音视频文件路径")
             resolved_paths = []
+            probed_infos = []
             for rp in raw_paths:
                 p = Path(str(rp).strip()).expanduser()
-                if not p.is_file() or p.is_symlink() or p.suffix.lower() != ".mp4":
-                    raise Problem(f"无效的本地 MP4 文件：{p.name}")
-                resolved_paths.append(p.resolve())
+                if not p.is_file() or p.is_symlink():
+                    raise Problem(f"无效的本地音视频文件：{p.name}")
+                resolved = p.resolve()
+                probed_infos.append(probe_media(resolved))
+                resolved_paths.append(resolved)
             mc = analyze_local_cameras(resolved_paths)
             primary_track = mc["tracks"][0]
             fp = compute_media_fingerprint(resolved_paths[0])
             dups = coordinator.fingerprints.find(fp, engine.root)
             total_size = sum(p.stat().st_size for p in resolved_paths)
+            any_video = any(info.get("hasVideo") for info in probed_infos)
+            any_audio = any(info.get("hasAudio") for info in probed_infos)
             rec = recommend_modes(
                 coordinator.speed_history,
                 duration=primary_track["duration"],
                 size_bytes=total_size,
-                has_audio=any(t["hasAudio"] for t in mc["tracks"]),
-                has_video=any(t["valid"] for t in mc["tracks"]),
+                has_audio=any_audio,
+                has_video=any_video,
                 supports_offline=True,
             )
             est = engine.storage.estimate_task_bytes(
@@ -903,6 +988,8 @@ def make_server(home, port):
             )
             return {
                 "multicam": mc,
+                "media": probed_infos,
+                "mediaType": "video" if any_video else "audio",
                 "fingerprint": fp,
                 "duplicates": dups,
                 "recommendation": rec,
@@ -996,10 +1083,52 @@ def make_server(home, port):
             sid = str(data.get("sessionId") or "")
             file_path = str(data.get("filePath") or "").strip()
             if not file_path:
-                raise Problem("请输入本地 MP4 文件完整路径")
+                raise Problem("请输入本地音视频文件完整路径")
             if not (engine.root / sid / "session.json").is_file():
                 raise Problem("未找到对应课程会话")
             return coordinator.media_registry.relink(sid, file_path)
+
+        if action == "session/chapters-save":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            directory = engine.root / sid
+            s_path = directory / "session.json"
+            if not s_path.is_file():
+                raise Problem("未找到对应课程会话")
+            meta = read(s_path)
+            duration = float(meta.get("duration") or 0.0)
+            validated = validate_manual_chapters(data.get("chapters"), duration=duration)
+            saved = save_chapters(directory, validated, source="manual", duration=duration)
+            return saved
+
+        if action == "session/chapters-auto":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            directory = engine.root / sid
+            if not (directory / "session.json").is_file():
+                raise Problem("未找到对应课程会话")
+            sess = library.get_session(sid)
+            timeline = load_timeline(directory)
+            ocr_file = directory / "ocr.json"
+            ocr_items = read(ocr_file) if ocr_file.is_file() else []
+            raw_boards = [
+                {"timestampMs": int(bp.stem.split("-")[1]), "name": bp.name}
+                for bp in sorted(directory.glob("board-*.jpg"))
+                if len(bp.stem.split("-")) >= 2 and bp.stem.split("-")[1].isdigit()
+            ]
+            duration = float(sess.get("duration") or 0.0)
+            chapters = generate_rule_chapters(
+                transcript=sess.get("transcript") or [],
+                ocr_items=ocr_items if isinstance(ocr_items, list) else [],
+                frames=raw_boards,
+                note_markdown=((sess.get("note") or {}).get("report") or ""),
+                timeline=timeline,
+                source_type=str(sess.get("source_type") or ""),
+                duration=duration,
+            )
+            return save_chapters(directory, chapters, source="rules", duration=duration)
 
         if action == "session/media-position":
             return coordinator.media_registry.save_position(
@@ -1166,13 +1295,14 @@ def make_server(home, port):
             self.wfile.write(body)
 
         def _serve_registered_media(self, sid: str, *, head_only: bool = False):
-            path = coordinator.media_registry.resolve_file(sid)
-            if path is None:
-                return self.reply(404, {"error": "本地视频未关联或已被移动/删除"})
+            resolved = coordinator.media_registry.resolve_media(sid)
+            if resolved is None:
+                return self.reply(404, {"error": "本地音视频未关联或已被移动/删除"})
+            path, media_mime, _ = resolved
             try:
                 total = path.stat().st_size
             except OSError:
-                return self.reply(404, {"error": "无法访问已登记的视频文件"})
+                return self.reply(404, {"error": "无法访问已登记的音视频文件"})
             range_hdr = self.headers.get("Range")
             start, end = 0, total - 1
             status = 200
@@ -1201,7 +1331,7 @@ def make_server(home, port):
                 status = 206
             length = max(0, end - start + 1)
             self.send_response(status)
-            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Type", media_mime)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-store")
@@ -1295,31 +1425,44 @@ def make_server(home, port):
                 size = int(self.headers.get("Content-Length", "0"))
                 if self.path == "/api/offline-upload":
                     if not 0 < size <= VIDEO_LIMIT:
-                        raise Problem("请选择非空且不超过 8 GiB 的 MP4")
+                        raise Problem("请选择非空且不超过 8 GiB 的音视频文件")
                     self.connection.settimeout(120)
                     meta = json.loads(unquote(self.headers.get("X-Video", "{}")))
                     if not isinstance(meta, dict):
-                        raise Problem("视频参数格式错误")
+                        raise Problem("媒体参数格式错误")
                     mode = str(meta.get("mode") or "fast_text")
                     if mode in ("fast_text", "full_multimedia") and meta.get("skipNote") is not True and meta.get("baseURL"):
                         check_destination(meta)
                     videos_dir = engine.storage.videos_root
                     videos_dir.mkdir(parents=True, exist_ok=True)
                     import uuid as _uuid
-                    dest = videos_dir / f"import-{_uuid.uuid4().hex[:16]}.mp4"
-                    part = dest.with_suffix(".part")
+                    raw_fname = str(meta.get("fileName") or "").strip()
+                    ext = Path(raw_fname).suffix.lower() if raw_fname else ".mp4"
+                    if ext not in SUPPORTED_MEDIA_EXTENSIONS:
+                        ext = ".media"
+                    dest = videos_dir / f"import-{_uuid.uuid4().hex[:16]}{ext}"
+                    part = dest.with_suffix(dest.suffix + ".part")
                     try:
                         written = 0
                         with part.open("xb") as out:
                             while written < size:
                                 chunk = self.rfile.read(min(1024 * 1024, size - written))
                                 if not chunk:
-                                    raise Problem("视频上传中断")
-                                if written == 0 and (len(chunk) < 8 or chunk[4:8] != b"ftyp"):
-                                    raise Problem("上传的文件不是标准 MP4")
+                                    raise Problem("媒体上传中断")
                                 out.write(chunk)
                                 written += len(chunk)
                         part.rename(dest)
+                        try:
+                            probed = probe_media(dest)
+                        except Problem:
+                            dest.unlink(missing_ok=True)
+                            raise
+                        if ext == ".media":
+                            fmt_ext = "." + str(probed.get("containerFormat") or "mp4").lower()
+                            if fmt_ext in SUPPORTED_MEDIA_EXTENSIONS:
+                                renamed = dest.with_suffix(fmt_ext)
+                                dest.rename(renamed)
+                                dest = renamed
                     finally:
                         part.unlink(missing_ok=True)
                     task = coordinator.enqueue_offline_task({

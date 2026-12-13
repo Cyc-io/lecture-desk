@@ -254,6 +254,65 @@ def release_shared_recognizer() -> None:
         _SHARED_RECOGNIZER["instance"] = None
 
 
+def _split_samples_by_pauses(
+    samples: np.ndarray,
+    rate: int,
+    *,
+    max_window_sec: float = 12.0,
+    min_window_sec: float = 2.0,
+    pause_sec: float = 0.35,
+    silence_rms: float = 180.0,
+) -> list[tuple[int, int]]:
+    """Split PCM16 samples along natural low-energy speech pauses for tighter ASR timestamps."""
+    total = int(samples.size)
+    if total <= 0:
+        return []
+    frame_len = max(1, int(rate * 0.1))  # 100ms energy frames
+    max_frames = max(10, int(round(max_window_sec / 0.1)))
+    min_frames = max(2, int(round(min_window_sec / 0.1)))
+    pause_frames = max(2, int(round(pause_sec / 0.1)))
+    n_frames = (total + frame_len - 1) // frame_len
+    if n_frames <= max_frames:
+        return [(0, total)]
+
+    rms = np.empty(n_frames, dtype=np.float32)
+    for idx in range(n_frames):
+        seg = samples[idx * frame_len: min(total, (idx + 1) * frame_len)].astype(np.float32)
+        rms[idx] = float(np.sqrt(np.mean(seg * seg))) if seg.size else 0.0
+
+    # Adaptive floor so quiet recordings still split at relative pauses
+    nonzero = rms[rms > 20.0]
+    adaptive_thresh = max(45.0, min(silence_rms, float(np.percentile(nonzero, 20)) * 0.55)) if nonzero.size else silence_rms
+
+    ranges: list[tuple[int, int]] = []
+    start_f = 0
+    while start_f < n_frames:
+        if n_frames - start_f <= max_frames:
+            ranges.append((start_f * frame_len, total))
+            break
+        search_lo = start_f + min_frames
+        search_hi = min(n_frames, start_f + max_frames)
+        # Prefer the last pause run >= pause_frames within [search_lo, search_hi)
+        cut_f = None
+        run = 0
+        for f in range(search_lo, search_hi):
+            if rms[f] < adaptive_thresh:
+                run += 1
+                if run >= pause_frames:
+                    cut_f = f - run // 2
+            else:
+                run = 0
+        if cut_f is None:
+            # No clean pause found: split at the quietest frame in the second half of the window
+            half_lo = start_f + max(min_frames, max_frames // 2)
+            rel_min = int(np.argmin(rms[half_lo:search_hi]))
+            cut_f = half_lo + rel_min
+        cut_f = max(start_f + 1, min(cut_f, n_frames))
+        ranges.append((start_f * frame_len, min(total, cut_f * frame_len)))
+        start_f = cut_f
+    return ranges
+
+
 def transcribe_chunk(
     path: Path,
     folder: Path,
@@ -289,6 +348,8 @@ def transcribe_chunk(
         if audio.getnchannels() != 1 or audio.getsampwidth() != 2:
             raise Problem("录音格式错误，需要单声道 PCM16")
         total_frames = audio.getnframes()
+        read_sec = max(int(window_sec), 20)
+        sub_max_sec = float(min(max(4, int(window_sec)), 12))
         while audio.tell() < total_frames:
             if pause_event is not None:
                 while not pause_event.is_set():
@@ -297,19 +358,24 @@ def transcribe_chunk(
                     pause_event.wait(0.15)
             if cancel_check and cancel_check():
                 return lines
-            stamp = offset + audio.tell() / rate
-            samples = np.frombuffer(audio.readframes(rate * window_sec), dtype="<i2")
-            if not samples.size:
+            base_frame = audio.tell()
+            block = np.frombuffer(audio.readframes(rate * read_sec), dtype="<i2")
+            if not block.size:
                 break
-            if samples.size < rate / 10 or np.max(np.abs(samples.astype(float))) < 20:
-                continue
-            with _DECODE_LOCK:
-                stream = recognizer.create_stream()
-                stream.accept_waveform(rate, samples.astype(np.float32) / 32768.0)
-                recognizer.decode_stream(stream)
-                text = stream.result.text.strip()
-            if text:
-                lines.append(f"[{stamp:.2f}s] {text}")
+            for seg_start, seg_end in _split_samples_by_pauses(block, rate, max_window_sec=sub_max_sec):
+                if cancel_check and cancel_check():
+                    return lines
+                samples = block[seg_start:seg_end]
+                if samples.size < rate / 10 or np.max(np.abs(samples.astype(float))) < 20:
+                    continue
+                stamp = offset + (base_frame + seg_start) / rate
+                with _DECODE_LOCK:
+                    stream = recognizer.create_stream()
+                    stream.accept_waveform(rate, samples.astype(np.float32) / 32768.0)
+                    recognizer.decode_stream(stream)
+                    text = stream.result.text.strip()
+                if text:
+                    lines.append(f"[{stamp:.2f}s] {text}")
     return lines
 
 

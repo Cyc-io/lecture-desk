@@ -11,6 +11,14 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 _TRANSCRIPT_TS_RE = re.compile(r"^\s*\[([0-9]+(?:\.[0-9]+)?)s\]\s*(.*)$")
+DIRECT_TIMELINE_SOURCES = frozenset({
+    "mp4",
+    "audio",
+    "local_audio",
+    "local_video",
+    "local_media",
+    "offline_cloud",
+})
 
 
 def _clean_float(value: Any) -> Optional[float]:
@@ -163,6 +171,7 @@ def enrich_transcript_with_timeline(
     source_type: str = "",
 ) -> list[dict[str, Any]]:
     """Convert raw transcript strings/dicts to structured segments with optional original_video_time."""
+    is_direct = str(source_type or "").lower() in DIRECT_TIMELINE_SOURCES
     result: list[dict[str, Any]] = []
     for index, item in enumerate(transcript or ()):
         if isinstance(item, str):
@@ -172,12 +181,15 @@ def enrich_transcript_with_timeline(
             body = match.group(2).strip() if match else text
             if not body:
                 continue
-            orig = recorded if source_type == "mp4" else map_recorded_to_video(points, recorded)
+            orig = recorded if is_direct else map_recorded_to_video(points, recorded)
             entry: dict[str, Any] = {"id": f"transcript:{index + 1:04d}", "text": body}
             if recorded is not None:
                 entry["recorded_time"] = round(recorded, 2)
             if orig is not None:
                 entry["original_video_time"] = round(orig, 2)
+                entry["time_basis"] = "media" if is_direct else "timeline_mapped"
+            elif recorded is not None:
+                entry["time_basis"] = "recorded_only"
             result.append(entry)
         elif isinstance(item, dict):
             text = str(item.get("text", item.get("content", ""))).strip()
@@ -189,7 +201,7 @@ def enrich_transcript_with_timeline(
                 recorded = ms / 1000.0 if ms is not None else None
             orig = _clean_float(item.get("original_video_time", item.get("originalTime")))
             if orig is None:
-                orig = recorded if source_type == "mp4" else map_recorded_to_video(points, recorded)
+                orig = recorded if is_direct else map_recorded_to_video(points, recorded)
             entry = dict(item)
             entry.setdefault("id", f"transcript:{index + 1:04d}")
             entry["text"] = text
@@ -197,6 +209,9 @@ def enrich_transcript_with_timeline(
                 entry["recorded_time"] = round(recorded, 2)
             if orig is not None:
                 entry["original_video_time"] = round(orig, 2)
+                entry.setdefault("time_basis", "media" if is_direct else "timeline_mapped")
+            elif recorded is not None:
+                entry.setdefault("time_basis", "recorded_only")
             result.append(entry)
     return result
 
@@ -207,6 +222,7 @@ def enrich_frames_with_timeline(
     source_type: str = "",
 ) -> list[dict[str, Any]]:
     """Attach original_video_time (seconds) and stable frame IDs to keyframe dicts."""
+    is_direct = str(source_type or "").lower() in DIRECT_TIMELINE_SOURCES
     enriched: list[dict[str, Any]] = []
     for index, frame in enumerate(frames or ()):
         if not isinstance(frame, dict):
@@ -216,7 +232,7 @@ def enrich_frames_with_timeline(
         recorded = (ms / 1000.0) if ms is not None else _clean_float(copy.get("recorded_time"))
         orig = _clean_float(copy.get("original_video_time", copy.get("originalTime")))
         if orig is None and recorded is not None:
-            orig = recorded if source_type == "mp4" else map_recorded_to_video(points, recorded)
+            orig = recorded if is_direct else map_recorded_to_video(points, recorded)
         if orig is not None:
             copy["original_video_time"] = round(orig, 2)
         copy.setdefault("id", f"frame:{index + 1:03d}")

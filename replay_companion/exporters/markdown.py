@@ -8,6 +8,7 @@ import shutil
 import zipfile
 from pathlib import Path
 
+from replay_companion.intelligence.chapters import format_chapter_clock, load_chapters
 from replay_companion.library import LibraryError
 
 from .common import (
@@ -26,6 +27,60 @@ from .common import (
 
 IMAGE_MARKDOWN_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 TRANSCRIPT_TIME_RE = re.compile(r"^\s*\[([0-9]+(?:\.[0-9]+)?)s\]\s*(.*)$")
+_CODE_SPAN_OR_FENCE_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
+_DISPLAY_BRACKET_MATH_RE = re.compile(r"\\\[([\s\S]+?)\\\]")
+_INLINE_PAREN_MATH_RE = re.compile(r"\\\((.+?)\\\)")
+_MATH_TOKEN_RE = re.compile(r"\\\$|\$\$[\s\S]*?\$\$|\$(?!\$)([^$\n]+?)(?<!\\)\$(?!\$)")
+
+
+def normalize_latex_delimiters(markdown: str) -> str:
+    """Normalize LaTeX math delimiters to standard `$` (inline) and `$$` (display) while preserving code blocks."""
+    if not isinstance(markdown, str) or not markdown:
+        return markdown or ""
+
+    def _transform_prose(segment: str) -> str:
+        # \[ ... \] -> $$ ... $$
+        def _repl_display(m: re.Match) -> str:
+            inner = m.group(1).strip()
+            if not inner:
+                return m.group(0)
+            return f"\n$$\n{inner}\n$$\n"
+
+        segment = _DISPLAY_BRACKET_MATH_RE.sub(_repl_display, segment)
+
+        # \( ... \) -> $...$
+        def _repl_inline(m: re.Match) -> str:
+            inner = m.group(1).strip()
+            if not inner:
+                return m.group(0)
+            return f"${inner}$"
+
+        segment = _INLINE_PAREN_MATH_RE.sub(_repl_inline, segment)
+
+        # Normalize balanced inline `$ expr $` -> `$expr$` left-to-right (never crosses closing/opening boundaries
+        # and never touches `\$` currency or `$$` display math).
+        def _repl_balanced(m: re.Match) -> str:
+            tok = m.group(0)
+            inner = m.group(1)
+            if inner is None:
+                return tok
+            if inner == inner.strip():
+                return tok
+            stripped = inner.strip()
+            if not stripped or re.fullmatch(r"\d[\d,.\s]*", stripped):
+                return tok
+            if not re.search(r"[\\^_{}=+\-*/()A-Za-z]", stripped):
+                return tok
+            return f"${stripped}$"
+
+        segment = _MATH_TOKEN_RE.sub(_repl_balanced, segment)
+        segment = re.sub(r"\n{3,}", "\n\n", segment)
+        return segment
+
+    parts = _CODE_SPAN_OR_FENCE_RE.split(markdown)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = _transform_prose(parts[idx])
+    return "".join(parts)
 
 
 def _yaml_value(value) -> str:
@@ -89,12 +144,16 @@ def _transcript_lines(transcript) -> list[tuple[str, float | None]]:
 
 
 def _build_note(session: dict, destination: Path, *, image_prefix: str = "assets",
-                include_front_matter: bool = True) -> Path:
+                include_front_matter: bool = True, include_images: bool = True) -> Path:
     destination.mkdir(parents=True, exist_ok=True)
     source_dir = session_source_directory(session)
     note = session.get("note") or {}
     report = str(note.get("report", "")) if isinstance(note, dict) else ""
-    report = _rewrite_markdown_images(report, source_dir, destination)
+    report = normalize_latex_delimiters(report)
+    if include_images:
+        report = _rewrite_markdown_images(report, source_dir, destination)
+    else:
+        report = _inert(IMAGE_MARKDOWN_RE.sub(lambda m: m.group(1), report))
     title = " ".join(str(session.get("course", "未命名课程")).splitlines()).strip() or "未命名课程"
     title = _inert(title)
     sections: list[str] = []
@@ -113,7 +172,17 @@ def _build_note(session: dict, destination: Path, *, image_prefix: str = "assets
             "---",
         ]
         sections.append("\n".join(metadata))
-    sections.append(f"# {title}\n\n{report}".rstrip())
+
+    chapters = load_chapters(source_dir).get("chapters") or []
+    header_body = f"# {title}\n\n{report}".rstrip()
+    sections.append(header_body)
+    if chapters:
+        ch_lines = ["## 课程章节"]
+        for ch in chapters:
+            if isinstance(ch, dict) and ch.get("title"):
+                ch_lines.append(f"- `{format_chapter_clock(ch.get('startTime', 0))}` {_inert(str(ch['title']))}")
+        if len(ch_lines) > 1:
+            sections.append("\n".join(ch_lines))
     transcript = _transcript_lines(session.get("transcript", []))
     if transcript:
         lines = ["## 课堂逐字稿"]
@@ -121,14 +190,15 @@ def _build_note(session: dict, destination: Path, *, image_prefix: str = "assets
             text = _inert(text)
             lines.append(f"- `{timestamp_label(timestamp * 1000)}` {text}" if timestamp is not None else f"- {text}")
         sections.append("\n".join(lines))
-    frames = frame_assets(session, destination, image_prefix)
-    if frames:
-        lines = ["## PPT 与课堂图片"]
-        for frame in frames:
-            label = timestamp_label(frame["timestamp_ms"])
-            relative = Path(image_prefix) / Path(frame["relative_path"]).name
-            lines.append(f"![PPT · {label}]({relative.as_posix()})\n\n*{label}*" )
-        sections.append("\n\n".join(lines))
+    if include_images:
+        frames = frame_assets(session, destination, image_prefix)
+        if frames:
+            lines = ["## PPT 与课堂图片"]
+            for frame in frames:
+                label = timestamp_label(frame["timestamp_ms"])
+                relative = Path(image_prefix) / Path(frame["relative_path"]).name
+                lines.append(f"![PPT · {label}]({relative.as_posix()})\n\n*{label}*" )
+            sections.append("\n\n".join(lines))
     target = destination / "note.md"
     target.write_text("\n\n".join(section for section in sections if section.strip()) + "\n", encoding="utf-8", newline="\n")
     return target
@@ -176,6 +246,29 @@ def export_markdown_session(library, session_id: str, destination: str | Path, *
         Path(destination), name, zip_bundle,
         lambda folder: _build_note(session, folder, include_front_matter=include_front_matter),
     )
+
+
+def export_markdown_file(library, session_id: str, destination: str | Path, *,
+                         include_front_matter: bool = True) -> Path:
+    """Export a single standalone UTF-8 `.md` file (no broken relative image links)."""
+    session = library.get_session(session_id)
+    if session.get("deleted_at"):
+        raise ExportError("回收站中的课程不能直接导出")
+    root = output_root(destination)
+    name = f"{safe_component(session['course'])}-{session_id[:8]}"
+    stage = create_unique_directory(root, ".lecture-md-stage")
+    temporary = None
+    try:
+        built = _build_note(session, stage, include_front_matter=include_front_matter, include_images=False)
+        temporary = temporary_file(root, ".md")
+        temporary.write_bytes(built.read_bytes())
+        return publish_unique(temporary, root, name, ".md")
+    except Exception:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 def export_markdown_course(library, course: str, destination: str | Path, *,

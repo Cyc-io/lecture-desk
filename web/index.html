@@ -267,11 +267,11 @@
             </button>
             <button class="entry-card" data-entry="local_mp4" id="entryLocalMp4Btn">
               <div class="entry-card-top">
-                <span class="badge">离线直读</span>
+                <span class="badge">音视频直读</span>
                 <svg class="icon"><use href="#ic-video"/></svg>
               </div>
-              <strong>本地视频导入</strong>
-              <small>支持单个或批量导入本地 MP4、多机位对齐、自定义时间段与智能缓存复用</small>
+              <strong>导入音视频</strong>
+              <small>支持拖拽与批量导入 MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG，纯音频自动跳过抽帧与 OCR</small>
             </button>
             <button class="entry-card" data-entry="realtime" id="entryRealtimeBtn">
               <div class="entry-card-top">
@@ -307,16 +307,23 @@
               <span class="hint-inline" id="offTrackSummary">点击「检测离线机位」只读检查 MP4 与多机位</span>
             </div>
 
-            <!-- Local MP4 Picker (shown in local_mp4 entry) -->
+            <!-- Local Audio/Video Picker & Drag-and-Drop (shown in local_mp4 entry) -->
             <div class="mt-10" id="offLocalSourceBar" hidden>
-              <div class="inline-bar">
-                <input id="offLocalFileInput" type="file" accept=".mp4,video/mp4" multiple hidden>
-                <button class="btn-secondary btn-sm" id="offPickLocalFileBtn">
-                  <svg class="icon"><use href="#ic-video"/></svg>
-                  <span>选择本地 MP4（可多选批量）</span>
-                </button>
-                <input id="offLocalPathInput" class="flex-1" placeholder="或粘贴本机 MP4 完整路径（直读免复制；多机位用 ; 分隔，如 C:\cam1.mp4;C:\cam2.mp4）">
-                <button class="btn-secondary btn-sm" id="offProbeLocalBtn">检测本地视频</button>
+              <div class="media-dropzone" id="offLocalDropzone" tabindex="0">
+                <input id="offLocalFileInput" type="file" accept=".mp4,.mp3,.wav,.m4a,.aac,.flac,.ogg,video/*,audio/*" multiple hidden>
+                <div class="inline-bar">
+                  <button class="btn-secondary btn-sm" id="offPickLocalFileBtn" type="button">
+                    <svg class="icon"><use href="#ic-video"/></svg>
+                    <span>选择音视频（可多选批量）</span>
+                  </button>
+                  <span class="hint-inline">或直接将 MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG 文件拖拽到此处（不修改原始文件）</span>
+                  <button class="btn-ghost btn-sm ml-auto" id="offClearLocalFilesBtn" type="button" hidden>清空已选</button>
+                </div>
+                <div id="offLocalFileChips" class="file-chip-list mt-8" hidden></div>
+              </div>
+              <div class="inline-bar mt-8">
+                <input id="offLocalPathInput" class="flex-1" placeholder="或粘贴本机音视频完整路径（直读免复制；批量或多机位用 ; 分隔）">
+                <button class="btn-secondary btn-sm" id="offProbeLocalBtn" type="button">检测本地媒体</button>
               </div>
               <p class="hint-text" id="offLocalSummary"></p>
             </div>
@@ -873,10 +880,10 @@
                 <video id="readerVideo" controls preload="metadata" playsinline></video>
               </div>
               <div id="readerVideoMissingBox" class="mt-8" hidden>
-                <p class="panel-desc" id="readerVideoMissingText">本地视频文件已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可重新关联本机 MP4 文件：</p>
+                <p class="panel-desc" id="readerVideoMissingText">本地音视频文件已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可重新关联本机音视频文件：</p>
                 <div class="inline-bar mt-8">
-                  <input id="readerRelinkPathInput" class="flex-1" placeholder="输入本地 MP4 完整路径，例如 D:\Courses\药理学.mp4">
-                  <button class="btn-secondary btn-sm" id="readerRelinkVideoBtn">重新关联视频</button>
+                  <input id="readerRelinkPathInput" class="flex-1" placeholder="输入本地音视频完整路径，例如 D:\Courses\药理学.mp4 或 .mp3">
+                  <button class="btn-secondary btn-sm" id="readerRelinkVideoBtn">重新关联媒体</button>
                 </div>
               </div>
             </div>
@@ -886,9 +893,28 @@
             <div class="conflict-bar" id="readerConflictBar" hidden></div>
 
             <div class="reader-grid">
-              <!-- TOC Sidebar -->
+              <!-- TOC & Chapters Sidebar -->
               <aside class="reader-toc panel" id="readerTocPanel">
-                <div class="subhead">目录大纲</div>
+                <div class="chapters-box" id="readerChaptersSection">
+                  <div class="chapters-head">
+                    <div class="subhead">课程章节</div>
+                    <div class="inline-gap">
+                      <button class="btn-ghost btn-xs" id="readerAutoChaptersBtn" type="button" title="按 PPT、逐字稿与笔记重新划分章节">重划</button>
+                      <button class="btn-ghost btn-xs" id="readerEditChaptersBtn" type="button">编辑</button>
+                    </div>
+                  </div>
+                  <div id="readerChaptersMeta" class="hint-inline"></div>
+                  <nav id="readerChaptersList" class="chapter-list mt-6"></nav>
+                  <div id="readerChaptersEditor" class="chapter-editor mt-8" hidden>
+                    <div id="readerChaptersEditRows" class="chapter-edit-rows"></div>
+                    <div class="inline-gap mt-8">
+                      <button class="btn-secondary btn-xs" id="readerAddChapterBtn" type="button">+ 添加</button>
+                      <button class="btn-primary btn-xs ml-auto" id="readerSaveChaptersBtn" type="button">保存</button>
+                      <button class="btn-ghost btn-xs" id="readerCancelChaptersBtn" type="button">取消</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="subhead mt-12">笔记目录</div>
                 <nav id="readerToc" class="toc-list"></nav>
               </aside>
 
@@ -1024,11 +1050,34 @@
                 <div class="panel export-card">
                   <div class="export-card-head">
                     <strong>Markdown / Obsidian 单课包</strong>
-                    <span class="tag-subtle">.zip · 含 YAML + 相对图片</span>
+                    <span class="tag-subtle">.zip / .md · 统一 $ / $$ 公式</span>
                   </div>
-                  <p class="panel-desc">导出 note.md、逐字稿、PPT 关键帧与 YAML Front Matter，解压后可直接拖入 Obsidian 库。</p>
+                  <p class="panel-desc">导出 note.md、章节、逐字稿与标准 LaTeX 公式；勾选打包 ZIP 会附带全部本地图片，避免跨设备断图。</p>
                   <label class="checkbox-label mt-8"><input type="checkbox" id="expFrontMatter" checked> 包含 YAML 元数据头</label>
-                  <div class="mt-12"><button class="btn-primary btn-sm" id="expMdSessionBtn">导出单课 Markdown ZIP</button></div>
+                  <label class="checkbox-label mt-6"><input type="checkbox" id="expMdZip" checked> Markdown + 图片打包 ZIP（防断图）</label>
+                  <div class="mt-12"><button class="btn-primary btn-sm" id="expMdSessionBtn">导出单课 Markdown</button></div>
+                </div>
+
+                <div class="panel export-card">
+                  <div class="export-card-head">
+                    <strong>字幕与逐字稿导出</strong>
+                    <span class="tag-subtle">UTF-8 · SRT / WebVTT / TXT / MD</span>
+                  </div>
+                  <p class="panel-desc">优先使用 ASR 原始时间戳并按标点与停顿合理分句，严格校验时间顺序无重叠，支持纯离线导出。</p>
+                  <div class="field mt-8">
+                    <label for="expTimeAxis">时间轴基准</label>
+                    <select id="expTimeAxis" class="input-sm">
+                      <option value="auto" selected>自动（优先原视频 / 原媒体时间）</option>
+                      <option value="original">原视频 / 原媒体时间轴</option>
+                      <option value="recorded">真实录制时间轴</option>
+                    </select>
+                  </div>
+                  <div class="inline-gap mt-12" style="flex-wrap:wrap">
+                    <button class="btn-primary btn-sm" id="expSrtBtn">导出 SRT</button>
+                    <button class="btn-primary btn-sm" id="expVttBtn">导出 WebVTT</button>
+                    <button class="btn-secondary btn-sm" id="expTxtBtn">纯文字 TXT</button>
+                    <button class="btn-secondary btn-sm" id="expTranscriptMdBtn">时间戳 Markdown</button>
+                  </div>
                 </div>
 
                 <div class="panel export-card">

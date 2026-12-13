@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
@@ -27,6 +28,9 @@ from .intelligence import (
     TemplateError,
     TemplateRegistry,
     from_engine_payload,
+    generate_rule_chapters,
+    load_chapters,
+    save_chapters,
 )
 from .library import Library, LibraryError, NoteConflict, SessionNotFound
 from .notifications import NotificationManager
@@ -722,6 +726,18 @@ class Engine:
             return self.key_resolver(config)
         return str(config.get("apiKey") or "")
 
+    def has_ai_credentials(self, config: Optional[dict[str, Any]] = None) -> bool:
+        """Return True when an API key is configured or the endpoint is a local loopback model server."""
+        cfg = dict(config or self.settings)
+        try:
+            key = self._resolve_key(cfg)
+        except Problem:
+            return False
+        if key:
+            return True
+        host = (urlsplit(str(cfg.get("baseURL") or "")).hostname or "").lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+
     def generate(
         self,
         course,
@@ -818,6 +834,9 @@ class Engine:
                 user_requirements=req_text,
                 source_id=sessionId,
             )
+            dur_val = float(session.get("duration") or 0.0)
+            if dur_val > 0:
+                material = material.from_dict({**material.to_dict(), "metadata": {**dict(material.metadata), "duration": dur_val}})
 
             if force_refresh:
                 self.summary_cache.clear()
@@ -951,6 +970,35 @@ class Engine:
 
             session_path = directory / "session.json"
             session_meta = clean_metadata(read(session_path))
+            # Persist chapters (prefer validated AI chapters; fallback to local rule chapters; preserve manual edits unless forced)
+            existing_ch = load_chapters(directory)
+            if existing_ch.get("source") != "manual" or force_refresh:
+                ocr_file = directory / "ocr.json"
+                ocr_items = read(ocr_file) if ocr_file.is_file() else []
+                if result.chapters:
+                    save_chapters(
+                        directory,
+                        result.chapters,
+                        source="ai",
+                        duration=float(session_meta.get("duration") or 0.0),
+                    )
+                else:
+                    rule_ch = generate_rule_chapters(
+                        transcript=transcript,
+                        ocr_items=ocr_items if isinstance(ocr_items, list) else [],
+                        frames=frames,
+                        note_markdown=result.report,
+                        timeline=timeline,
+                        source_type=source_type,
+                        duration=float(session_meta.get("duration") or 0.0),
+                    )
+                    if rule_ch:
+                        save_chapters(
+                            directory,
+                            rule_ch,
+                            source="rules",
+                            duration=float(session_meta.get("duration") or 0.0),
+                        )
             session_meta.update(
                 recordingState="completed" if result.complete else session_meta.get("recordingState", "stopped"),
                 noteCompleted=bool(result.complete),

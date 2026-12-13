@@ -219,6 +219,15 @@ class TemplateRegistry:
                 "</MATERIAL_UNTRUSTED>", "〈/MATERIAL_UNTRUSTED〉")
 
         phase = "最终合并" if final else "分段整理"
+        chapter_rule = (
+            '\n8. 在完整 Markdown 笔记的最后单独附上一个 `lecture-chapters` JSON 代码块，'
+            '给出 3～12 个课程章节（时间点必须严格递增、使用原始视频时间轴 MM:SS 或 HH:MM:SS、'
+            '不得超出课程时长，标题简短明确且不重复）：\n'
+            '```lecture-chapters\n'
+            '[{"start": "00:00", "title": "上节课回顾", "heading": "对应笔记标题"}]\n'
+            '```'
+            if final else ""
+        )
         return f"""你是大学课堂复习笔记整理器，正在进行{phase}。
 课程：{escape(course_name)}
 学科预设：{escape(subject_preset)}
@@ -233,7 +242,7 @@ class TemplateRegistry:
 4. 不要虚构时间、页码、source ID、老师原话、公式或实验条件；找不到来源时写“待核对”。
 5. 老师明确强调、老师明确排除、AI 推测重点必须分开；AI 推测不能写成老师原话。
 6. 原话仅允许逐字引用，疑问或多重否定标记待核对。仅作了解不代表明确不考。
-7. 输出 Markdown，不输出 HTML，不输出图片链接。
+7. 输出 Markdown，不输出 HTML，不输出图片链接。{chapter_rule}
 
 用户额外要求：
 {escape(user_requirements) or "无"}

@@ -23,6 +23,149 @@ from .provider import Problem
 AUDIO_SAMPLE_RATE = 16000
 DEFAULT_AUDIO_SEGMENT_SEC = 60
 
+SUPPORTED_VIDEO_EXTENSIONS = frozenset({".mp4", ".m4v", ".mov", ".mkv", ".webm"})
+SUPPORTED_AUDIO_EXTENSIONS = frozenset({".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"})
+SUPPORTED_MEDIA_EXTENSIONS = SUPPORTED_VIDEO_EXTENSIONS | SUPPORTED_AUDIO_EXTENSIONS
+
+MEDIA_MIME_TYPES: dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+}
+
+_FORMAT_TO_MIME: dict[str, tuple[str, str]] = {
+    # format_key -> (audio_mime, video_mime)
+    "mp4": ("audio/mp4", "video/mp4"),
+    "m4a": ("audio/mp4", "video/mp4"),
+    "mov": ("audio/mp4", "video/mp4"),
+    "mp3": ("audio/mpeg", "audio/mpeg"),
+    "wav": ("audio/wav", "audio/wav"),
+    "aac": ("audio/aac", "audio/aac"),
+    "flac": ("audio/flac", "audio/flac"),
+    "ogg": ("audio/ogg", "audio/ogg"),
+    "matroska": ("audio/webm", "video/x-matroska"),
+    "webm": ("audio/webm", "video/webm"),
+}
+
+
+def _is_real_video_stream(stream) -> bool:
+    """Return True only for actual video tracks, excluding embedded cover art (attached_pic)."""
+    try:
+        disp = getattr(stream, "disposition", None)
+        if disp is not None:
+            attached_flag = getattr(getattr(av.stream, "Disposition", None), "attached_pic", 0x0400)
+            if isinstance(disp, int) and bool(disp & int(attached_flag)):
+                return False
+    except Exception:
+        pass
+    try:
+        codec_name = (stream.codec_context.name or "").lower()
+        if codec_name in ("mjpeg", "png", "bmp", "gif", "webp") and int(stream.frames or 0) <= 1:
+            return False
+    except Exception:
+        pass
+    try:
+        if not stream.width or not stream.height:
+            return False
+    except Exception:
+        return False
+    return True
+
+
+def _detect_header_hints(head: bytes) -> list[Optional[str]]:
+    """Inspect leading bytes to suggest PyAV demuxer format fallbacks (never trusts extension alone)."""
+    hints: list[Optional[str]] = [None]
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        return ["mov"]
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return ["wav", None]
+    if head.startswith(b"fLaC"):
+        return ["flac", None]
+    if head.startswith(b"OggS"):
+        return ["ogg", None]
+    if head.startswith(b"ID3"):
+        return [None, "mp3", "aac"]
+    if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xF6) == 0xF0:
+        # ADTS AAC frame sync (0xFFF0 / 0xFFF1 / 0xFFF8 / 0xFFF9)
+        return [None, "aac", "mp3"]
+    if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:
+        return [None, "mp3", "aac"]
+    return hints
+
+
+def _normalize_container_format(raw_name: str, has_video: bool, audio_codec: Optional[str]) -> str:
+    tokens = {t.strip().lower() for t in str(raw_name or "").split(",") if t.strip()}
+    if "wav" in tokens:
+        return "wav"
+    if "flac" in tokens:
+        return "flac"
+    if "ogg" in tokens:
+        return "ogg"
+    if "mp3" in tokens:
+        return "mp3"
+    if "aac" in tokens or "adts" in tokens:
+        return "aac"
+    if "mov" in tokens or "mp4" in tokens or "m4a" in tokens:
+        return "mp4" if has_video else "m4a"
+    if "webm" in tokens:
+        return "webm"
+    if "matroska" in tokens:
+        return "matroska"
+    if not has_video and audio_codec:
+        c = audio_codec.lower()
+        if "mp3" in c:
+            return "mp3"
+        if "aac" in c:
+            return "aac"
+        if "flac" in c:
+            return "flac"
+        if "opus" in c or "vorbis" in c:
+            return "ogg"
+        if "pcm" in c:
+            return "wav"
+    return next(iter(tokens), "unknown")
+
+
+def infer_media_mime(container_format: str, has_video: bool, suffix: str = "") -> str:
+    pair = _FORMAT_TO_MIME.get(str(container_format or "").lower())
+    if pair is not None:
+        return pair[1] if has_video else pair[0]
+    ext = str(suffix or "").lower()
+    if ext in MEDIA_MIME_TYPES:
+        return MEDIA_MIME_TYPES[ext]
+    return "video/mp4" if has_video else "application/octet-stream"
+
+
+def _open_media_container(stream) -> av.container.InputContainer:
+    """Open any supported local/Range media stream via PyAV purely by stream content."""
+    if isinstance(stream, RangeFileIO):
+        stream.seek(0)
+        return av.open(stream, format="mov", options={"protocol_whitelist": "none"})
+    stream.seek(0)
+    head = stream.read(64)
+    if not head:
+        raise Problem("媒体文件为空")
+    hints = _detect_header_hints(head)
+    last_err: Optional[Exception] = None
+    for fmt in hints:
+        stream.seek(0)
+        try:
+            kwargs: dict[str, Any] = {"options": {"protocol_whitelist": "none"}}
+            if fmt is not None:
+                kwargs["format"] = fmt
+            return av.open(stream, **kwargs)
+        except av.FFmpegError as exc:
+            last_err = exc
+    raise Problem("无法识别该音视频容器或文件已损坏，请确认是未加密的标准音视频文件") from last_err
+
 
 class RangeFallbackRequired(Problem):
     """Raised when on-demand HTTP Range reading is unsupported or unsuitable."""
@@ -273,14 +416,17 @@ class RangeFileIO(io.RawIOBase):
 
 
 def probe_media(source: Path | io.IOBase) -> dict[str, Any]:
-    """Fast container metadata probe without decoding video frames."""
+    """Fast container & real stream probe (MP4/MP3/WAV/M4A/AAC/FLAC/OGG) without decoding video frames.
+    Determines audio-only vs video strictly from real media streams, never by file extension."""
     close_after = False
     size_bytes = 0
+    source_suffix = ""
     if isinstance(source, (str, Path)):
         path = Path(source)
         if not path.is_file():
             raise Problem("媒体文件不存在")
         size_bytes = path.stat().st_size
+        source_suffix = path.suffix.lower()
         stream = path.open("rb")
         close_after = True
     else:
@@ -290,36 +436,70 @@ def probe_media(source: Path | io.IOBase) -> dict[str, Any]:
         size_bytes = stream.tell()
         stream.seek(pos)
     try:
+        if size_bytes <= 0:
+            raise Problem("媒体文件为空")
         atoms = inspect_mp4_atoms(stream)
-        if not atoms["valid"]:
-            raise Problem("文件不是有效的 MP4 容器（缺少 ftyp 头）")
-        if atoms.get("truncated"):
+        if atoms["valid"] and atoms.get("truncated"):
             raise Problem("MP4 文件不完整或已截断，请重新下载或改用实时录制")
         stream.seek(0)
-        with av.open(stream, format="mov", options={"protocol_whitelist": "none"}) as container:
+        with _open_media_container(stream) as container:
             duration = float(container.duration / av.time_base) if container.duration else 0.0
-            v_stream = container.streams.video[0] if container.streams.video else None
+            v_streams = [s for s in container.streams.video if _is_real_video_stream(s)]
+            v_stream = v_streams[0] if v_streams else None
             a_stream = container.streams.audio[0] if container.streams.audio else None
+            if v_stream is None and a_stream is None:
+                raise Problem("文件中未检测到有效的音频或视频轨道")
+
+            # Fallback duration estimation for headerless audio streams (e.g. raw ADTS AAC / MP3)
+            if duration <= 0.0 and a_stream is not None:
+                if a_stream.duration and a_stream.time_base:
+                    duration = max(0.0, float(a_stream.duration * a_stream.time_base))
+                elif not isinstance(source, RangeFileIO) and size_bytes <= 10 * 1024 * 1024:
+                    # Quick bounded packet duration scan (no full decode)
+                    total_pts_sec = 0.0
+                    try:
+                        for pkt in container.demux(a_stream):
+                            if pkt.duration and pkt.time_base:
+                                total_pts_sec += float(pkt.duration * pkt.time_base)
+                        duration = total_pts_sec
+                    except av.FFmpegError:
+                        pass
+
+            has_video = v_stream is not None
+            has_audio = a_stream is not None
+            audio_codec = a_stream.codec_context.name if a_stream else None
+            video_codec = v_stream.codec_context.name if v_stream else None
+            container_fmt = _normalize_container_format(container.format.name, has_video, audio_codec)
+            mime_type = infer_media_mime(container_fmt, has_video, source_suffix)
             fps = float(v_stream.average_rate) if (v_stream and v_stream.average_rate) else 0.0
-            estimated_frames = int(duration * fps) if (duration > 0 and fps > 0) else int(v_stream.frames or 0) if v_stream else 0
+            estimated_frames = (
+                int(duration * fps) if (duration > 0 and fps > 0)
+                else int(v_stream.frames or 0) if v_stream else 0
+            )
             return {
                 "sizeBytes": size_bytes,
-                "duration": round(duration, 2),
-                "hasVideo": v_stream is not None,
-                "hasAudio": a_stream is not None,
+                "duration": round(max(0.0, duration), 2),
+                "hasVideo": has_video,
+                "hasAudio": has_audio,
+                "mediaType": "video" if has_video else "audio",
+                "containerFormat": container_fmt,
+                "mimeType": mime_type,
                 "width": int(v_stream.width) if v_stream else 0,
                 "height": int(v_stream.height) if v_stream else 0,
                 "fps": round(fps, 2),
                 "estimatedFrames": estimated_frames,
-                "videoCodec": v_stream.codec_context.name if v_stream else None,
-                "audioCodec": a_stream.codec_context.name if a_stream else None,
+                "videoCodec": video_codec,
+                "audioCodec": audio_codec,
                 "audioSampleRate": int(a_stream.rate) if (a_stream and a_stream.rate) else None,
-                "faststart": atoms["faststart"],
-                "moovOffset": atoms.get("moovOffset"),
-                "mdatOffset": atoms.get("mdatOffset"),
+                "audioChannels": int(a_stream.channels) if (a_stream and getattr(a_stream, "channels", None)) else None,
+                "faststart": bool(atoms["faststart"]) if atoms["valid"] else False,
+                "moovOffset": atoms.get("moovOffset") if atoms["valid"] else None,
+                "mdatOffset": atoms.get("mdatOffset") if atoms["valid"] else None,
             }
+    except Problem:
+        raise
     except av.FFmpegError:
-        raise Problem("MP4 容器损坏或无法解析，请检查文件完整性或改用实时录制") from None
+        raise Problem("音视频容器损坏或无法解析，请检查文件完整性") from None
     finally:
         if close_after:
             stream.close()
@@ -375,9 +555,9 @@ def extract_audio_segments(
     max_seg_samples = max(10, int(segment_seconds)) * AUDIO_SAMPLE_RATE
 
     try:
-        with av.open(stream, format="mov", options={"protocol_whitelist": "none"}) as container:
+        with _open_media_container(stream) as container:
             duration = float(container.duration / av.time_base) if container.duration else 0.0
-            res.duration = round(duration, 2)
+            res.duration = round(max(0.0, duration), 2)
             if not container.streams.audio:
                 res.has_audio = False
                 res.wall_seconds = round(time.monotonic() - started, 3)
@@ -388,23 +568,30 @@ def extract_audio_segments(
             res.ranges_applied = [(round(a, 3), round(b, 3)) for a, b in ranges]
             total_target_sec = sum(max(0.1, (b - a) if b < 1e8 else max(duration - a, 1.0)) for a, b in ranges)
             processed = 0.0
+            max_seen_sec = 0.0
             start_offset = (container.start_time or 0) / av.time_base
 
-            for r_start, r_end in ranges:
+            for r_idx, (r_start, r_end) in enumerate(ranges):
                 resampler = av.AudioResampler(format="s16", layout="mono", rate=AUDIO_SAMPLE_RATE)
                 if cancel_check():
                     raise Problem("任务已取消")
                 _wait_if_paused(pause_event, cancel_check)
-                if r_start > 0.5:
+                sought = False
+                if r_start > 0.5 or r_idx > 0:
                     try:
                         container.seek(int((r_start + start_offset) * av.time_base), backward=True, any_frame=False)
+                        sought = True
                     except av.FFmpegError:
-                        container.seek(0)
+                        try:
+                            container.seek(0)
+                        except av.FFmpegError:
+                            pass
 
                 wav_file = None
                 wav_path: Optional[Path] = None
                 wav_start_sec = r_start
                 wav_samples = 0
+                decoded_clock = r_start if sought else 0.0
 
                 def flush_chunk(chunk_end_sec: float) -> None:
                     nonlocal wav_file, wav_path, wav_samples
@@ -425,14 +612,22 @@ def extract_audio_segments(
                         if cancel_check():
                             raise Problem("任务已取消")
                         _wait_if_paused(pause_event, cancel_check)
-                        if packet.dts is None:
-                            continue
-                        pkt_sec = max(0.0, float(packet.pts or packet.dts) * float(packet.time_base) - start_offset)
+                        if packet.dts is None and packet.pts is None:
+                            pkt_sec = decoded_clock
+                        else:
+                            raw_t = packet.pts if packet.pts is not None else packet.dts
+                            pkt_sec = max(0.0, float(raw_t) * float(packet.time_base) - start_offset)
                         if pkt_sec > r_end + 1.5:
                             break
                         for frame in packet.decode():
-                            f_time = max(0.0, float(frame.time or pkt_sec) - start_offset)
                             f_dur = float(frame.samples) / float(frame.sample_rate or AUDIO_SAMPLE_RATE)
+                            if frame.time is not None:
+                                f_time = max(0.0, float(frame.time) - start_offset)
+                                decoded_clock = f_time + f_dur
+                            else:
+                                f_time = decoded_clock
+                                decoded_clock += f_dur
+                            max_seen_sec = max(max_seen_sec, f_time + f_dur)
                             if f_time + f_dur < r_start:
                                 continue
                             if f_time >= r_end:
@@ -476,8 +671,12 @@ def extract_audio_segments(
                         wav_file.close()
                         if wav_path and wav_samples == 0:
                             wav_path.unlink(missing_ok=True)
+            if max_seen_sec > res.duration:
+                res.duration = round(max_seen_sec, 2)
+    except Problem:
+        raise
     except av.FFmpegError:
-        raise Problem("音频轨道解码失败，请确认 MP4 未损坏且未加密") from None
+        raise Problem("音频轨道解码失败，请确认音视频文件未损坏且未加密") from None
     finally:
         if close_after:
             stream.close()
@@ -541,11 +740,12 @@ def extract_slides_sparse(
     max_interval = max(base_interval, float(max_interval))
 
     try:
-        with av.open(stream, format="mov", options={"protocol_whitelist": "none"}) as container:
-            if not container.streams.video:
+        with _open_media_container(stream) as container:
+            v_streams = [s for s in container.streams.video if _is_real_video_stream(s)]
+            if not v_streams:
                 res.wall_seconds = round(time.monotonic() - started, 3)
                 return res
-            v_stream = container.streams.video[0]
+            v_stream = v_streams[0]
             if v_stream.width * v_stream.height > 16_000_000:
                 raise Problem("请先将视频缩小到 4K 以内")
             v_stream.thread_type = "AUTO"

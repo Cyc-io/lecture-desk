@@ -144,7 +144,7 @@ class StorageMonitor:
                         c_audio += sz
                     elif name.startswith("board-") and name.endswith(".jpg"):
                         c_slides += sz
-                    elif name in ("transcript.json", "ocr.json", "reference.txt", "filter_report.json"):
+                    elif name in ("transcript.json", "ocr.json", "reference.txt", "filter_report.json", "chapters.json"):
                         c_ocr_tr += sz
                     elif name == "note.json" or p.parent.name == "versions":
                         c_notes += sz
@@ -197,7 +197,7 @@ class StorageMonitor:
                 sz = _size(p)
                 if _temporary(p):
                     cats["tempFiles"] += sz
-                elif p.suffix.lower() == ".mp4":
+                elif p.suffix.lower() in (".mp4", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".m4v", ".mov", ".mkv", ".webm"):
                     vkey = str(p.resolve())
                     if vkey not in counted_video_paths:
                         cats["downloadedVideos"] += sz

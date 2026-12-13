@@ -9,33 +9,31 @@ import threading
 from typing import Any, Optional
 
 from .engine import read, save
+from .fast_media import infer_media_mime, probe_media
 from .provider import Problem
 from .stage_cache import compute_media_fingerprint
 
 SESSION_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 
 
-def _validate_mp4_path(raw_path: str | Path) -> Path:
+def _validate_media_path(raw_path: str | Path) -> tuple[Path, dict[str, Any]]:
     if not raw_path or "\x00" in str(raw_path):
-        raise Problem("视频文件路径无效")
+        raise Problem("媒体文件路径无效")
     path = Path(raw_path).expanduser()
     if path.is_symlink():
-        raise Problem("不支持符号链接视频文件")
+        raise Problem("不支持符号链接媒体文件")
     try:
         resolved = path.resolve(strict=True)
     except OSError:
-        raise Problem("本地视频文件不存在或无读取权限") from None
+        raise Problem("本地音视频文件不存在或无读取权限") from None
     if not resolved.is_file():
-        raise Problem("目标路径不是有效的视频文件")
-    if resolved.suffix.lower() != ".mp4":
-        raise Problem("仅支持已登记的本地 MP4 视频文件")
-    try:
-        with resolved.open("rb") as f:
-            header = f.read(12)
-        if len(header) < 8 or header[4:8] != b"ftyp":
-            raise Problem("该文件不是有效的 MP4 视频格式")
-    except OSError:
-        raise Problem("无法读取视频文件头") from None
+        raise Problem("目标路径不是有效的媒体文件")
+    info = probe_media(resolved)
+    return resolved, info
+
+
+def _validate_mp4_path(raw_path: str | Path) -> Path:
+    resolved, _ = _validate_media_path(raw_path)
     return resolved
 
 
@@ -76,7 +74,7 @@ class MediaRegistry:
             raise Problem("课程会话 ID 无效")
         if source_kind not in ("imported", "downloaded"):
             raise Problem("媒体来源类型无效")
-        resolved = _validate_mp4_path(file_path)
+        resolved, media_info = _validate_media_path(file_path)
         size = resolved.stat().st_size
         fp = fingerprint or compute_media_fingerprint(resolved)
         entry = {
@@ -84,6 +82,15 @@ class MediaRegistry:
             "path": str(resolved),
             "fileName": resolved.name,
             "sourceKind": source_kind,
+            "mediaType": media_info.get("mediaType", "video"),
+            "mimeType": media_info.get("mimeType") or infer_media_mime(
+                media_info.get("containerFormat", ""),
+                bool(media_info.get("hasVideo")),
+                resolved.suffix,
+            ),
+            "containerFormat": media_info.get("containerFormat", ""),
+            "hasVideo": bool(media_info.get("hasVideo")),
+            "hasAudio": bool(media_info.get("hasAudio")),
             "sizeBytes": size,
             "fingerprint": fp,
             "registeredAt": datetime.now().astimezone().isoformat(),
@@ -93,7 +100,8 @@ class MediaRegistry:
             safe_tracks = {}
             for role, tpath in extra_tracks.items():
                 if tpath:
-                    safe_tracks[role] = str(_validate_mp4_path(tpath))
+                    safe_path, _ = _validate_media_path(tpath)
+                    safe_tracks[role] = str(safe_path)
             if safe_tracks:
                 entry["extraTracks"] = safe_tracks
         with self._lock:
@@ -109,7 +117,7 @@ class MediaRegistry:
         return self.register(session_id, new_path, source_kind="imported")
 
     def resolve_file(self, session_id: str) -> Optional[Path]:
-        """Resolve allowlisted local MP4 for streaming. Never accepts arbitrary paths."""
+        """Resolve allowlisted local media file for streaming. Never accepts arbitrary paths."""
         if not SESSION_ID_RE.fullmatch(session_id or ""):
             return None
         with self._lock:
@@ -121,11 +129,26 @@ class MediaRegistry:
             if p.is_symlink():
                 return None
             resolved = p.resolve(strict=True)
-            if not resolved.is_file() or resolved.suffix.lower() != ".mp4":
+            if not resolved.is_file():
                 return None
             return resolved
         except OSError:
             return None
+
+    def resolve_media(self, session_id: str) -> Optional[tuple[Path, str, str]]:
+        """Return (path, mime_type, media_type) for an allowlisted local media entry."""
+        resolved = self.resolve_file(session_id)
+        if resolved is None:
+            return None
+        with self._lock:
+            entry = self._entries.get(session_id) or {}
+        media_type = str(entry.get("mediaType") or "video")
+        mime_type = str(entry.get("mimeType") or infer_media_mime(
+            entry.get("containerFormat", ""),
+            media_type == "video",
+            resolved.suffix,
+        ))
+        return resolved, mime_type, media_type
 
     def public_info(self, session_id: str) -> dict[str, Any]:
         """Return UI-safe media status (never leaks full local filesystem path)."""
@@ -138,12 +161,23 @@ class MediaRegistry:
         resolved = self.resolve_file(session_id)
         available = resolved is not None
         size = resolved.stat().st_size if available else int(entry.get("sizeBytes") or 0)
+        media_type = str(entry.get("mediaType") or "video")
+        mime_type = str(entry.get("mimeType") or infer_media_mime(
+            entry.get("containerFormat", ""),
+            media_type == "video",
+            Path(entry.get("fileName") or "").suffix,
+        ))
         return {
             "linked": True,
             "available": available,
             "missing": not available,
             "fileName": entry.get("fileName") or "",
             "sourceKind": entry.get("sourceKind") or "imported",
+            "mediaType": media_type,
+            "mimeType": mime_type,
+            "containerFormat": entry.get("containerFormat") or "",
+            "hasVideo": bool(entry.get("hasVideo", media_type == "video")),
+            "hasAudio": bool(entry.get("hasAudio", True)),
             "sizeBytes": size,
             "fingerprint": entry.get("fingerprint") or "",
             "lastPositionSec": round(float(entry.get("lastPositionSec") or 0.0), 2),

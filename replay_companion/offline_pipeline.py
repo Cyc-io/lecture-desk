@@ -25,6 +25,7 @@ from .fast_media import (
     parse_time_ranges,
     probe_media,
 )
+from .intelligence.chapters import generate_rule_chapters, load_chapters, save_chapters
 from .media_registry import MediaRegistry
 from .ocr import shared_ocr
 from .offline_video import download as download_cloud_track, make_range_fetcher, tracks as probe_cloud_tracks
@@ -139,6 +140,7 @@ def run_offline_pipeline(
     asr_fn: Optional[Callable[..., list[str]]] = None,
     ocr_fn: Optional[Callable[[Path], str]] = None,
     note_fn: Optional[Callable[..., dict[str, Any]]] = None,
+    courseware_matcher: Optional[Callable[[Path, list[str], dict[str, Any]], dict[str, Any]]] = None,
     net_semaphore: Optional[threading.Semaphore] = None,
     cpu_semaphore: Optional[threading.Semaphore] = None,
     ai_semaphore: Optional[threading.Semaphore] = None,
@@ -300,17 +302,23 @@ def run_offline_pipeline(
             raw_audio_path = params.get("audioFilePath") or params.get("filePath")
             raw_slide_path = params.get("slideFilePath") or raw_audio_path
             if not raw_audio_path:
-                raise Problem("缺少本地 MP4 文件路径")
+                raise Problem("缺少本地音视频文件路径")
             audio_media_path = Path(raw_audio_path).resolve(strict=True)
             slide_media_path = Path(raw_slide_path).resolve(strict=True) if (want_slides and raw_slide_path) else None
-            on_stage("probe", "running", 50, "正在读取本地 MP4 容器索引…")
-            on_stage("download", "skipped", 100, "本地文件直读（免复制）")
+            on_stage("probe", "running", 50, "正在检测本地音视频媒体流…")
+            on_stage("download", "skipped", 100, "本地文件直读（不修改原始文件）")
 
         media_info: dict[str, Any] = {}
         fingerprint = ""
         if audio_media_path is not None and audio_media_path.is_file():
             media_info = probe_media(audio_media_path)
             fingerprint = compute_media_fingerprint(audio_media_path)
+            is_audio_only = media_info.get("mediaType") == "audio" or not media_info.get("hasVideo", True)
+            if is_audio_only:
+                want_slides = False
+                want_ocr = False
+                use_vision = False
+                slide_media_path = None
             media_registry.register(
                 sid,
                 audio_media_path,
@@ -327,17 +335,29 @@ def run_offline_pipeline(
             s_path = session_dir / "session.json"
             if s_path.is_file():
                 old_s = read(s_path)
-                media_info = {"duration": old_s.get("duration", 0), "hasAudio": True, "hasVideo": True}
+                media_info = {
+                    "duration": old_s.get("duration", 0),
+                    "hasAudio": old_s.get("hasAudio", True),
+                    "hasVideo": old_s.get("hasVideo", old_s.get("mediaType") != "audio"),
+                    "mediaType": old_s.get("mediaType", "video"),
+                    "containerFormat": old_s.get("mediaFormat", ""),
+                }
+                if media_info["mediaType"] == "audio" or not media_info["hasVideo"]:
+                    want_slides = False
+                    want_ocr = False
+                    use_vision = False
                 fingerprint = old_s.get("mediaFingerprint") or sid
             else:
                 raise Problem("未找到可处理的本地媒体或已有缓存素材")
 
-        on_stage("probe", "done", 100, f"时长 {media_info.get('duration', 0):.1f}s")
+        media_type = media_info.get("mediaType") or ("video" if media_info.get("hasVideo", True) else "audio")
+        probe_label = f"{'纯音频' if media_type == 'audio' else '视频'} ({media_info.get('containerFormat') or 'media'}) · 时长 {media_info.get('duration', 0):.1f}s"
+        on_stage("probe", "done", 100, probe_label)
         duration = float(media_info.get("duration") or 0.0)
         parsed_ranges = parse_time_ranges(params.get("timeRanges"), duration if duration > 0 else None)
 
         if mode == "fast_text" and media_info.get("hasAudio") is False:
-            raise Problem("该视频没有音轨，无法使用「极速文字模式」，请切换「完整图文模式」或选择含音轨机位")
+            raise Problem("该媒体没有音轨，无法使用「极速文字模式」，请切换「完整图文模式」或选择含音轨机位")
 
         info_key = stage_key(fp=fingerprint, duration=duration)
         cache.mark_done("media_info", info_key, media_info)
@@ -347,6 +367,7 @@ def run_offline_pipeline(
         if session_json_path.is_file():
             session_meta = read(session_json_path)
         else:
+            default_source = "offline_cloud" if source_kind == "cloud" else ("audio" if media_type == "audio" else "mp4")
             session_meta = {
                 "course": course,
                 "sessionId": sid,
@@ -354,18 +375,27 @@ def run_offline_pipeline(
                 "createdAt": datetime.now().astimezone().isoformat(),
                 "bookmarks": [],
                 "speed": 1,
-                "source": "offline_cloud" if source_kind == "cloud" else "mp4",
+                "source": default_source,
             }
         session_meta.update({
             "course": course,
             "preset": preset,
             "duration": round(duration, 2),
+            "mediaType": media_type,
+            "mediaFormat": media_info.get("containerFormat") or "",
+            "hasVideo": bool(media_info.get("hasVideo", media_type != "audio")),
+            "hasAudio": bool(media_info.get("hasAudio", True)),
             "processingMode": mode,
             "mediaFingerprint": fingerprint,
             "timeRanges": [{"start": a, "end": b} for a, b in parsed_ranges],
             "slideOffsetSec": slide_offset_sec,
             "recordingState": "processing",
         })
+        if params.get("referenceCourseware") or params.get("coursewarePath"):
+            session_meta["referenceCourseware"] = {
+                "status": "reserved_phase2",
+                "hint": str(params.get("referenceCourseware") or params.get("coursewarePath") or ""),
+            }
         save(session_json_path, session_meta)
 
         # ------------------------------------------------------------------
@@ -387,7 +417,9 @@ def run_offline_pipeline(
         asr_cached = cache.is_valid("asr", asr_key, required_files=[tr_path])
 
         existing_boards = sorted(session_dir.glob("board-*.jpg"))
-        slides_cached = cache.is_valid("slides", slides_key) and (bool(existing_boards) or not want_slides)
+        slides_entry = cache.get("slides") or {}
+        slides_zero_ok = isinstance(slides_entry.get("meta"), dict) and slides_entry["meta"].get("count") == 0
+        slides_cached = cache.is_valid("slides", slides_key) and (bool(existing_boards) or slides_zero_ok or not want_slides)
         ocr_path = session_dir / "ocr.json"
         ocr_cached = cache.is_valid("ocr", ocr_key, required_files=[ocr_path])
 
@@ -405,8 +437,9 @@ def run_offline_pipeline(
             on_stage("asr", "done", 100, f"命中转写缓存（{len(transcript_lines)} 条）")
 
         if not want_slides:
-            on_stage("slides", "skipped", 100, "极速/素材设置已跳过")
-            on_stage("ocr", "skipped", 100, "已跳过")
+            skip_msg = "纯音频文件自动跳过抽帧与 OCR" if media_type == "audio" else "极速/素材设置已跳过"
+            on_stage("slides", "skipped", 100, skip_msg)
+            on_stage("ocr", "skipped", 100, skip_msg)
         elif slides_cached and (not want_ocr or ocr_cached):
             on_stage("slides", "done", 100, f"命中 PPT 缓存（{len(existing_boards)} 张）")
             if want_ocr:
@@ -479,6 +512,7 @@ def run_offline_pipeline(
                         record_err(exc)
 
                 def audio_producer() -> None:
+                    nonlocal duration
                     try:
                         if audio_cached:
                             on_stage("audio", "done", 100, f"复用缓存音频（{len(existing_wavs)} 段）")
@@ -526,6 +560,8 @@ def run_offline_pipeline(
                                 pause_event=pause_event,
                             )
                         extracted_wavs[:] = a_res.files
+                        if a_res.duration > duration:
+                            duration = a_res.duration
                         perf_metrics["audioWallSec"] = a_res.wall_seconds
                         if a_res.bytes_downloaded is not None:
                             ondemand_metrics.update({
@@ -697,12 +733,40 @@ def run_offline_pipeline(
             ref_path = session_dir / "reference.txt"
             ref_path.write_text("\n\n".join(ocr_text_blocks) + "\n", encoding="utf-8")
 
+        # Reserved reference courseware matching interface (Phase 2 extension hook)
+        courseware_match: Optional[dict[str, Any]] = None
+        if courseware_matcher is not None:
+            courseware_match = courseware_matcher(session_dir, transcript_lines, params)
+        elif isinstance(params.get("referenceText"), str) and params["referenceText"].strip():
+            ref_path = session_dir / "reference.txt"
+            if not ref_path.is_file():
+                ref_path.write_text(params["referenceText"].strip() + "\n", encoding="utf-8")
+
+        # Always generate local rule-based chapters before AI stage so offline/no-key mode & retries have chapters
         board_count = len(list(session_dir.glob("board-*.jpg")))
+        raw_board_frames = [
+            {"timestampMs": int(p.stem.split("-")[1]), "name": p.name}
+            for p in sorted(session_dir.glob("board-*.jpg"))
+            if len(p.stem.split("-")) >= 2 and p.stem.split("-")[1].isdigit()
+        ]
+        existing_chapters = load_chapters(session_dir)
+        chapters_list = existing_chapters.get("chapters") or []
+        if existing_chapters.get("source") != "manual":
+            chapters_list = generate_rule_chapters(
+                transcript=transcript_lines,
+                ocr_items=ocr_out,
+                frames=raw_board_frames,
+                source_type=str(session_meta.get("source") or ("audio" if media_type == "audio" else "mp4")),
+                duration=duration,
+            )
+            save_chapters(session_dir, chapters_list, source="rules", duration=duration)
+
         align_key = stage_key(asr_key=asr_key, ocr_key=ocr_key, filter_enabled=enable_filter, slide_offset_sec=slide_offset_sec)
         cache.mark_done("alignment", align_key, {
             "transcriptCount": len(transcript_lines),
             "boardCount": board_count,
             "ocrCount": len(ocr_text_blocks),
+            "chaptersCount": len(chapters_list),
             "filteredSegments": len(filter_report.get("segments") or []),
         })
 
@@ -715,26 +779,41 @@ def run_offline_pipeline(
                     pass
 
         session_meta.update({
+            "duration": round(duration, 2),
             "boardCount": board_count,
             "ocrCount": len(ocr_text_blocks),
+            "chaptersCount": len(chapters_list),
             "recordingState": "stopped",
             "perfMetrics": perf_metrics,
             "onDemandRange": ondemand_metrics,
             "updatedAt": datetime.now().astimezone().isoformat(),
         })
+        if courseware_match is not None:
+            session_meta["coursewareMatch"] = courseware_match
         save(session_json_path, session_meta)
         try:
             engine.library.scan()
         except Exception:
             pass
-        on_stage("align", "done", 100, f"逐字稿 {len(transcript_lines)} 条 · PPT {board_count} 张")
+        on_stage("align", "done", 100, f"逐字稿 {len(transcript_lines)} 条 · 章节 {len(chapters_list)} 个 · PPT {board_count} 张")
 
         # ------------------------------------------------------------------
-        # STAGE 8: Incremental AI Note Generation (skipped in assets_only)
+        # STAGE 8: Incremental AI Note Generation (graceful offline fallback when no API key)
         # ------------------------------------------------------------------
         note_result = None
+        offline_mode = False
+        gen_cfg = {**engine.settings, "vision": use_vision}
         if not want_note:
             on_stage("note", "skipped", 100, "仅保存素材模式（未调用付费模型）")
+        elif note_fn is None and not engine.has_ai_credentials(gen_cfg):
+            offline_mode = True
+            session_meta["offlineOnly"] = True
+            save(session_json_path, session_meta)
+            try:
+                engine.library.scan()
+            except Exception:
+                pass
+            on_stage("note", "skipped", 100, "未配置 API Key，已按纯本地离线模式保存逐字稿与基础章节")
         else:
             note_cache_key = stage_key(
                 align_key=align_key,
@@ -751,7 +830,6 @@ def run_offline_pipeline(
                 on_stage("note", "done", 100, "命中笔记缓存（未重复消耗 API）")
             else:
                 on_stage("note", "running", 5, "正在调用模型生成结构化复习笔记…")
-                gen_cfg = {**engine.settings, "vision": use_vision}
                 with _acquire(ai_semaphore):
                     if note_fn is not None:
                         note_result = note_fn(course, sid, gen_cfg, template_id=template_id)
@@ -777,14 +855,19 @@ def run_offline_pipeline(
                 })
                 on_stage("note", "done", 100, "复习笔记已生成")
 
+        final_chapters = load_chapters(session_dir).get("chapters") or chapters_list
         return {
             "sessionId": sid,
             "course": course,
             "mode": mode,
+            "mediaType": media_type,
+            "mediaFormat": media_info.get("containerFormat") or "",
             "duration": round(duration, 2),
             "boardCount": board_count,
             "transcriptCount": len(transcript_lines),
             "ocrCount": len(ocr_text_blocks),
+            "chaptersCount": len(final_chapters),
+            "offlineMode": offline_mode,
             "perfMetrics": perf_metrics,
             "onDemandRange": ondemand_metrics,
             "filterSummary": {

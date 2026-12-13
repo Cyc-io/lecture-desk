@@ -1,5 +1,14 @@
 """AI note enhancement APIs for Lecture Desk."""
 
+from .chapters import (
+    extract_chapters_block,
+    format_chapter_clock,
+    generate_rule_chapters,
+    load_chapters,
+    parse_and_validate_ai_chapters,
+    save_chapters,
+    validate_manual_chapters,
+)
 from .chunking import ChunkPlan, LectureChunk, LectureChunker
 from .citations import Citation, CitationValidation, validate_citations
 from .emphasis import EmphasisExtractor, EmphasisFinding, EmphasisReport
@@ -91,9 +100,16 @@ __all__ = [
     "builtin_templates",
     "default_registry",
     "ensure_material",
+    "extract_chapters_block",
+    "format_chapter_clock",
     "format_timestamp",
     "from_engine_payload",
+    "generate_rule_chapters",
+    "load_chapters",
+    "parse_and_validate_ai_chapters",
     "parse_timestamp",
     "price_from_config",
+    "save_chapters",
     "validate_citations",
+    "validate_manual_chapters",
 ]

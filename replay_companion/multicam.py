@@ -10,7 +10,9 @@ import cv2
 import numpy as np
 
 from .capture import Board
+from .fast_media import _is_real_video_stream, _open_media_container, probe_media
 from .offline_video import Track
+from .provider import Problem
 
 
 def _frame_text_density(gray: np.ndarray) -> float:
@@ -26,19 +28,22 @@ def _frame_text_density(gray: np.ndarray) -> float:
 
 
 def analyze_local_cameras(paths: Sequence[str | Path]) -> dict[str, Any]:
-    """Analyze 1..N local MP4 camera files using fast sparse sampling (<=4 frames + short audio sample)."""
+    """Analyze 1..N local audio/video files using real stream probing + sparse visual sampling."""
     analyzed: list[dict[str, Any]] = []
     for idx, raw_path in enumerate(paths):
         p = Path(raw_path)
         info: dict[str, Any] = {
             "key": f"local-{idx + 1}",
             "index": idx,
-            "label": f"视频 {idx + 1} · {p.name}",
+            "label": f"媒体 {idx + 1} · {p.name}",
             "fileName": p.name,
+            "mediaType": "video",
+            "containerFormat": "",
             "width": 0,
             "height": 0,
             "duration": 0.0,
             "hasAudio": False,
+            "hasVideo": False,
             "audioRms": 0.0,
             "textDensity": 0.0,
             "slideStability": 0.0,
@@ -46,14 +51,25 @@ def analyze_local_cameras(paths: Sequence[str | Path]) -> dict[str, Any]:
             "valid": False,
         }
         try:
-            with p.open("rb") as f, av.open(f, format="mov", options={"protocol_whitelist": "none"}) as media:
-                dur = float(media.duration / av.time_base) if media.duration else 0.0
-                info["duration"] = round(dur, 2)
-                if media.streams.video:
-                    vs = media.streams.video[0]
-                    info["width"] = int(vs.width)
-                    info["height"] = int(vs.height)
-                    info["valid"] = True
+            probed = probe_media(p)
+            info["duration"] = probed["duration"]
+            info["hasAudio"] = probed["hasAudio"]
+            info["hasVideo"] = probed["hasVideo"]
+            info["mediaType"] = probed["mediaType"]
+            info["containerFormat"] = probed["containerFormat"]
+            info["width"] = probed["width"]
+            info["height"] = probed["height"]
+            info["valid"] = bool(probed["hasVideo"])
+            info["label"] = (
+                f"音频 {idx + 1} · {p.name}"
+                if probed["mediaType"] == "audio"
+                else f"视频 {idx + 1} · {p.name}"
+            )
+            with p.open("rb") as f, _open_media_container(f) as media:
+                dur = probed["duration"]
+                v_streams = [s for s in media.streams.video if _is_real_video_stream(s)]
+                if v_streams:
+                    vs = v_streams[0]
                     # Sample up to 4 sparse timestamps to gauge text density & stability
                     points = [dur * r for r in (0.15, 0.4, 0.65, 0.85)] if dur > 2 else [0.0]
                     thumbs: list[np.ndarray] = []
@@ -77,7 +93,6 @@ def analyze_local_cameras(paths: Sequence[str | Path]) -> dict[str, Any]:
                         # Slides have discrete page jumps (moderate diff, mostly stable) vs noisy camera
                         info["slideStability"] = round(max(0.0, 1.0 - min(1.0, avg_diff * 2.0)), 4)
                 if media.streams.audio:
-                    info["hasAudio"] = True
                     a_stream = media.streams.audio[0]
                     try:
                         media.seek(0)
@@ -94,7 +109,7 @@ def analyze_local_cameras(paths: Sequence[str | Path]) -> dict[str, Any]:
                             break
                     if rms_vals:
                         info["audioRms"] = round(float(np.mean(rms_vals)), 5)
-        except (OSError, av.FFmpegError):
+        except (OSError, av.FFmpegError, Problem):
             pass
         analyzed.append(info)
 
@@ -130,6 +145,8 @@ def _score_cameras(tracks: list[dict[str, Any]], *, has_visual_metrics: bool) ->
         return None, None, ["未检测到可用视频流"]
     if len(tracks) == 1:
         only = tracks[0]["key"]
+        if tracks[0].get("mediaType") == "audio":
+            return only, None, ["检测到纯音频文件，将自动跳过视频抽帧与 OCR，直接转写语音并整理笔记。"]
         return only, only, ["当前仅检测到 1 路视频，音频与 PPT 画面默认均使用该路。"]
 
     notes: list[str] = []

@@ -821,8 +821,8 @@ function setDashboardEntry(entry) {
     $('offComposerTitle').textContent = '云课堂快速生成笔记（离线高速解析）'
     $('offComposerDesc').textContent = '仅需确认课程名、处理模式与笔记模板即可开始；高级机位、时间段与采样参数按需展开。'
   } else if (entry === 'local_mp4') {
-    $('offComposerTitle').textContent = '本地 MP4 导入与高速离线解析'
-    $('offComposerDesc').textContent = '支持单文件或批量导入，本机路径直读免复制，支持多机位时间对齐与智能缓存复用。'
+    $('offComposerTitle').textContent = '导入音视频与高速离线解析'
+    $('offComposerDesc').textContent = '支持拖拽或批量导入 MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG；纯音频自动跳过抽帧与 OCR，未配置 API Key 时自动按纯本地离线模式保存逐字稿与基础章节。'
   }
   refreshModeRecommendation().catch(() => {})
 }
@@ -833,7 +833,7 @@ function updateOfflineModeUI() {
   $('offTemplate').disabled = mode === 'assets_only'
   $('offPrivacyNote').textContent = mode === 'assets_only'
     ? '仅保存素材模式：全程本机运行，绝不调用任何付费 AI 模型，稍后可随时生成笔记。'
-    : '默认本机解码与 SenseVoice 离线转写；仅向已确认对话模型发送整理所需文本。'
+    : '默认本机解码与 SenseVoice 离线转写；未配置 API Key 时将自动以纯本地离线模式保存逐字稿与基础章节。'
   renderRecommendHint()
 }
 
@@ -1467,7 +1467,9 @@ function renderReader(options = {}) {
     warnBox.hidden = true
   }
 
-  // Main prose
+  // Main prose & Chapters
+  state.editingChapters = false
+  renderReaderChapters(s)
   const prose = $('readerProse')
   const toc = $('readerToc')
   toc.replaceChildren()
@@ -1494,7 +1496,7 @@ function renderReader(options = {}) {
       el('h2', {text: '尚未生成 AI 复习笔记'}),
       el('p', {
         text: s.transcriptAligned?.length
-          ? '本节课已完成本地语音转写（见右侧逐字稿），点击右上角「生成笔记」即可整理为可追溯结构化笔记。'
+          ? '本节课已完成本地语音转写与基础章节划分（见左侧章节与右侧逐字稿），可直接导出 SRT/WebVTT 字幕，或在配置 API Key 后点击右上角「生成笔记」。'
           : '本节课已保留本地录音与板书截图。点击右上角「生成笔记」将先进行本机 CPU 中文转写，再整理为结构化笔记。',
       }),
     )
@@ -1520,20 +1522,133 @@ function renderReader(options = {}) {
   }
 }
 
+function formatChapterClock(sec) {
+  const total = Math.max(0, Math.round(Number(sec || 0)))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const pad = n => String(n).padStart(2, '0')
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
+}
+
+function renderReaderChapters(s) {
+  const list = $('readerChaptersList')
+  const editor = $('readerChaptersEditor')
+  const metaEl = $('readerChaptersMeta')
+  if (!list || !editor) return
+  const chapters = s.chapters || []
+  const srcMap = {ai: 'AI 划分', rules: '本地规则', manual: '手动编辑', none: '暂无章节'}
+  const src = s.chaptersMeta?.source || (chapters.length ? 'rules' : 'none')
+  if (metaEl) metaEl.textContent = chapters.length ? `${chapters.length} 个章节 · ${srcMap[src] || src}` : '暂无章节，可点击「重划」或「编辑」'
+  editor.hidden = !state.editingChapters
+  list.hidden = Boolean(state.editingChapters)
+  if (state.editingChapters) {
+    renderChaptersEditorRows(chapters)
+    return
+  }
+  list.replaceChildren()
+  if (!chapters.length) {
+    list.append(el('small', {className: 'hint-inline', text: '无可用章节'}))
+    return
+  }
+  for (const ch of chapters) {
+    const btn = el('button', {
+      className: 'chapter-item',
+      type: 'button',
+      onClick: () => jumpToChapter(ch),
+    }, [
+      el('span', {className: 'chapter-time', text: formatChapterClock(ch.startTime)}),
+      el('span', {className: 'chapter-title', text: ch.title || '未命名章节'}),
+    ])
+    btn.dataset.startTime = String(Number(ch.startTime || 0))
+    list.append(btn)
+  }
+}
+
+function renderChaptersEditorRows(chapters) {
+  const rows = $('readerChaptersEditRows')
+  if (!rows) return
+  rows.replaceChildren()
+  const items = chapters.length ? chapters : [{startTime: 0, title: '课程开始'}]
+  for (const ch of items) {
+    rows.append(createChapterEditRow(formatChapterClock(ch.startTime || 0), ch.title || ''))
+  }
+}
+
+function createChapterEditRow(clockText = '00:00', titleText = '') {
+  const row = el('div', {className: 'chapter-edit-row'})
+  const timeInput = el('input', {className: 'input-sm chapter-edit-time', value: clockText, placeholder: '00:00'})
+  const titleInput = el('input', {className: 'input-sm chapter-edit-title', value: titleText, placeholder: '章节标题', maxlength: '40'})
+  const delBtn = el('button', {
+    className: 'btn-ghost btn-xs',
+    type: 'button',
+    text: '×',
+    title: '删除此章节',
+    onClick: () => row.remove(),
+  })
+  row.append(timeInput, titleInput, delBtn)
+  return row
+}
+
+function jumpToChapter(ch) {
+  const s = state.currentSession
+  if (!s || !ch) return
+  const t = Number(ch.startTime || 0)
+  // 1. Seek local audio/video player if available
+  if (s.media?.available) {
+    seekReaderVideo(t)
+  }
+  // 2. Highlight nearest transcript line
+  const lines = qsa('.tr-line', $('readerTranscriptList'))
+  let bestLine = null
+  let bestDiff = Infinity
+  for (const line of lines) {
+    const lt = Number(line.dataset.origTime || line.dataset.recordedTime || NaN)
+    if (Number.isFinite(lt)) {
+      const diff = Math.abs(lt - t)
+      if (diff < bestDiff) { bestDiff = diff; bestLine = line }
+    }
+  }
+  if (bestLine) {
+    lines.forEach(l => l.classList.remove('playing-now'))
+    bestLine.classList.add('playing-now')
+    bestLine.scrollIntoView({behavior: 'smooth', block: 'nearest'})
+  }
+  // 3. Scroll matching heading in note reader
+  const prose = $('readerProse')
+  const headings = qsa('h1, h2, h3', prose)
+  const targetKeys = [ch.heading, ch.title].filter(Boolean).map(x => String(x).trim().toLowerCase())
+  let matchedHeading = null
+  for (const key of targetKeys) {
+    matchedHeading = headings.find(h => h.textContent.trim().toLowerCase().includes(key) || key.includes(h.textContent.trim().toLowerCase()))
+    if (matchedHeading) break
+  }
+  if (matchedHeading) {
+    matchedHeading.scrollIntoView({behavior: 'smooth', block: 'start'})
+  }
+  // Mark active chapter button
+  for (const item of qsa('.chapter-item', $('readerChaptersList'))) {
+    item.classList.toggle('active', Math.abs(Number(item.dataset.startTime) - t) < 0.05)
+  }
+}
+
 function renderReaderVideoPlayer(s) {
   const media = s.media || {}
+  const isAudio = media.mediaType === 'audio'
   const toggleBtn = $('readerToggleVideoBtn')
   const dock = $('readerVideoDock')
   const video = $('readerVideo')
   const wrap = $('readerVideoPlayerWrap')
   const missingBox = $('readerVideoMissingBox')
   toggleBtn.hidden = false
-  toggleBtn.querySelector('span').textContent = media.available ? '视频联动' : '关联本地视频'
+  toggleBtn.querySelector('span').textContent = media.available ? (isAudio ? '音频联动' : '视频联动') : '关联本地媒体'
+  wrap.classList.toggle('audio-only', Boolean(isAudio))
+  if (isAudio) $('readerSyncedSlideBadge').hidden = true
 
   if (media.available && media.streamUrl) {
     wrap.hidden = false
     missingBox.hidden = true
-    $('readerVideoTitle').textContent = `本地视频：${media.fileName || s.course}`
+    $('readerVideoTitle').textContent = `${isAudio ? '本地音频' : '本地视频'}：${media.fileName || s.course}`
     if (video.dataset.sid !== s.session_id || !video.src.endsWith(media.streamUrl)) {
       video.dataset.sid = s.session_id
       video.src = media.streamUrl
@@ -1553,8 +1668,8 @@ function renderReaderVideoPlayer(s) {
     wrap.hidden = true
     missingBox.hidden = false
     $('readerVideoMissingText').textContent = media.missing
-      ? `原关联视频（${media.fileName || '本地 MP4'}）已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可在此重新关联本地 MP4：`
-      : '当前课程尚未关联本地 MP4 文件；笔记与逐字稿可正常阅读。如需音画联动回看，可关联本机 MP4：'
+      ? `原关联媒体（${media.fileName || '本地音视频'}）已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可在此重新关联本地音视频：`
+      : '当前课程尚未关联本地音视频文件；笔记与逐字稿可正常阅读。如需联动回看/回听，可关联本机音视频：'
     dock.hidden = !state.readerVideoOpen
   }
 }
@@ -1611,6 +1726,16 @@ function syncReaderWithVideoTime(curSec) {
   } else {
     badge.hidden = true
   }
+
+  // Highlight active chapter in TOC
+  const chItems = qsa('.chapter-item', $('readerChaptersList'))
+  let activeCh = null
+  for (const item of chItems) {
+    const ct = Number(item.dataset.startTime || NaN)
+    if (Number.isFinite(ct) && ct <= curSec + 0.5) activeCh = item
+    item.classList.remove('active')
+  }
+  if (activeCh) activeCh.classList.add('active')
 
   // Persist position periodically
   try { localStorage.setItem(`ld_pos_${s.session_id}`, String(Math.floor(curSec))) } catch {}
@@ -1977,7 +2102,8 @@ async function runBackendExport(format, extra = {}) {
     state.exportHistory = state.exportHistory.slice(0, 10)
     renderExportHistory()
     if (res.downloadUrl) triggerDownload(res.downloadUrl, res.fileName)
-    toast(`导出完成：${res.fileName}`, 'success')
+    const estNote = res.meta?.estimatedAlignment ? '（含估算对齐）' : ''
+    toast(`导出完成：${res.fileName}${estNote}`, 'success')
   } catch (err) { toast(err, 'error') }
 }
 
@@ -2608,30 +2734,87 @@ function bindEvents() {
     }
   })
 
-  $('offPickLocalFileBtn').addEventListener('click', () => $('offLocalFileInput').click())
-  $('offLocalFileInput').addEventListener('change', () => {
-    const files = [...($('offLocalFileInput').files || [])]
+  function stripMediaExt(name) {
+    return String(name || '').replace(/\.(mp4|mp3|wav|m4a|aac|flac|ogg|m4v|mov|mkv|webm)$/i, '')
+  }
+
+  function applyLocalFiles(fileList) {
+    const files = [...(fileList || [])]
     state.offlineLocalFiles = files
-    if (!files.length) return
+    const chips = $('offLocalFileChips')
+    const clearBtn = $('offClearLocalFilesBtn')
+    if (!files.length) {
+      if (chips) { chips.hidden = true; chips.replaceChildren() }
+      if (clearBtn) clearBtn.hidden = true
+      $('offLocalSummary').textContent = ''
+      return
+    }
     $('offLocalPathInput').value = ''
     state.offlineLocalPaths = []
-    if (!$('offCourse').value.trim()) $('offCourse').value = files[0].name.replace(/\.mp4$/i, '').slice(0, 80)
+    if (!$('offCourse').value.trim()) $('offCourse').value = stripMediaExt(files[0].name).slice(0, 80)
     $('offLocalSummary').textContent = files.length === 1
-      ? `已选择本地文件：${files[0].name} (${formatBytes(files[0].size)})`
-      : `已批量选择 ${files.length} 个本地 MP4 文件（将按队列依次解析）`
+      ? `已选择本地媒体：${files[0].name} (${formatBytes(files[0].size)})`
+      : `已批量选择 ${files.length} 个本地音视频文件（将按任务队列依次解析，纯音频自动跳过抽帧/OCR）`
+    if (chips) {
+      chips.hidden = false
+      chips.replaceChildren(...files.map((f, idx) => el('span', {className: 'file-chip'}, [
+        el('span', {text: `${f.name} (${formatBytes(f.size)})`}),
+        el('button', {
+          type: 'button',
+          className: 'file-chip-rm',
+          text: '×',
+          onClick: () => {
+            const next = state.offlineLocalFiles.filter((_, i) => i !== idx)
+            applyLocalFiles(next)
+          },
+        }),
+      ])))
+    }
+    if (clearBtn) clearBtn.hidden = false
     api('storage-estimate', {mode: $('offMode').value, fileSize: files.reduce((a, f) => a + f.size, 0), keepVideo: true})
       .then(est => { $('offCapacityHint').textContent = `预估需空间 ${formatBytes(est.estimatedBytes)} · ${est.sufficient ? '空间充足' : '空间偏紧'}` })
       .catch(() => {})
+  }
+
+  $('offPickLocalFileBtn').addEventListener('click', () => $('offLocalFileInput').click())
+  $('offClearLocalFilesBtn')?.addEventListener('click', () => {
+    $('offLocalFileInput').value = ''
+    applyLocalFiles([])
   })
+  $('offLocalFileInput').addEventListener('change', () => applyLocalFiles($('offLocalFileInput').files))
+
+  const dropzone = $('offLocalDropzone')
+  if (dropzone) {
+    for (const evName of ['dragenter', 'dragover']) {
+      dropzone.addEventListener(evName, e => {
+        e.preventDefault()
+        e.stopPropagation()
+        dropzone.classList.add('dragover')
+      })
+    }
+    for (const evName of ['dragleave', 'drop']) {
+      dropzone.addEventListener(evName, e => {
+        e.preventDefault()
+        e.stopPropagation()
+        dropzone.classList.remove('dragover')
+      })
+    }
+    dropzone.addEventListener('drop', e => {
+      const files = [...(e.dataTransfer?.files || [])]
+      if (files.length) applyLocalFiles([...state.offlineLocalFiles, ...files])
+    })
+  }
 
   $('offProbeLocalBtn').addEventListener('click', async () => {
     const raw = $('offLocalPathInput').value.trim()
-    if (!raw) return toast('请输入本机 MP4 完整路径', 'warning')
+    if (!raw) return toast('请输入本机音视频完整路径', 'warning')
     const paths = raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean)
     try {
       const res = await api('offline-probe-local', {paths, mode: $('offMode').value})
       state.offlineLocalPaths = paths
       state.offlineLocalFiles = []
+      if ($('offLocalFileChips')) { $('offLocalFileChips').hidden = true; $('offLocalFileChips').replaceChildren() }
+      if ($('offClearLocalFilesBtn')) $('offClearLocalFilesBtn').hidden = true
       populateCameraSelectors(res.multicam?.tracks || [])
       state.offlineRecommendation = res.recommendation
       renderRecommendHint()
@@ -2640,20 +2823,20 @@ function bindEvents() {
       }
       $('offLocalSummary').textContent = (res.multicam?.notes || []).join(' ')
       if (!$('offCourse').value.trim() && res.multicam?.tracks?.[0]?.fileName) {
-        $('offCourse').value = res.multicam.tracks[0].fileName.replace(/\.mp4$/i, '').slice(0, 80)
+        $('offCourse').value = stripMediaExt(res.multicam.tracks[0].fileName).slice(0, 80)
       }
       const dupBox = $('offDuplicateBanner')
       if (res.duplicates?.length) {
         dupBox.hidden = false
         const d = res.duplicates[0]
         dupBox.replaceChildren(
-          el('span', {text: `检测到同一视频已有记录《${d.course}》，可直接打开复用缓存：`}),
+          el('span', {text: `检测到同一媒体已有记录《${d.course}》，可直接打开复用缓存：`}),
           el('button', {className: 'btn-secondary btn-sm', text: '打开已有记录', onClick: () => openSessionInReader(d.sessionId)}),
         )
       } else {
         dupBox.hidden = true
       }
-      toast('本地视频探测完成', 'success')
+      toast(res.mediaType === 'audio' ? '检测到纯音频文件，将自动跳过抽帧与 OCR' : '本地媒体探测完成', 'success')
     } catch (err) { toast(err, 'error') }
   })
 
@@ -2699,36 +2882,50 @@ function bindEvents() {
       } else if (state.dashEntry === 'local_mp4') {
         if (state.offlineLocalFiles.length > 0) {
           for (const f of state.offlineLocalFiles) {
-            const cName = state.offlineLocalFiles.length === 1 ? course : `${course} · ${f.name.replace(/\.mp4$/i, '')}`.slice(0, 90)
+            const cName = state.offlineLocalFiles.length === 1 ? course : `${course} · ${stripMediaExt(f.name)}`.slice(0, 90)
             const res = await fetch('/api/offline-upload', {
               method: 'POST',
               body: f,
-              headers: {'X-Lecture': '1', 'X-Video': encodeURIComponent(JSON.stringify({...common, course: cName}))},
+              headers: {
+                'X-Lecture': '1',
+                'X-Video': encodeURIComponent(JSON.stringify({...common, course: cName, fileName: f.name})),
+              },
             })
             const body = await res.json()
             if (!res.ok) throw new Error(body.error || '上传入队失败')
           }
-          state.offlineLocalFiles = []
-          toast('本地视频已加入离线解析队列', 'success')
+          applyLocalFiles([])
+          $('offLocalFileInput').value = ''
+          toast('本地音视频已加入离线解析队列', 'success')
           navigate('tasks')
           await pollNow()
         } else {
           const raw = $('offLocalPathInput').value.trim()
           const paths = raw ? raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean) : state.offlineLocalPaths
-          if (!paths.length) return toast('请选择本地 MP4 或输入本机文件路径', 'warning')
+          if (!paths.length) return toast('请拖拽/选择本地音视频，或输入本机文件路径', 'warning')
           const aSel = $('offAudioSource').value
           const sSel = $('offSlideSource').value
-          const pickPath = sel => {
-            const m = /^local-(\d+)$/.exec(sel || '')
-            return m ? (paths[Number(m[1]) - 1] || paths[0]) : paths[0]
+          const isExplicitMulticam = paths.length > 1 && paths.length <= 3 && ((aSel && aSel !== 'auto') || (sSel && sSel !== 'auto'))
+          if (paths.length > 1 && !isExplicitMulticam) {
+            const batchItems = paths.map(p => {
+              const base = stripMediaExt(p.split(/[\\/]/).pop() || '')
+              return {...common, course: `${course} · ${base}`.slice(0, 90), sourceKind: 'local', filePath: p}
+            })
+            await api('offline-batch', {items: batchItems})
+            toast(`已批量加入 ${batchItems.length} 个本地音视频解析任务`, 'success')
+          } else {
+            const pickPath = sel => {
+              const m = /^local-(\d+)$/.exec(sel || '')
+              return m ? (paths[Number(m[1]) - 1] || paths[0]) : paths[0]
+            }
+            await api('offline-enqueue', {
+              ...common,
+              sourceKind: 'local',
+              audioFilePath: pickPath(aSel),
+              slideFilePath: pickPath(sSel),
+            })
+            toast(`已开始本地直读解析：《${course}》`, 'success')
           }
-          await api('offline-enqueue', {
-            ...common,
-            sourceKind: 'local',
-            audioFilePath: pickPath(aSel),
-            slideFilePath: pickPath(sSel),
-          })
-          toast(`已开始本地直读解析：《${course}》`, 'success')
           navigate('tasks')
           await pollNow()
         }
@@ -2755,6 +2952,49 @@ function bindEvents() {
       })
       renderResourcePolicySummary(res.active)
       toast('并发限制已更新并生效', 'success')
+    } catch (err) { toast(err, 'error') }
+  })
+
+  // Reader Chapters edit & auto-regenerate events
+  $('readerEditChaptersBtn')?.addEventListener('click', () => {
+    if (!state.currentSession) return
+    state.editingChapters = !state.editingChapters
+    renderReaderChapters(state.currentSession)
+  })
+  $('readerAddChapterBtn')?.addEventListener('click', () => {
+    const rows = $('readerChaptersEditRows')
+    if (rows) rows.append(createChapterEditRow('00:00', ''))
+  })
+  $('readerCancelChaptersBtn')?.addEventListener('click', () => {
+    state.editingChapters = false
+    if (state.currentSession) renderReaderChapters(state.currentSession)
+  })
+  $('readerSaveChaptersBtn')?.addEventListener('click', async () => {
+    const s = state.currentSession
+    if (!s) return
+    const items = [...qsa('.chapter-edit-row', $('readerChaptersEditRows'))].map(row => ({
+      startTime: row.querySelector('.chapter-edit-time')?.value.trim() || '00:00',
+      title: row.querySelector('.chapter-edit-title')?.value.trim() || '',
+    })).filter(x => x.title)
+    try {
+      const res = await api('session/chapters-save', {sessionId: s.session_id, chapters: items})
+      s.chapters = res.chapters || []
+      s.chaptersMeta = {source: res.source || 'manual', updatedAt: res.updatedAt, warnings: res.warnings || []}
+      state.editingChapters = false
+      renderReaderChapters(s)
+      toast('课程章节已保存', 'success')
+    } catch (err) { toast(err, 'error') }
+  })
+  $('readerAutoChaptersBtn')?.addEventListener('click', async () => {
+    const s = state.currentSession
+    if (!s) return
+    try {
+      const res = await api('session/chapters-auto', {sessionId: s.session_id})
+      s.chapters = res.chapters || []
+      s.chaptersMeta = {source: res.source || 'rules', updatedAt: res.updatedAt, warnings: res.warnings || []}
+      state.editingChapters = false
+      renderReaderChapters(s)
+      toast(`已重新划分 ${s.chapters.length} 个章节`, 'success')
     } catch (err) { toast(err, 'error') }
   })
 
@@ -3175,8 +3415,15 @@ function bindEvents() {
       await openSessionData(s.session_id)
     } catch (err) { toast(err, 'error') }
   })
-  $('expMdSessionBtn').addEventListener('click', () => runBackendExport('markdown_session', {zip: true, includeFrontMatter: $('expFrontMatter').checked}))
+  $('expMdSessionBtn').addEventListener('click', () => {
+    const zip = $('expMdZip') ? $('expMdZip').checked : true
+    runBackendExport('markdown_session', {zip, singleFile: !zip, includeFrontMatter: $('expFrontMatter').checked})
+  })
   $('expMdCourseBtn').addEventListener('click', () => runBackendExport('markdown_course', {zip: true, includeFrontMatter: $('expFrontMatter').checked}))
+  $('expSrtBtn')?.addEventListener('click', () => runBackendExport('srt', {timeAxis: $('expTimeAxis')?.value || 'auto'}))
+  $('expVttBtn')?.addEventListener('click', () => runBackendExport('vtt', {timeAxis: $('expTimeAxis')?.value || 'auto'}))
+  $('expTxtBtn')?.addEventListener('click', () => runBackendExport('transcript_txt', {timeAxis: $('expTimeAxis')?.value || 'auto'}))
+  $('expTranscriptMdBtn')?.addEventListener('click', () => runBackendExport('transcript_md', {timeAxis: $('expTimeAxis')?.value || 'auto'}))
   $('expDocxBtn').addEventListener('click', () => runBackendExport('docx'))
   $('expPdfBtn').addEventListener('click', () => runBackendExport('pdf'))
   $('expHtmlBtn').addEventListener('click', exportStandaloneHtml)

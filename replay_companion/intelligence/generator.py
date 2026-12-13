@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional, Protocol
 
+from .chapters import extract_chapters_block, parse_and_validate_ai_chapters
 from .chunking import ChunkPlan, LectureChunk, LectureChunker
 from .citations import CitationValidation, repair_invalid_citations, validate_citations
 from .emphasis import EmphasisExtractor, EmphasisReport
@@ -76,6 +77,7 @@ class GenerationResult:
     citation_validation: Optional[CitationValidation]
     usage: dict[str, Any]
     warnings: list[str] = field(default_factory=list)
+    chapters: list[dict[str, Any]] = field(default_factory=list)
     cancelled: bool = False
     complete: bool = False
     _context: Any = field(default=None, repr=False)
@@ -100,6 +102,7 @@ class GenerationResult:
             "citation_validation": self.citation_validation.to_dict() if self.citation_validation else None,
             "usage": self.usage,
             "warnings": list(self.warnings),
+            "chapters": list(self.chapters),
             "cancelled": self.cancelled,
             "complete": self.complete,
         }
@@ -435,6 +438,23 @@ class NoteGenerator:
             except Exception as exc:
                 run.warnings.append(f"分层合并失败：{self._safe_error(exc)}；已返回各分段摘要。")
                 merged = "\n\n---\n\n".join(summaries)
+            merged, raw_chapters = extract_chapters_block(merged)
+            if raw_chapters is not None:
+                mat_duration = float(run.material.metadata.get("duration") or 0.0)
+                if mat_duration <= 0.0:
+                    times = [
+                        t for t in (
+                            *(s.original_video_time if s.original_video_time is not None else s.recorded_time for s in run.material.transcript_segments),
+                            *(f.original_video_time if f.original_video_time is not None else f.recorded_time for f in run.material.frames),
+                        )
+                        if isinstance(t, (int, float))
+                    ]
+                    mat_duration = max(times) if times else 0.0
+                parsed_chapters, chapter_warnings = parse_and_validate_ai_chapters(raw_chapters, duration=mat_duration)
+                result.chapters = parsed_chapters
+                run.warnings.extend(chapter_warnings)
+            else:
+                result.chapters = []
             validation = validate_citations(merged, run.material, require_citation=self.require_citations)
             result.citation_validation = validation
             run.warnings.append(validation.report)
