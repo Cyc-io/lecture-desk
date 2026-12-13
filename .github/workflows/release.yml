@@ -1,9 +1,9 @@
 name: Release Draft Build
 
+# Automatic Windows binary publishing on v* tag push is intentionally paused until
+# the bundled PyAV/FFmpeg GPL/LGPL Corresponding Source compliance gate in
+# THIRD_PARTY_NOTICES.md is resolved. Use manual workflow_dispatch once cleared.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
