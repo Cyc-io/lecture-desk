@@ -100,7 +100,7 @@ class TemplateAndEmphasisTests(unittest.TestCase):
     def test_builtin_templates_and_custom_template_persistence(self):
         registry = TemplateRegistry()
         ids = {item.id for item in registry.list()}
-        self.assertEqual(ids, {"standard", "detailed", "cram", "cornell", "pharmacy", "math"})
+        self.assertEqual(ids, {"standard", "detailed", "cram", "cornell", "pharmacy", "math", "coding"})
         registry.create_custom("lab", "实验模板", "保留实验条件", required_sections=("目的", "条件", "结果"))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "templates.json"
@@ -201,7 +201,7 @@ class GenerationTests(unittest.TestCase):
         registry.create_custom("my-style", "我的格式", "按我的格式组织", required_sections=("概念", "应用"))
         client = FakeClient()
         generator = NoteGenerator(client, "mock-model", templates=registry, prices=self.prices)
-        for template_id in ("standard", "detailed", "cram", "cornell", "pharmacy", "math", "my-style"):
+        for template_id in ("standard", "detailed", "cram", "cornell", "pharmacy", "math", "coding", "my-style"):
             with self.subTest(template_id=template_id):
                 result = generator.generate(self._material(source_id=f"lecture:{template_id}",
                                                            transcript_id=f"transcript:{template_id}"),

@@ -6,6 +6,9 @@ import re
 from typing import Any
 
 
+CAMPUS_HINT = "请先确认已连接校园网或学校 VPN。"
+
+
 def friendly_http_error(status_code: int, *, context: str = "对话接口", body: str = "") -> str:
     """Translate common OpenAI-compatible HTTP status codes into clear Chinese guidance."""
     snippet = (body or "")[:500].lower()
@@ -97,6 +100,11 @@ def friendly_error(exc: BaseException | str, *, context: str = "操作") -> str:
 
     raw = str(exc or "").strip()
     low = raw.lower()
+    if any(word in context for word in ("云课堂", "学校媒体", "视频拉取")) and (
+        isinstance(exc, (TimeoutError, ConnectionError))
+        or re.search(r"timeout|timed out|dns|getaddrinfo|name resolution|超时|拉流|流拉取|传输中断", low)
+    ):
+        return CAMPUS_HINT + f"{context}连接失败，请检查播放器和学校服务后重试。"
     if any(k in low for k in ("401", "unauthorized")):
         return friendly_http_error(401, context=context, body=raw)
     if any(k in low for k in ("429", "rate limit", "too many requests")):

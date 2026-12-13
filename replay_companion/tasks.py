@@ -165,6 +165,7 @@ class TaskCoordinator:
         speed: float = 2,
         auto_generate: bool = False,
         *,
+        template_id=None,
         capture_factory=None,
     ) -> dict[str, Any]:
         course = course_name(course)
@@ -204,6 +205,7 @@ class TaskCoordinator:
                 "resumeCount": 0,
                 "source": "browser",
                 "audioIsolation": "player_capture_stream",
+                "templateId": template_id,
                 "requestedSpeed": speed or None,
                 "recordingState": "recording",
             }
@@ -214,7 +216,7 @@ class TaskCoordinator:
                 preset=preset,
                 capture=capture,
                 session=session,
-                auto_config=dict(self.engine.settings) if auto_generate else None,
+                auto_config=dict(self.engine.settings, noteTemplate=template_id or self.engine.settings.get("noteTemplate", "standard")) if auto_generate else None,
             )
             self._isolated[sid] = task
 

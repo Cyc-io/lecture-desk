@@ -73,9 +73,9 @@ const state = {
   windowMap: new Map(),
   tabMap: new Map(),
   selectedTab: '',
+  userPickedTab: false,
   region: null,
   importing: false,
-  userEditedCourse: false,
   notifCursor: 0,
   notifications: [],
   lastStatusError: null,
@@ -229,7 +229,6 @@ md.renderer.rules.math = (tokens, i) => window.katex.renderToString(tokens[i].co
 
 function renderMarkdownSafe(target, markdown, {interactiveCitations = false} = {}) {
   target.innerHTML = md.render(markdown || '')
-  if (!interactiveCitations) return
   const citeRe = /(\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OCR)\s+[^\]\n]+\])/g
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
   const nodes = []
@@ -240,22 +239,39 @@ function renderMarkdownSafe(target, markdown, {interactiveCitations = false} = {
     citeRe.lastIndex = 0
   }
   for (const node of nodes) {
+    node.data = withoutTimeCitations(node.data)
+    if (!interactiveCitations) continue
     const parts = node.data.split(citeRe)
     if (parts.length <= 1) continue
     const frag = document.createDocumentFragment()
-    for (const part of parts) {
-      if (!part) continue
-      if (part.startsWith('[') && part.endsWith(']')) {
-        const btn = el('button', {
-          type: 'button',
-          className: 'cite-chip',
-          text: part.slice(1, -1),
-          title: '点击定位到对应课堂来源',
-          onClick: () => jumpToCitation(part),
+    const citation = part => el('button', {
+      type: 'button', className: 'cite-chip', text: citationLabel(part),
+      title: '点击定位到 ' + part, onClick: () => jumpToCitation(part),
+    })
+    for (let i = 0; i < parts.length; i++) {
+      if (i % 2 === 0) {
+        if (parts[i]) frag.append(document.createTextNode(parts[i]))
+        continue
+      }
+      frag.append(citation(parts[i]))
+      // Preserve every original target while folding runs of citations in older notes.
+      const extra = []
+      while (i + 2 < parts.length && /^[\s、,，;；]*$/.test(parts[i + 1])) {
+        i += 2
+        extra.push(citation(parts[i]))
+      }
+      if (extra.length) {
+        const more = el('span', {hidden: true}, extra)
+        const toggle = el('button', {
+          type: 'button', className: 'cite-chip', text: '+' + extra.length,
+          'aria-expanded': 'false', title: '展开或收起更多来源',
+          onClick: () => {
+            more.hidden = !more.hidden
+            toggle.textContent = more.hidden ? '+' + extra.length : '收起'
+            toggle.setAttribute('aria-expanded', String(!more.hidden))
+          },
         })
-        frag.append(btn)
-      } else {
-        frag.append(document.createTextNode(part))
+        frag.append(toggle, more)
       }
     }
     node.replaceWith(frag)
@@ -473,6 +489,11 @@ function renderStatus(s) {
   const anyRec = singleRec || isolated.length > 0
   const genActive = Boolean(s.generation) || Boolean(s.autoGenerating)
 
+  const liveAlerts = [...(singleRec ? [s] : []), ...isolated].flatMap(item =>
+    (item.health?.alerts || []).filter(a => a.code === 'audio_silent')
+      .map(a => (item.course ? item.course + ' · ' : '') + a.message))
+  $('liveVoiceWarning').hidden = !liveAlerts.length
+  $('liveVoiceWarning').textContent = liveAlerts.join(' ')
   // Notifications
   if (Array.isArray(s.notificationEvents) && s.notificationEvents.length) {
     for (const ev of s.notificationEvents) {
@@ -723,6 +744,13 @@ function renderOfflineTasks(s) {
   const list = $('offlineTaskList')
   if (!list) return
   const tasks = s.offlineTasks || []
+  const latest = tasks.find(t => t.status === 'completed')
+  const warning = latest?.result?.voiceWarning
+  const box = $('dashVoiceWarning')
+  if (box.dataset.task !== latest?.taskId) {
+    box.dataset.task = latest?.taskId || ''
+    showVoiceWarning(box, warning, latest?.mode, latest?.course)
+  }
   const activeCount = tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'paused').length
   $('offlineQueueSummary').textContent = activeCount ? `进行中 ${activeCount} 项 · 共 ${tasks.length} 条` : (tasks.length ? `共 ${tasks.length} 条历史记录` : '当前无离线解析任务')
   list.replaceChildren()
@@ -818,6 +846,7 @@ function renderOfflineTasks(s) {
         el('div', {className: 'inline-gap'}, actions),
       ]),
       el('div', {className: 'stage-checklist'}, stageRows),
+      t.result?.voiceWarning ? el('div', {className: 'notice-yellow', text: t.result.voiceWarning}) : null,
       t.directVideo ? directSummary(t.result) : null,
       dlLine ? el('p', {className: 'hint-text mt-6', text: dlLine}) : null,
       activeDetail ? el('p', {className: 'hint-text mt-6', text: activeDetail}) : null,
@@ -846,6 +875,10 @@ function setDashboardEntry(entry) {
     card.setAttribute('aria-pressed', String(card.dataset.entry === entry))
   }
   const isRealtime = entry === 'realtime'
+  $('campusNotice').hidden = entry === 'local_mp4'
+  if (entry === 'local_mp4') {
+    prefill('off', cleanCourseName(state.offlineLocalFiles[0]?.name || $('offLocalPathInput').value.split(/[;；\n]/)[0], true))
+  } else if (!isRealtime) syncCourseNameFromTab(state.selectedTab)
   $('offlineComposerPanel').hidden = isRealtime
   $('dashRealtimeGrid').hidden = !isRealtime
   $('offCloudSourceBar').hidden = entry !== 'cloud_offline'
@@ -1054,34 +1087,170 @@ function syncActionButtons() {
 // ------------------------------------------------------------------
 // Browser Tabs & Windows Sync
 // ------------------------------------------------------------------
-function syncCourseNameFromTab(tabId) {
-  const tab = state.tabMap.get(tabId)
-  if (tab && !state.userEditedCourse) {
-    const clean = tab.title.replace(/[\\/]/g, ' · ').slice(0, 80)
-    $('dashCourse').value = clean
-    $('taskCourse').value = clean
-    if ($('offCourse') && !$('offCourse').value.trim()) $('offCourse').value = clean
+function cleanCourseName(raw, file = false) {
+  let name = String(raw || '').normalize('NFKC')
+  if (file) {
+    name = name.split(/[\\/]/).pop().replace(/\.[a-z0-9]{2,5}$/i, '')
+      .replace(/(?:19|20)\d{2}[-_.年 ]?[01]\d[-_.月 ]?[0-3]\d日?(?:[T _.-]*[0-2]\d[:_.时-]?[0-5]\d(?:[:_.分-]?[0-5]\d秒?)?)?/g, ' ')
+      .replace(/(?:\d{3,4}[x×]\d{3,4}|\d{3,4}p|merged|[48]k)(?![a-z])/gi, ' ')
+  }
+  if (/[\uFFFD]|锟斤拷|Ã.|Â./.test(name)) return ''
+  name = name.replace(/[\\/:*?"<>|\u0000-\u001f\u007f\u200b-\u200f\ufeff_]+/g, ' ')
+    .replace(/\s+/g, ' ').trim()
+  const site = /^(?:[-—–·. ,【】()[\]\s]|课堂实录|在线学习|(?:视频)?播放器|教学中心|课程页面|云课堂)+|(?:[-—–·. ,【】()[\]\s]|课堂实录|在线学习|(?:视频)?播放器|教学中心|课程页面|云课堂)+$/g
+  name = name.replace(site, '')
+  return /[\p{L}\p{N}]/u.test(name) ? Array.from(name).slice(0, 80).join('').trim() : ''
+}
+
+function matchTemplate(name) {
+  const text = name.replace(/\s+/g, '')
+  if (/马原|毛概|习概|近代史|思修|思政|马克思|毛泽东|习近平|思想道德|法学|药事管理|管理学|经济学|文学|历史|政治/.test(text)) return 'cram'
+  if (/python|大数据|数据结构|算法|机器学习|深度学习|编程|数据分析|java|数据库|操作系统|计算机|人工智能|程序设计|(?:^|[^a-z])c(?:语言|\+\+|#|$|[^a-z])/i.test(text)) return 'coding'
+  if (/药理|药化|药剂|药分|生药|生理|病理|解剖|免疫|微生物|生物|生化|有机化学|分析化学|无机化学|天然药物|医学|中药|药物|药学|医药|药代|药动|毒理|药典/.test(text)) return 'pharmacy'
+  if (/高数|数学|微积分|线性代数|高等代数|概率论|数理统计|物理|物化|微分方程|力学/.test(text)) return 'math'
+  return 'standard'
+}
+
+function updateCourseTemplate(prefix) {
+  const course = $(prefix + 'Course').value.trim()
+  const select = $(prefix + 'Template')
+  const hint = $(prefix + 'Match')
+  if (!select.dataset.manual) {
+    select.value = matchTemplate(course)
+    const label = state.templates.find(t => t.id === select.value)?.name
+    hint.textContent = course && label ? '已按课程名自动匹配：' + label + ' 模板' : ''
+  } else {
+    hint.textContent = '已手动选择模板'
+  }
+  const preset = $(prefix + 'Preset')
+  if (!preset.dataset.manual) {
+    preset.value = ({math: 'math', coding: 'coding', pharmacy: 'biomed'})[select.value] || 'general'
   }
 }
 
-function renderTabs({tabs, portal}) {
-  state.tabMap = new Map((tabs || []).map(t => [t.id, t]))
-  if (!state.tabMap.has(state.selectedTab)) state.selectedTab = tabs?.[0]?.id || ''
-  const hideHint = !portal || (tabs || []).some(t => t.rank >= 2)
-  const msg = PORTAL_MESSAGES[portal] || ''
+function prefill(prefix, value) {
+  const input = $(prefix + 'Course')
+  if (!input.dataset.manual || !input.value.trim()) {
+    input.value = value
+    updateCourseTemplate(prefix)
+  }
+}
+
+function syncCourseNameFromTab(tabId) {
+  const tab = state.tabMap.get(tabId)
+  const key = JSON.stringify([tabId, tab?.title])
+  function apply() {
+    const name = state.pageTitle || cleanCourseName(tab?.title)
+    for (const prefix of ['dash', 'task']) prefill(prefix, name)
+    if (state.dashEntry === 'cloud_offline') prefill('off', name)
+  }
+  if (state.titleKey !== key) {
+    state.titleKey = key
+    state.pageTitle = ''
+    state.nextTitleProbe = 0
+  }
+  apply()
+  if (!tab || Date.now() < state.nextTitleProbe || state.pendingTitle === key) return
+  state.pendingTitle = key
+  state.nextTitleProbe = Date.now() + 30000
+  api('browser-title', {tabId}).then(res => {
+    if (state.titleKey !== key) return
+    const page = cleanCourseName(res.title)
+    state.pageTitle = /^(首页|详情|课程详情|课程列表|视频播放|课程学习|回放|播放|登录)$/.test(page) ? '' : page
+    apply()
+  }).catch(() => {}).finally(() => {
+    if (state.pendingTitle === key) state.pendingTitle = null
+  })
+}
+
+// Hide generated timestamps only in rendered prose. Keep the source Markdown intact.
+function withoutTimeCitations(text) {
+  const marker = /\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OCR)\s+\d{1,3}:\d{2}(?::\d{2})?(?:\s*[·|][^\]\n]+)?\]/
+  const run = new RegExp(String.raw`[ \t]*${marker.source}(?:[ \t]*[、,，;；]?[ \t]*${marker.source})*`, 'g')
+  return text.replace(run, '')
+}
+
+function citationLabel(part) {
+  return part.slice(1, -1).split(/[·|]/)[0].trim()
+}
+
+function showVoiceWarning(box, message, mode, course = '') {
+  box.hidden = !message
+  box.replaceChildren()
+  if (!message) return
+  box.append((course ? '《' + course + '》' : '') + message)
+  if (mode === 'fast_text') {
+    box.append(el('button', {type: 'button', className: 'btn-secondary btn-sm',
+      text: '切换到完整图文模式', onClick: () => {
+        navigate('dashboard')
+        if (state.dashEntry === 'realtime') setDashboardEntry('cloud_offline')
+        $('offMode').value = 'full_multimedia'
+        updateOfflineModeUI()
+        $('offMode').focus()
+        toast('已切换模式，请确认课程来源后重新开始解析。')
+      }}))
+  }
+}
+
+function setModels(models) {
+  state.models = [...new Set((Array.isArray(models) ? models : [])
+    .filter(m => typeof m === 'string' && m.trim()).map(m => m.trim()))]
+  $('modelSearch').value = ''
+  $('modelPicker').hidden = !state.models.length
+  renderModels()
+  return state.models.length
+}
+
+function renderModels() {
+  const keyword = $('modelSearch').value.trim().toLowerCase()
+  const models = state.models || []
+  const visible = models.filter(m => m.toLowerCase().includes(keyword))
+  $('modelCount').textContent = '共 ' + models.length + ' 个模型' + (keyword ? ' · 匹配 ' + visible.length + ' 个' : '')
+  const list = $('setModelList')
+  list.replaceChildren()
+  if (!visible.length) list.append('没有匹配的模型，可修改关键词或手动填写 ID。')
+  for (const model of visible) {
+    list.append(el('button', {type: 'button', text: model, 'aria-pressed': String(model === $('setModel').value.trim()),
+      onClick: () => {
+        $('setModel').value = model
+        syncModelSelection()
+      }}))
+  }
+}
+
+function syncModelSelection() {
+  for (const btn of $('setModelList').children) {
+    btn.setAttribute('aria-pressed', String(btn.textContent === $('setModel').value.trim()))
+  }
+}
+function renderTabs({tabs, portal, proxyHint}) {
+  const list = tabs || []
+  state.tabMap = new Map(list.map(t => [t.id, t]))
+  if (!state.tabMap.has(state.selectedTab)) {
+    state.userPickedTab = false
+    state.selectedTab = list[0]?.id || ''
+  } else if (!state.userPickedTab && (state.tabMap.get(state.selectedTab)?.rank || 0) < 2 && (list[0]?.rank || 0) >= 2) {
+    state.selectedTab = list[0].id
+  }
+  const hasPlayback = list.some(t => t.rank >= 2)
+  const portalMsg = (!hasPlayback && PORTAL_MESSAGES[portal]) || ''
+  const msg = [proxyHint, portalMsg].filter(Boolean).join(' ')
   for (const id of ['dashPortalHint', 'taskPortalHint']) {
-    $(id).hidden = hideHint
+    $(id).hidden = !msg
     $(id).textContent = msg
   }
   for (const selId of ['dashBrowserTab', 'taskBrowserTab', 'offCloudTab']) {
     const sel = $(selId)
     if (!sel) continue
     if (document.activeElement === sel && state.tabMap.has(sel.value)) continue
-    sel.replaceChildren(new Option(tabs?.length ? '请选择录播课程标签页…' : '等待在专用浏览器中打开录播课…', ''))
-    for (const t of (tabs || [])) sel.add(new Option(t.title, t.id))
+    sel.replaceChildren(new Option(list.length ? '请选择录播课程标签页…' : '等待在专用浏览器中打开录播课…', ''))
+    for (const t of list) {
+      const suffix = t.rank === 1 ? '（课程列表 · 请选播放页）' : (list.length > 1 && t.rank >= 2 ? '（录播播放页）' : '')
+      sel.add(new Option(t.title + suffix, t.id))
+    }
     sel.value = state.selectedTab
   }
-  if (state.selectedTab) syncCourseNameFromTab(state.selectedTab)
+  syncCourseNameFromTab(state.selectedTab)
   syncActionButtons()
 }
 
@@ -1445,6 +1614,7 @@ async function openSessionInEditor(sessionId) {
 function renderReader(options = {}) {
   const s = state.currentSession
   if (!s) {
+    $('readerVoiceWarning').hidden = true
     $('readerEmpty').hidden = false
     $('readerShell').hidden = true
     return
@@ -1452,6 +1622,7 @@ function renderReader(options = {}) {
   $('readerEmpty').hidden = true
   $('readerShell').hidden = false
 
+  showVoiceWarning($('readerVoiceWarning'), s.voiceWarning, s.processingMode)
   $('readerTitle').textContent = s.course
   $('readerFavBtn').classList.toggle('starred', Boolean(s.favorite))
 
@@ -1530,9 +1701,10 @@ function renderReader(options = {}) {
 
   // Warning callout
   const warnBox = $('readerWarning')
-  if (note?.warning) {
+  const remainingWarning = (note?.warning || '').replace(s.voiceWarning || '', '').trim()
+  if (remainingWarning) {
     warnBox.hidden = false
-    warnBox.textContent = note.warning
+    warnBox.textContent = remainingWarning
   } else {
     warnBox.hidden = true
   }
@@ -2260,6 +2432,7 @@ function renderSettingsView() {
   $('setApiKey').placeholder = state.config.hasKey ? '已安全保护 · 同地址留空保留' : '请输入 API Key（本地无鉴权服务可留空）'
   $('setClearKey').checked = false
   $('setModel').value = state.config.model || ''
+  syncModelSelection()
   $('setVision').checked = Boolean(state.config.vision)
   if ($('setAstraDirectVideo')) $('setAstraDirectVideo').checked = Boolean(state.config.astraDirectVideo)
   $('setAstraDirectVideoDetails').open = Boolean(state.config.astraDirectVideo)
@@ -2622,7 +2795,7 @@ function openGenerateModal(session) {
     media: session.media || null,
   }
   $('genModalCourseInfo').textContent = `课程：《${session.course}》 · 时长 ${formatDuration(session.duration)}`
-  $('genTemplate').value = state.config.noteTemplate || 'standard'
+  $('genTemplate').value = session.note?.intelligence?.template_id || session.templateId || matchTemplate(session.course || '')
   $('genStrategy').value = state.config.chunkStrategy || 'hybrid'
   $('genRequirements').value = state.config.noteRequirements || ''
   $('genForceRefresh').checked = false
@@ -2719,7 +2892,7 @@ function syncOnboardingStep() {
 // Init & Event Wiring
 // ------------------------------------------------------------------
 function populateTemplateSelects() {
-  for (const selId of ['setNoteTemplate', 'genTemplate', 'offTemplate']) {
+  for (const selId of ['setNoteTemplate', 'genTemplate', 'offTemplate', 'dashTemplate', 'taskTemplate']) {
     const sel = $(selId)
     if (!sel) continue
     const prev = sel.value
@@ -2922,6 +3095,7 @@ function bindEvents() {
   $('offSwitchRealtimeBtn').addEventListener('click', () => setDashboardEntry('realtime'))
   $('offCloudTab').addEventListener('change', e => {
     state.selectedTab = e.target.value
+    state.userPickedTab = Boolean(state.selectedTab)
     $('dashBrowserTab').value = $('taskBrowserTab').value = state.selectedTab
     syncCourseNameFromTab(state.selectedTab)
   })
@@ -2932,6 +3106,13 @@ function bindEvents() {
     $('offFallbackBanner').hidden = true
     try {
       const res = await api('offline-tracks', {tabId})
+      if (res.tabId && state.tabMap.has(res.tabId) && res.tabId !== state.selectedTab) {
+        state.selectedTab = res.tabId
+        syncCourseNameFromTab(res.tabId)
+        for (const id of ['dashBrowserTab', 'taskBrowserTab', 'offCloudTab']) {
+          if ($(id)) $(id).value = res.tabId
+        }
+      }
       state.offlineRecommendation = res.recommendation
       renderRecommendHint()
       if (!res.supported) {
@@ -2962,12 +3143,13 @@ function bindEvents() {
     if (!files.length) {
       if (chips) { chips.hidden = true; chips.replaceChildren() }
       if (clearBtn) clearBtn.hidden = true
+      prefill('off', '')
       $('offLocalSummary').textContent = ''
       return
     }
     $('offLocalPathInput').value = ''
     state.offlineLocalPaths = []
-    if (!$('offCourse').value.trim()) $('offCourse').value = stripMediaExt(files[0].name).slice(0, 80)
+    prefill('off', cleanCourseName(files[0].name, true))
     $('offLocalSummary').textContent = files.length === 1
       ? `已选择本地媒体：${files[0].name} (${formatBytes(files[0].size)})`
       : `已批量选择 ${files.length} 个本地音视频文件（将按任务队列依次解析，纯音频自动跳过抽帧/OCR）`
@@ -3038,9 +3220,7 @@ function bindEvents() {
         $('offCapacityHint').textContent = `预估需空间 ${formatBytes(res.capacityEstimate.estimatedBytes)} · ${res.capacityEstimate.sufficient ? '磁盘充足' : '磁盘空间不足'}`
       }
       $('offLocalSummary').textContent = (res.multicam?.notes || []).join(' ')
-      if (!$('offCourse').value.trim() && res.multicam?.tracks?.[0]?.fileName) {
-        $('offCourse').value = stripMediaExt(res.multicam.tracks[0].fileName).slice(0, 80)
-      }
+      prefill('off', cleanCourseName(paths[0], true))
       const dupBox = $('offDuplicateBanner')
       if (res.duplicates?.length) {
         dupBox.hidden = false
@@ -3350,7 +3530,7 @@ function bindEvents() {
         sessionId: s.session_id,
         course: s.course,
         mode: 'full_multimedia',
-        templateId: state.config?.noteTemplate || 'standard',
+        templateId: s.note?.intelligence?.template_id || s.templateId || matchTemplate(s.course),
         ...destinationPayload(),
       })
       toast(`已发起增量重算：《${s.course}》（将自动复用已有有效缓存）`, 'success')
@@ -3392,12 +3572,27 @@ function bindEvents() {
   // Dashboard shortcuts & quick recording
   $('dashGoTasks').addEventListener('click', () => navigate('tasks'))
   $('dashViewAllLib').addEventListener('click', () => navigate('library'))
-  for (const id of ['dashCourse', 'taskCourse']) {
-    $(id).addEventListener('input', e => {
-      state.userEditedCourse = Boolean(e.target.value.trim())
-      const other = id === 'dashCourse' ? 'taskCourse' : 'dashCourse'
-      $(other).value = e.target.value
+  $('offLocalPathInput').addEventListener('input', e => {
+    prefill('off', cleanCourseName(e.target.value.split(/[;；\n]/)[0].trim(), true))
+  })
+  for (const prefix of ['off', 'dash', 'task']) {
+    const targets = prefix === 'off' ? ['off'] : ['dash', 'task']
+    $(prefix + 'Course').addEventListener('input', e => {
+      for (const target of targets) {
+        const input = $(target + 'Course')
+        if (input !== e.target) input.value = e.target.value
+        input.dataset.manual = input.value.trim() ? '1' : ''
+        updateCourseTemplate(target)
+      }
     })
+    $(prefix + 'Template').addEventListener('change', e => {
+      for (const target of targets) {
+        $(target + 'Template').dataset.manual = '1'
+        $(target + 'Template').value = e.target.value
+        updateCourseTemplate(target)
+      }
+    })
+    $(prefix + 'Preset').addEventListener('change', e => { e.target.dataset.manual = '1' })
   }
   for (const id of ['dashAutoGen', 'taskAutoGen']) {
     $(id).addEventListener('change', e => {
@@ -3409,8 +3604,10 @@ function bindEvents() {
   for (const id of ['dashBrowserTab', 'taskBrowserTab']) {
     $(id).addEventListener('change', e => {
       state.selectedTab = e.target.value
+      state.userPickedTab = Boolean(state.selectedTab)
       const other = id === 'dashBrowserTab' ? 'taskBrowserTab' : 'dashBrowserTab'
       $(other).value = state.selectedTab
+      if ($('offCloudTab')) $('offCloudTab').value = state.selectedTab
       syncCourseNameFromTab(state.selectedTab)
       syncActionButtons()
     })
@@ -3420,6 +3617,7 @@ function bindEvents() {
     try {
       const res = await api('browser-open')
       state.selectedTab = ''
+      state.userPickedTab = false
       renderTabs(res)
       toast('专用浏览器已打开，请在窗口中登录并打开录播课')
     } catch (err) { toast(err, 'error') }
@@ -3444,11 +3642,11 @@ function bindEvents() {
       }
       const tabId = $('dashBrowserTab').value
       if (!tabId) throw new Error('请先打开云课堂并点开录播课')
-      const course = $('dashCourse').value.trim() || state.tabMap.get(tabId)?.title?.slice(0, 60) || '课堂实录'
+      const course = $('dashCourse').value.trim() || cleanCourseName(state.tabMap.get(tabId)?.title) || '课堂实录'
       $('dashCourse').value = $('taskCourse').value = course
       const autoGenerate = $('dashAutoGen').checked
       await api('browser-start', {
-        course, preset: $('dashPreset').value, tabId,
+        course, preset: $('dashPreset').value, templateId: $('dashTemplate').value, tabId,
         speed: Number($('dashSpeed').value), autoGenerate, isolated: false,
         ...destinationPayload(),
       })
@@ -3506,10 +3704,11 @@ function bindEvents() {
       }
       const tabId = $('taskBrowserTab').value
       if (!tabId) throw new Error('请先选择录播课标签页')
-      const course = $('taskCourse').value.trim() || state.tabMap.get(tabId)?.title?.slice(0, 60) || '课堂实录'
+      const course = $('taskCourse').value.trim() || cleanCourseName(state.tabMap.get(tabId)?.title) || '课堂实录'
       await api('browser-start', {
         course,
         preset: $('taskPreset').value,
+        templateId: $('taskTemplate').value,
         tabId,
         speed: Number($('taskSpeed').value),
         autoGenerate: $('taskAutoGen').checked,
@@ -3553,14 +3752,18 @@ function bindEvents() {
   })
 
   // Task Center import
+  $('importCourse').addEventListener('input', e => {
+    e.target.dataset.manual = e.target.value.trim() ? '1' : ''
+  })
   $('taskLocalMp4Btn').addEventListener('click', () => {
-    if (!$('importCourse').value.trim()) return toast('请先填写课程名称', 'warning')
     $('taskFileInput').click()
   })
   $('taskFileInput').addEventListener('change', () => {
     const f = $('taskFileInput').files[0]
     $('taskFileInput').value = ''
-    if (f) doImportVideo($('importCourse').value, $('importPreset').value, f, null)
+    if (!f) return
+    if (!$('importCourse').dataset.manual) $('importCourse').value = cleanCourseName(f.name, true)
+    doImportVideo($('importCourse').value, $('importPreset').value, f, null)
   })
   $('taskLinkBtn').addEventListener('click', () => {
     const url = $('taskLinkUrl').value
@@ -3730,6 +3933,10 @@ function bindEvents() {
       $('setApiTestResult').hidden = true
     }
   })
+  $('modelSearch').addEventListener('input', renderModels)
+  $('setModel').addEventListener('input', syncModelSelection)
+  $('setBaseUrl').addEventListener('input', () => setModels([]))
+  $('setProviderPreset').addEventListener('change', () => setModels([]))
   $('setFetchModelsBtn').addEventListener('click', async () => {
     const box = $('setApiTestResult')
     box.hidden = false
@@ -3740,9 +3947,12 @@ function bindEvents() {
         apiKey: $('setApiKey').value.trim(),
         clearKey: $('setClearKey').checked,
       })
-      $('setModelList').replaceChildren(...res.models.map(m => new Option(m, m)))
-      box.textContent = res.models.length ? `已拉取 ${res.models.length} 个可用模型，可在模型输入框中选择。` : '接口返回空列表，请手动填写模型 ID。'
-    } catch (err) { box.textContent = err.message }
+      const count = setModels(res.models)
+      box.textContent = count ? '可搜索并点击选择模型，也可手动填写 ID。' : '接口返回空列表，已保留当前模型 ID，请手动填写或稍后重试。'
+    } catch (err) {
+      setModels([])
+      box.textContent = '获取模型列表失败，已保留当前模型 ID。' + err.message
+    }
   })
   $('setTestApiBtn').addEventListener('click', async () => {
     const box = $('setApiTestResult')
@@ -3755,7 +3965,7 @@ function bindEvents() {
         model: $('setModel').value.trim(),
         clearKey: $('setClearKey').checked,
       })
-      if (res.models?.length) $('setModelList').replaceChildren(...res.models.map(m => new Option(m, m)))
+      if (res.models?.length) setModels(res.models)
       const matchMsg = res.modelAvailable === true ? ' · 所选模型可用' : res.modelAvailable === false ? ' · 注意：所选模型未出现在列表（中转站仍可能支持）' : ''
       box.textContent = `✓ 连通成功（${res.method} · ${res.latencyMs} ms${res.modelCount != null ? ` · ${res.modelCount} 个模型` : ''}${matchMsg}）`
       toast('API 连通测试通过', 'success')

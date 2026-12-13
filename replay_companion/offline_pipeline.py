@@ -19,6 +19,8 @@ from .benchmarks import SpeedHistory
 from .content_filter import run_content_filter
 from .courseware import build_courseware_pipeline_matcher
 from .engine import Engine, course_name, read, save
+from .errors import CAMPUS_HINT
+from .voice import VOICE_WARNING, quiet_pcm, sparse_speech, useful_text
 from .fast_media import (
     RangeFallbackRequired,
     RangeFileIO,
@@ -31,7 +33,7 @@ from .intelligence.chapters import generate_rule_chapters, load_chapters, save_c
 from .intelligence.generator import CancellationToken
 from .media_registry import MediaRegistry
 from .ocr import shared_ocr
-from .offline_video import download as download_cloud_track, make_range_fetcher, tracks as probe_cloud_tracks
+from .offline_video import download as download_cloud_track, make_range_fetcher, resolve_tracks as resolve_cloud_tracks
 from .presets import PRESETS
 from .provider import Problem
 from .stage_cache import FingerprintIndex, StageCache, compute_media_fingerprint, stage_key
@@ -245,11 +247,11 @@ def run_offline_pipeline(
     try:
         if source_kind == "cloud":
             tab_id = str(params.get("tabId") or "").strip()
-            if not tab_id or browser is None:
+            if browser is None or (not tab_id and not browser.tabs().get("tabs")):
                 raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
-            found = probe_cloud_tracks(browser, tab_id)
+            tab_id, found = resolve_cloud_tracks(browser, tab_id)
             if not found:
-                raise Problem("当前课程页未发现可离线解析的授权 MP4，请使用「实时后台挂课」模式")
+                raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
             audio_sel = str(params.get("audioTrackKey") or "auto")
             slide_sel = str(params.get("slideTrackKey") or "auto")
 
@@ -395,8 +397,9 @@ def run_offline_pipeline(
         duration = float(media_info.get("duration") or 0.0)
         parsed_ranges = parse_time_ranges(params.get("timeRanges"), duration if duration > 0 else None)
 
-        if not direct_video and mode == "fast_text" and media_info.get("hasAudio") is False:
-            raise Problem("该媒体没有音轨，无法使用「极速文字模式」，请切换「完整图文模式」或选择含音轨机位")
+        no_track = media_info.get("hasAudio") is False
+        if no_track:
+            want_audio = want_transcript = False
 
         info_key = stage_key(fp=fingerprint, duration=duration)
         cache.mark_done("media_info", info_key, media_info)
@@ -424,7 +427,10 @@ def run_offline_pipeline(
             "mediaFormat": media_info.get("containerFormat") or "",
             "hasVideo": bool(media_info.get("hasVideo", media_type != "audio")),
             "hasAudio": bool(media_info.get("hasAudio", True)),
+            "voiceWarning": VOICE_WARNING if no_track else "",
+            "silentAudio": no_track,
             "processingMode": mode,
+            "templateId": template_id,
             "mediaFingerprint": fingerprint,
             "timeRanges": [{"start": a, "end": b} for a, b in parsed_ranges],
             "slideOffsetSec": slide_offset_sec,
@@ -555,6 +561,7 @@ def run_offline_pipeline(
                 "perfMetrics": {},
                 "onDemandRange": {},
                 "filterSummary": {"enabled": False, "segmentsCount": 0, "filteredDurationSec": 0},
+                "voiceWarning": session_meta["voiceWarning"],
                 "noteGenerated": note_result is not None,
             }
 
@@ -589,7 +596,12 @@ def run_offline_pipeline(
         dup_slides_skipped = 0
         perf_metrics: dict[str, Any] = {}
 
-        if not want_audio:
+        quiet_files = set()
+        if no_track:
+            transcript_lines = []
+            on_stage("audio", "skipped", 100, "媒体无音轨")
+            on_stage("asr", "skipped", 100, "媒体无音轨")
+        elif not want_audio:
             on_stage("audio", "skipped", 100, "按素材选择跳过")
             on_stage("asr", "skipped", 100, "按素材选择跳过")
         elif audio_cached and asr_cached:
@@ -636,10 +648,6 @@ def run_offline_pipeline(
                         return
                     try:
                         recognizer = None
-                        if asr_fn is None:
-                            on_stage("asr", "running", 2, "正在校验/复用本地 SenseVoice 模型…")
-                            prepare_asr(models_dir, lambda m: on_stage("asr", "running", 5, m))
-                            recognizer = get_shared_recognizer(models_dir, num_threads=policy.asr_threads)
                         asr_started_at[0] = time.monotonic()
                         while True:
                             item = asr_q.get()
@@ -648,6 +656,13 @@ def run_offline_pipeline(
                             if any_cancelled():
                                 continue
                             wav_p, seg_s, seg_e = item
+                            if quiet_pcm(wav_p):
+                                quiet_files.add(wav_p)
+                                continue
+                            if asr_fn is None and recognizer is None:
+                                on_stage("asr", "running", 2, "正在校验/复用本地 SenseVoice 模型…")
+                                prepare_asr(models_dir, lambda m: on_stage("asr", "running", 5, m))
+                                recognizer = get_shared_recognizer(models_dir, num_threads=policy.asr_threads)
                             if asr_fn is not None:
                                 seg_lines = asr_fn(wav_p, seg_s, seg_e)
                             else:
@@ -882,6 +897,14 @@ def run_offline_pipeline(
         if filtered_transcript != transcript_lines and want_transcript:
             save(tr_path, filtered_transcript)
         transcript_lines = filtered_transcript
+        seconds = sum(end - start for start, end in parsed_ranges) if parsed_ranges else duration
+        quiet = want_audio and all(path in quiet_files or quiet_pcm(path) for path in extracted_wavs)
+        sparse = want_audio and want_transcript and sparse_speech(transcript_lines, seconds)
+        session_meta["voiceWarning"] = VOICE_WARNING if no_track or quiet or sparse else ""
+        session_meta["silentAudio"] = bool(no_track or quiet)
+        if session_meta["voiceWarning"]:
+            save(session_json_path, session_meta)
+            on_stage("asr", "skipped" if no_track else "done", 100, VOICE_WARNING)
 
         # Write OCR text into reference.txt (preserving user manual edits if OCR empty)
         ocr_text_blocks = [
@@ -966,6 +989,12 @@ def run_offline_pipeline(
         gen_cfg = {**engine.settings, "vision": use_vision}
         if not want_note:
             on_stage("note", "skipped", 100, "仅保存素材模式（未调用付费模型）")
+        elif (session_meta["voiceWarning"]
+              and (quiet or no_track or not any(useful_text(line) for line in transcript_lines))
+              and not (use_vision and board_count) and not courseware_match
+              and not (session_dir / "reference.txt").is_file()):
+            offline_mode = True
+            on_stage("note", "skipped", 100, "没有可用的课堂材料，已跳过模型调用")
         elif note_fn is None and not engine.has_ai_credentials(gen_cfg):
             offline_mode = True
             session_meta["offlineOnly"] = True
@@ -977,7 +1006,7 @@ def run_offline_pipeline(
             on_stage("note", "skipped", 100, "未配置 API Key，已按纯本地离线模式保存逐字稿与基础章节")
         else:
             note_cache_key = stage_key(
-                align_key=align_key,
+                align_key=align_key, prompt_version=2,
                 model=engine.settings.get("model"),
                 base_url=engine.settings.get("baseURL"),
                 template_id=template_id,
@@ -1065,6 +1094,7 @@ def run_offline_pipeline(
                 "segmentsCount": len(filter_report.get("segments") or []),
                 "filteredDurationSec": filter_report.get("filteredDurationSec", 0),
             },
+            "voiceWarning": session_meta["voiceWarning"],
             "noteGenerated": note_result is not None,
         }
     finally:

@@ -189,7 +189,8 @@ class UnifiedIntegrationTests(unittest.TestCase):
         # 1. Init & Preferences & Onboarding
         init_data = api("init")
         self.assertIn("templates", init_data)
-        self.assertEqual(len(init_data["templates"]), 6)
+        self.assertEqual({tpl["id"] for tpl in init_data["templates"]},
+                         {"standard", "detailed", "cram", "cornell", "pharmacy", "math", "coding"})
         self.assertFalse(init_data["preferences"]["onboardingCompleted"])
         prefs = api("preferences", theme="dark", onboardingCompleted=True, experimentalMultiCourse=True)
         self.assertEqual(prefs["preferences"]["theme"], "dark")

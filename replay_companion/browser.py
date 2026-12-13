@@ -1,11 +1,13 @@
 """Managed local browser session (persistent profile) and background CDP capture."""
 import base64
+import ipaddress
 import json
 import math
 import os
 from pathlib import Path
 import queue
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -37,6 +39,16 @@ def _load_player_audio_js() -> str:
 _PLAYER_AUDIO_JS = _load_player_audio_js()
 
 STUDENT_HOME = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/home.htm"
+FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+PROXY_BYPASS = "<-loopback>;*.edu.cn;10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;100.64.0.0/10"
+
+
+def fake_ip_hijacked(host="ylb.cpu.edu.cn"):
+    try:
+        addr = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+        return ipaddress.ip_address(addr) in FAKE_IP_NET
+    except OSError:
+        return False
 
 VIDEO_CONTROL_JS = r"""
 (() => {
@@ -152,6 +164,15 @@ class BrowserManager:
         self.proc = None
         self.loading_since = {}
         self.retried = set()
+        self.proxy_cache = (0.0, "")
+
+    def _proxy_hint(self):
+        now = time.monotonic()
+        if now - self.proxy_cache[0] >= 5:
+            hint = ("检测到虚拟网卡代理（如 FlClash TUN / Fake-IP · 198.18.x.x）仍在接管校园网："
+                    "请在 FlClash 中关闭「虚拟网卡 / TUN」，或在规则中将 *.cpu.edu.cn 与 192.168.0.0/16 设为直连（DIRECT）。") if fake_ip_hijacked() else ""
+            self.proxy_cache = (now, hint)
+        return self.proxy_cache[1]
 
     def _alive(self):
         # Chromium writes both a port and a per-instance browser ID for port 0.
@@ -191,7 +212,7 @@ class BrowserManager:
         tab = item["id"]
         # Retry only the stalled callback. Never reload a ticket or replace a login form.
         retry = (state == "loading" and tab not in self.retried
-                 and now - waiting[tab] >= 60 and len(waiting) == 1)
+                 and now - waiting[tab] >= 15 and len(waiting) == 1)
         if not focus and not retry:
             return "stalled" if state == "loading" and tab in self.retried else state
         if retry:
@@ -205,7 +226,7 @@ class BrowserManager:
                         "location.origin === 'https://ylb.cpu.edu.cn' && "
                         "location.pathname === '/TeachingCenterStudentWeb/index.html' && "
                         "/^#\\/loadingPage\\.html?(?:[?]|$)/i.test(location.hash) && "
-                        "document.readyState === 'complete' && performance.now() >= 60000 && "
+                        "document.readyState !== 'loading' && performance.now() >= 15000 && "
                         "!document.querySelector('input[type=password],video')"), returnByValue=True))
                     if check["result"].get("value") is True:
                         result = client.call("Page.navigate", {"url": STUDENT_HOME})
@@ -248,6 +269,7 @@ class BrowserManager:
                     "--disable-background-timer-throttling",
                     "--disable-backgrounding-occluded-windows",
                     "--disable-renderer-backgrounding",
+                    f"--proxy-bypass-list={PROXY_BYPASS}",
                 ]
                 if url:
                     cmd.append(url)
@@ -286,20 +308,39 @@ class BrowserManager:
                 tabs.append(dict(id=item["id"], title=title[:100] or "课程页面", rank=rank))
             if selected is None:
                 portal = self._portal(pages)
-                return dict(running=True, tabs=sorted(tabs, key=lambda t: -t["rank"]), portal=portal)
+                return dict(running=True, tabs=sorted(tabs, key=lambda t: -t["rank"]),
+                            portal=portal, proxyHint=self._proxy_hint())
         except (httpx.HTTPError, ValueError, KeyError):
             raise Problem("无法读取浏览器标签页，请重新打开云课堂") from None
         raise Problem("课程页已关闭或需要重新登录，请重新选课")
 
     def tabs(self):
         with self.lock:
-            return self._tabs_unlocked() if self._alive() else dict(running=False, tabs=[], portal=None)
+            return (self._tabs_unlocked() if self._alive()
+                    else dict(running=False, tabs=[], portal=None, proxyHint=self._proxy_hint()))
 
     def resolve(self, tab_id):
         with self.lock:
             if not tab_id or not self._alive():
                 raise Problem("请先打开云课堂并选择录播页")
             return self._tabs_unlocked(tab_id)
+
+    def course_title(self, tab_id):
+        client = CDPClient(self.resolve(tab_id), timeout=2)
+        try:
+            script = """(() => {
+              for (const sel of ['.course-title', '.course-name', '.courseTitle', '.courseName',
+                                 '[data-course-title]', '.lesson-title', '.video-title', 'main h1', 'h1']) {
+                const node = document.querySelector(sel);
+                const title = node?.getAttribute('data-course-title') || node?.innerText?.trim();
+                if (title && title.length <= 120) return title;
+              }
+              return '';
+            })()"""
+            result = client.call("Runtime.evaluate", dict(expression=script, returnByValue=True))
+            return result.get("result", {}).get("value") or ""
+        finally:
+            client.close()
 
     def probe_tab(self, tab_id):
         """Read-only probe for video playback state and captureStream() support."""

@@ -222,6 +222,39 @@ class OfflinePipelineTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def test_voice_warning_survives_task_session_and_reader(self):
+        from replay_companion.voice import VOICE_WARNING
+        server, engine, _ = make_server(self.root / "home", 0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with httpx.Client(base_url=base, headers={"Origin": base, "X-Lecture": "1"}, trust_env=False) as client:
+                for name, audio, mode in (("无音轨", False, "fast_text"), ("静音", True, "full_multimedia")):
+                    path = make_synthetic_mp4(self.root / (name + ".mp4"), duration=4, fps=4,
+                                              include_audio=audio, audio_pattern="silent")
+                    task = server.coordinator.enqueue_offline_task(
+                        {"course": name, "filePath": str(path), "mode": mode, "enableOcr": False},
+                        asr_fn=lambda *args: self.fail("静音不应转写"),
+                        note_fn=lambda *args, **kw: self.fail("空材料不应调用模型"))
+                    for _ in range(150):
+                        item = next(t for t in server.coordinator.list_offline_tasks() if t["taskId"] == task["taskId"])
+                        if item["status"] in ("completed", "failed"):
+                            break
+                        time.sleep(.1)
+                    self.assertEqual(item["status"], "completed", item)
+                    sid = task["sessionId"]
+                    self.assertEqual(item["result"]["voiceWarning"], VOICE_WARNING)
+                    meta = json.loads((engine.root / sid / "session.json").read_text("utf-8-sig"))
+                    self.assertEqual(meta["voiceWarning"], VOICE_WARNING)
+                    detail = client.post("/api/library/session", json={"sessionId": sid}).json()
+                    self.assertEqual(detail.get("voiceWarning"), VOICE_WARNING, detail)
+                    self.assertEqual(detail["processingMode"], mode)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_1_audio_independent_decode_and_time_ranges_and_chinese_path(self):
         mp4 = make_synthetic_mp4(self.root / "药理学_中文目录" / "第1讲_10秒.mp4", duration=10.0)
         info = probe_media(mp4)

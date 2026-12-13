@@ -12,7 +12,8 @@ import time
 from urllib.parse import urlsplit
 
 
-from .browser import CDPClient
+from .browser import CDPClient, fake_ip_hijacked
+from .errors import CAMPUS_HINT
 from .provider import Problem
 from .video import LIMIT
 
@@ -49,17 +50,24 @@ class Track:
         )
 
 
-def _path(src):
+def _parse_vod(src):
     # Never turn the browser probe into a general-purpose URL fetcher.
     try:
         u = urlsplit(src)
+        port = u.port
     except ValueError:
         raise Problem("媒体地址无效") from None
-    if (u.scheme != "https" or u.netloc != "ylbvod58.cpu.edu.cn:7001"
+    host = (u.hostname or "").lower()
+    if (u.scheme != "https" or u.username is not None or u.password is not None
+            or port != 7001 or not re.fullmatch(r"ylbvod\d*\.cpu\.edu\.cn", host)
             or not u.path.lower().endswith(".mp4")
             or not src.isascii() or re.search(r"[\x00-\x20\x7f\\?#]", src)):
         raise Problem("仅支持已验证的云课堂 HTTPS MP4，其他来源请使用录制模式")
-    return u.path
+    return host, port, u.path
+
+
+def _path(src):
+    return _parse_vod(src)[2]
 
 
 def tracks(browser, tab_id):
@@ -102,7 +110,7 @@ def tracks(browser, tab_id):
     except Problem:
         raise
     except Exception:
-        raise Problem("课程页读取失败，请保持播放器打开") from None
+        raise Problem(CAMPUS_HINT + "课程页读取失败，请保持播放器打开") from None
     result = []
     for item in items:
         try:
@@ -120,14 +128,42 @@ def tracks(browser, tab_id):
     return result
 
 
+def resolve_tracks(browser, tab_id):
+    """Probe requested tab first; if it is the library list tab or stale,
+    fall back when there is a single open playback tab (rank >= 2) with tracks."""
+    try:
+        found = tracks(browser, tab_id) if tab_id else []
+    except Problem:
+        found = []
+    if found:
+        return tab_id, found
+    candidates = []
+    for item in browser.tabs().get("tabs", []):
+        cid = item.get("id")
+        if not cid or cid == tab_id or item.get("rank", 0) < 2:
+            continue
+        try:
+            tr = tracks(browser, cid)
+        except Problem:
+            continue
+        if tr:
+            candidates.append((cid, tr))
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        raise Problem("当前选中的是「课程列表页」而非播放页，且打开了多个录播页，请在下拉框中选择对应的「录播播放页」")
+    return tab_id, []
+
+
 BLOCK = 1024 * 1024
 WORKERS = 3
 
 
-def _block(conn, path, first, last, identity, cancelled):
+def _block(conn, path, first, last, identity, cancelled, host="ylbvod58.cpu.edu.cn"):
     headers = {"Range": f"bytes={first}-{last}", "Accept-Encoding": "identity"}
     if identity:
         headers["If-Range"] = identity[1]
+    last_exc = None
     for attempt in range(3):
         if cancelled():
             raise Problem("下载已取消")
@@ -135,41 +171,45 @@ def _block(conn, path, first, last, identity, cancelled):
             conn.request("GET", path, headers=headers)
             with conn.getresponse() as res:
                 if res.status != 206:
-                    raise Problem(f"学校媒体服务未提供分段数据（HTTP {res.status}），请改用录制模式")
+                    raise Problem(CAMPUS_HINT + f"学校媒体服务未提供分段数据（HTTP {res.status}），请改用录制模式")
                 if res.headers.get_content_type() != "video/mp4":
-                    raise Problem("未收到 MP4 媒体数据")
+                    raise Problem(CAMPUS_HINT + "未收到 MP4 媒体数据")
                 match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", res.getheader("Content-Range", ""))
                 if not match:
-                    raise Problem("视频响应缺少有效的分段位置")
+                    raise Problem(CAMPUS_HINT + "视频响应缺少有效的分段位置")
                 begin, end, total = map(int, match.groups())
                 if not 0 < total <= LIMIT:
                     raise Problem("视频大小不在 8 GiB 限制内")
                 tag = res.getheader("ETag", "")
                 validator = tag if tag.startswith('"') else res.getheader("Last-Modified")
                 if not validator or (identity and identity != (total, validator)):
-                    raise Problem("无法确认分段属于同一视频，请重新选择课程")
+                    raise Problem(CAMPUS_HINT + "无法确认分段属于同一视频，请重新选择课程")
                 if begin != first or end != min(last, total - 1) or res.length != end - begin + 1:
-                    raise Problem("视频分段位置或长度不符")
+                    raise Problem(CAMPUS_HINT + "视频分段位置或长度不符")
                 data = res.read()
                 if len(data) != end - begin + 1:
                     raise http.client.IncompleteRead(data)
                 if not first and data[4:8] != b"ftyp":
-                    raise Problem("响应不是标准 MP4")
+                    raise Problem(CAMPUS_HINT + "响应不是标准 MP4")
                 return data, (total, validator)
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException) as exc:
+            last_exc = exc
             conn.close()
             if attempt < 2:
                 time.sleep(attempt + 1)
-    raise Problem("视频传输中断，重试后仍无法完成")
+    if isinstance(last_exc, TimeoutError) and fake_ip_hijacked(host):
+        raise Problem(CAMPUS_HINT + "连接学校媒体服务超时：检测到虚拟网卡代理（如 FlClash TUN · 198.18.x.x）拦截了校园内网视频源，"
+                      "请在 FlClash 中关闭虚拟网卡，或将 *.cpu.edu.cn 与 192.168.0.0/16 设为直连（DIRECT）后重试")
+    raise Problem(CAMPUS_HINT + "视频传输中断，重试后仍无法完成")
 
 
 def _transfer(track, out, progress, cancelled):
-    path = _path(track._src)
+    host, port, path = _parse_vod(track._src)
     deadline = time.monotonic() + 3600
     with ExitStack() as stack:
         connections = [stack.enter_context(closing(http.client.HTTPSConnection(
-            "ylbvod58.cpu.edu.cn", 7001, timeout=25))) for _ in range(WORKERS)]
-        first, identity = _block(connections[0], path, 0, BLOCK - 1, None, cancelled)
+            host, port, timeout=15))) for _ in range(WORKERS)]
+        first, identity = _block(connections[0], path, 0, BLOCK - 1, None, cancelled, host)
         total = identity[0]
         if shutil.disk_usage(Path(out.name).parent).free < total + 128 * 1024**2:
             raise Problem("下载目录可用空间不足")
@@ -184,7 +224,7 @@ def _transfer(track, out, progress, cancelled):
             start = next(starts, None)
             if start is not None:
                 task = pool.submit(_block, conn, path, start, min(total, start + BLOCK) - 1,
-                                   identity, cancelled)
+                                   identity, cancelled, host)
                 pending.append((conn, task))
 
         for conn in connections:
@@ -193,7 +233,7 @@ def _transfer(track, out, progress, cancelled):
             conn, task = pending.popleft()
             data, _ = task.result()
             if cancelled() or time.monotonic() >= deadline:
-                raise Problem("下载已取消或超时")
+                raise Problem(CAMPUS_HINT + "下载已取消或超时")
             out.write(data)
             progress(out.tell(), total)
             submit(conn)
@@ -225,11 +265,11 @@ def verify(path, expected_duration):
 
 def make_range_fetcher(track, *, cancelled=lambda: False):
     """Return a context-managed range fetcher using the exact same host/HTTPS/206 guards as _block."""
-    path = _path(track._src)
-    conn = http.client.HTTPSConnection("ylbvod58.cpu.edu.cn", 7001, timeout=25)
+    host, port, path = _parse_vod(track._src)
+    conn = http.client.HTTPSConnection(host, port, timeout=15)
 
     def fetch(first, last, identity):
-        return _block(conn, path, first, last, identity, cancelled)
+        return _block(conn, path, first, last, identity, cancelled, host)
 
     def close():
         try:
@@ -268,7 +308,7 @@ def download(track, folder, *, progress=lambda done, total: None, cancelled=lamb
         part.rename(dest)
         return dest
     except OSError:
-        raise Problem("下载失败，请检查网络、磁盘或目录权限") from None
+        raise Problem(CAMPUS_HINT + "下载失败，请检查网络、磁盘或目录权限") from None
     finally:
         part.unlink(missing_ok=True)
 

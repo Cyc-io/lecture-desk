@@ -35,6 +35,7 @@ from .courseware import (
 from .diagnostics import DiagnosticReportExporter, EnvironmentDoctor
 from .diagnostics.report import ReportExportError
 from .engine import Engine, NoteConflictProblem, read, save
+from .errors import CAMPUS_HINT
 from .errors import friendly_error, friendly_port_error
 from .exporters import (
     export_docx,
@@ -61,7 +62,7 @@ from .intelligence import (
 )
 from .library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
 from .multicam import analyze_cloud_tracks, analyze_local_cameras
-from .offline_video import tracks as probe_cloud_tracks
+from .offline_video import resolve_tracks as resolve_cloud_tracks, tracks as probe_cloud_tracks
 from .presets import PRESETS
 from .provider import (
     APP_VERSION,
@@ -526,9 +527,15 @@ def make_server(home, port):
                 raise Problem("请先选择需要探测的课程标签页")
             return browser.probe_tab(tab_id.strip())
 
+        if action == "browser-title":
+            return {"title": browser.course_title(data.get("tabId"))}
+
         if action == "browser-start":
             if data.get("autoGenerate") is True:
                 check_destination(data)
+            template_id = data.get("templateId")
+            if template_id:
+                templates.get(template_id)
             course = data.get("course") or "课堂实录"
             if data.get("isolated") is True:
                 return coordinator.start_isolated_browser(
@@ -537,6 +544,7 @@ def make_server(home, port):
                     data.get("preset", "math"),
                     data.get("speed", 2),
                     data.get("autoGenerate") is True,
+                    template_id=template_id,
                 )
             if sys.platform != "win32":
                 raise Problem("系统环回音频录制需要 Windows")
@@ -547,6 +555,7 @@ def make_server(home, port):
                 data.get("preset", "math"),
                 data.get("speed", 2),
                 data.get("autoGenerate") is True,
+                template_id=template_id,
             )
 
         if action == "start":
@@ -734,6 +743,9 @@ def make_server(home, port):
             item["versions"] = library.list_versions(sid)
             item["hasRetryableChunks"] = sid in engine._retry_contexts
             item["media"] = coordinator.media_registry.public_info(sid)
+            metadata = read(directory / "session.json")
+            for key in ("voiceWarning", "processingMode", "templateId"):
+                item[key] = metadata.get(key)
             item["filterReport"] = load_filter_report(directory)
             item["stageCache"] = StageCache(directory).snapshot()
             ocr_file = directory / "ocr.json"
@@ -1160,7 +1172,7 @@ def make_server(home, port):
             if not tab_id:
                 raise Problem("请先选择云课堂课程标签页")
             try:
-                found = probe_cloud_tracks(browser, tab_id)
+                tab_id, found = resolve_cloud_tracks(browser, tab_id)
             except Problem as exc:
                 rec = recommend_modes(
                     coordinator.speed_history,
@@ -1175,7 +1187,7 @@ def make_server(home, port):
                     "recommendation": rec,
                 }
             if not found:
-                reason = "当前课程页未检测到已验证的授权 MP4 媒体流（可能是受保护流、非 MP4 或播放器尚未加载），请使用「实时后台挂课」"
+                reason = CAMPUS_HINT + "当前课程页未检测到已验证的授权 MP4 媒体流（可能是受保护流、非 MP4 或播放器尚未加载），请使用「实时后台挂课」"
                 rec = recommend_modes(
                     coordinator.speed_history,
                     supports_offline=False,
@@ -1199,6 +1211,7 @@ def make_server(home, port):
             )
             return {
                 "supported": True,
+                "tabId": tab_id,
                 "reason": "",
                 "tracks": mc["tracks"],
                 "multicam": mc,

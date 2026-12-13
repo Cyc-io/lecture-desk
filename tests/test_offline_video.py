@@ -165,3 +165,19 @@ class OfflineVideoTest(unittest.TestCase):
             usage.return_value.free = 0
             video.download(TRACK, self.folder)
         self.assertFalse(list(self.folder.iterdir()))
+
+    def test_resolve_tracks_upgrades_from_library_tab(self):
+        self.assertEqual(video._parse_vod("https://ylbvod59.cpu.edu.cn:7001/a.mp4"),
+                         ("ylbvod59.cpu.edu.cn", 7001, "/a.mp4"))
+        browser = MagicMock()
+        browser.tabs.return_value = {
+            "tabs": [
+                {"id": "play1", "title": "云课堂", "rank": 3},
+                {"id": "lib", "title": "云课堂", "rank": 1},
+            ]
+        }
+        with patch.object(video, "tracks", side_effect=lambda _b, tid: [TRACK] if tid.startswith("play") else []):
+            self.assertEqual(video.resolve_tracks(browser, "lib"), ("play1", [TRACK]))
+            browser.tabs.return_value["tabs"].insert(1, {"id": "play2", "title": "云课堂", "rank": 3})
+            with self.assertRaisesRegex(Problem, "多个录播页"):
+                video.resolve_tracks(browser, "lib")

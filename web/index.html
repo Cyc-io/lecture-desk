@@ -234,6 +234,7 @@
 
       <main class="view-container">
         <!-- Global Recovery Banner (real unfinished sessions only) -->
+        <div id="liveVoiceWarning" class="notice-yellow" role="status" hidden></div>
         <div class="recovery-banner" id="globalRecoveryBanner" hidden></div>
 
         <!-- VIEW 1: DASHBOARD -->
@@ -244,6 +245,8 @@
             <button class="seg-btn" data-entry="realtime" id="entryRealtimeBtn">实时录制</button>
           </div>
 
+          <div id="dashVoiceWarning" class="notice-yellow" role="status" hidden></div>
+          <div id="campusNotice" class="notice-yellow">提示：获取学校云课堂视频需在<strong>校园网（或已连接学校 VPN）</strong>环境下进行；校外网络或手机热点可能导致页面无法访问或视频获取失败。</div>
           <!-- Streamlined Offline Processing Composer (Default View) -->
           <div class="panel mt-16" id="offlineComposerPanel">
             <div class="panel-head">
@@ -323,6 +326,7 @@
               <div class="field">
                 <label for="offTemplate">笔记模板</label>
                 <select id="offTemplate"></select>
+                <small id="offMatch" class="hint-text"></small>
               </div>
             </div>
 
@@ -430,6 +434,9 @@
                 <div class="field span-2">
                   <label for="dashCourse">课程名称</label>
                   <input id="dashCourse" maxlength="100" placeholder="打开课程页后自动识别，或手动填写">
+                  <label for="dashTemplate">笔记模板</label>
+                  <select id="dashTemplate"></select>
+                  <small id="dashMatch" class="hint-text"></small>
                 </div>
               </div>
               <details class="adv-details mt-12">
@@ -561,6 +568,9 @@
                 <div class="field span-2">
                   <label for="taskCourse">课程名称</label>
                   <input id="taskCourse" maxlength="100" placeholder="课程名称（切换标签页自动同步）">
+                  <label for="taskTemplate">笔记模板</label>
+                  <select id="taskTemplate"></select>
+                  <small id="taskMatch" class="hint-text"></small>
                 </div>
                 <div class="field">
                   <label for="taskPreset">学科预设</label>
@@ -779,6 +789,7 @@
             <button class="btn-primary" id="readerPickLibBtn">前往课程资料库</button>
           </div>
 
+          <div id="readerVoiceWarning" class="notice-yellow" role="status" hidden></div>
           <div class="reader-shell" id="readerShell" hidden>
             <div class="reader-header panel">
               <div class="reader-title-col">
@@ -1147,8 +1158,12 @@
                       </div>
                       <div class="field">
                         <label for="setModel">对话模型 ID</label>
-                        <input id="setModel" name="model" list="setModelList" required placeholder="拉取后选择或手动填写模型 ID">
-                        <datalist id="setModelList"></datalist>
+                        <input id="setModel" name="model" required placeholder="拉取后选择或手动填写模型 ID">
+                        <div id="modelPicker" hidden>
+                          <div id="modelCount" class="hint-text" role="status"></div>
+                          <input type="search" id="modelSearch" aria-label="搜索模型" placeholder="输入关键词筛选模型">
+                          <div id="setModelList"></div>
+                        </div>
                       </div>
                     </div>
 

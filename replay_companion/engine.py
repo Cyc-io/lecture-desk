@@ -20,6 +20,7 @@ from .browser import BrowserCapture, PlayerAudioBrowserCapture
 from .capture import Board, Capture, read_board
 from .courseware import load_session_courseware, select_courseware_excerpts_for_ai
 from .health import HealthMonitor
+from .voice import VOICE_WARNING, useful_text
 from .intelligence import (
     CancellationToken,
     GenerationResult,
@@ -206,12 +207,12 @@ class Engine:
         return self._start(course, defaultPreset, 1,
                            lambda path, offset, count: Capture(path, captureRegion, offset, count))
 
-    def start_browser(self, course, ws_url, defaultPreset="math", speed=2, autoGenerate=False):
+    def start_browser(self, course, ws_url, defaultPreset="math", speed=2, autoGenerate=False, template_id=None):
         if type(speed) not in (float, int) or speed not in (0, 1, 1.5, 2):
             raise Problem("无效倍速")
         return self._start(course, defaultPreset, speed,
                            lambda path, offset, count: BrowserCapture(path, ws_url, speed, offset, count),
-                           self.settings.copy() if autoGenerate else None)
+                           self.settings.copy() if autoGenerate else None, template_id=template_id)
 
     def resume_browser(self, session_id, ws_url):
         session = self._recovery_session(session_id)
@@ -238,7 +239,7 @@ class Engine:
                            lambda path, offset, count: Capture(path, region, offset, count),
                            recovery=session)
 
-    def _start(self, course, preset, speed, factory, auto_config=None, recovery=None):
+    def _start(self, course, preset, speed, factory, auto_config=None, recovery=None, template_id=None):
         course = course_name(course)
         if not isinstance(preset, str) or preset not in PRESETS:
             raise Problem("未知学科预设")
@@ -277,6 +278,10 @@ class Engine:
             self.health_state = dict(state="healthy", alerts=[])
             if not recovery:
                 self.session["source"] = "browser" if isinstance(capture, BrowserCapture) else "screen"
+            if template_id:
+                self.session["templateId"] = template_id
+                if auto_config is not None:
+                    auto_config["noteTemplate"] = template_id
             capture.auto_config = auto_config
             capture.initialized = False
             capture.preserve_on_failed_start = bool(recovery)
@@ -997,6 +1002,10 @@ class Engine:
             raw_frames = self._boards(sessionId)
             frames = enrich_frames_with_timeline(raw_frames, timeline, source_type)
             enriched_transcript = enrich_transcript_with_timeline(transcript, timeline, source_type)
+            # Filter after assigning IDs so the reader still jumps to the original line.
+            enriched_transcript = [row for row in enriched_transcript if useful_text(row["text"])]
+            if session.get("silentAudio"):
+                enriched_transcript = []
             images_enabled = bool(config.get("vision"))
             reference = directory / "reference.txt"
             reference_text = reference.read_text("utf-8-sig") if reference.is_file() else None
@@ -1004,7 +1013,7 @@ class Engine:
             cw_excerpts = select_courseware_excerpts_for_ai(attached_cw) if attached_cw else []
             has_text_material = bool(enriched_transcript) or bool(reference_text and reference_text.strip()) or bool(cw_excerpts)
             if not enriched_transcript:
-                warning = (warning or "未识别出语音，请检查音量和播放设备") + "。"
+                warning = warning or session.get("voiceWarning") or VOICE_WARNING
                 if not (images_enabled and frames) and not has_text_material:
                     raise Problem(warning + "录制已保留，可重试或启用视觉模型根据关键帧生成")
                 warning += "本次仅根据可用的图片或课件生成。"
