@@ -19,7 +19,9 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from .asr import sensevoice_model_files
+from .benchmarks import recommend_modes
 from .browser import BrowserManager
+from .content_filter import load_filter_report, restore_filtered_segment
 from .diagnostics import DiagnosticReportExporter, EnvironmentDoctor
 from .diagnostics.report import ReportExportError
 from .engine import Engine, NoteConflictProblem, read, save
@@ -32,6 +34,9 @@ from .exporters import (
 from .exporters.common import ExportError
 from .intelligence import TemplateError, TemplateRegistry
 from .library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
+from .multicam import analyze_cloud_tracks, analyze_local_cameras
+from .ocr import shared_ocr
+from .offline_video import tracks as probe_cloud_tracks
 from .presets import PRESETS
 from .provider import (
     APP_VERSION,
@@ -46,9 +51,10 @@ from .provider import (
     validate_endpoint,
 )
 from .security import ApiKeyStore, ApiKeyStoreError, get_structured_logger
+from .stage_cache import StageCache, compute_media_fingerprint
 from .tasks import TaskCoordinator
 from .timeline import enrich_transcript_with_timeline, load_timeline
-from .video import import_video
+from .video import LIMIT as VIDEO_LIMIT, import_video
 from .windows import list_windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +69,8 @@ DEFAULT_PREFERENCES = {
     "theme": "system",
     "onboardingCompleted": False,
     "experimentalMultiCourse": False,
+    "resourcePolicy": "balanced",
+    "videosDir": "",
 }
 
 
@@ -219,8 +227,18 @@ def make_server(home, port):
         logger=app_logger,
     )
     engine.notification.enabled = bool(preferences["notificationsEnabled"])
+    if preferences.get("videosDir"):
+        try:
+            engine.storage.set_videos_root(preferences["videosDir"])
+        except Exception:
+            pass
     browser = BrowserManager(home / "browser_profile")
     coordinator = TaskCoordinator(engine, browser, home)
+    if preferences.get("resourcePolicy") in ("eco", "balanced", "performance"):
+        try:
+            coordinator.set_resource_policy(preferences["resourcePolicy"])
+        except Exception:
+            pass
 
     busy = threading.Lock()
     picking = threading.Lock()
@@ -290,6 +308,8 @@ def make_server(home, port):
                 templates=serialize_templates(),
                 preferences=dict(preferences),
                 modelStatus=coordinator.model_status(verify_hash=False),
+                resourcePolicy=coordinator.get_resource_policy(),
+                ocrStatus=shared_ocr().status(),
             )
 
         if action == "settings":
@@ -626,6 +646,28 @@ def make_server(home, port):
             item["referenceText"] = library.get_reference(sid)
             item["versions"] = library.list_versions(sid)
             item["hasRetryableChunks"] = sid in engine._retry_contexts
+            item["media"] = coordinator.media_registry.public_info(sid)
+            item["filterReport"] = load_filter_report(directory)
+            item["stageCache"] = StageCache(directory).snapshot()
+            ocr_file = directory / "ocr.json"
+            if ocr_file.is_file():
+                try:
+                    item["ocrItems"] = read(ocr_file)
+                except (OSError, ValueError):
+                    item["ocrItems"] = []
+            else:
+                item["ocrItems"] = []
+            raw_boards = []
+            if directory.is_dir():
+                for bp in sorted(directory.glob("board-*.jpg")):
+                    m_b = re.fullmatch(r"board-([0-9]{1,12})\.jpg", bp.name)
+                    if m_b:
+                        raw_boards.append({
+                            "name": bp.name,
+                            "timestampMs": int(m_b.group(1)),
+                            "url": f"/api/board/{sid}/{bp.name}",
+                        })
+            item["rawBoards"] = raw_boards
             conflict = engine.get_conflict(sid)
             if conflict:
                 item["conflict"] = {
@@ -777,6 +819,269 @@ def make_server(home, port):
                 replace_existing=bool(data.get("replaceExisting")),
             )
 
+        # --------------------------------------------------------------
+        # Offline Fast Parsing, Multi-Cam, Local Player & Storage Mgmt
+        # --------------------------------------------------------------
+        if action == "offline-tracks":
+            tab_id = str(data.get("tabId") or "").strip()
+            if not tab_id:
+                raise Problem("请先选择云课堂课程标签页")
+            try:
+                found = probe_cloud_tracks(browser, tab_id)
+            except Problem as exc:
+                rec = recommend_modes(
+                    coordinator.speed_history,
+                    supports_offline=False,
+                    offline_reason=str(exc),
+                )
+                return {
+                    "supported": False,
+                    "reason": str(exc),
+                    "tracks": [],
+                    "multicam": {"tracks": [], "recommendedAudio": None, "recommendedSlide": None, "notes": [str(exc)]},
+                    "recommendation": rec,
+                }
+            if not found:
+                reason = "当前课程页未检测到已验证的授权 MP4 媒体流（可能是受保护流、非 MP4 或播放器尚未加载），请使用「实时后台挂课」"
+                rec = recommend_modes(
+                    coordinator.speed_history,
+                    supports_offline=False,
+                    offline_reason=reason,
+                )
+                return {
+                    "supported": False,
+                    "reason": reason,
+                    "tracks": [],
+                    "multicam": {"tracks": [], "recommendedAudio": None, "recommendedSlide": None, "notes": [reason]},
+                    "recommendation": rec,
+                }
+            mc = analyze_cloud_tracks(found)
+            primary = next((t for t in found if t.primary), found[0])
+            rec = recommend_modes(
+                coordinator.speed_history,
+                duration=primary.duration,
+                has_audio=True,
+                has_video=True,
+                supports_offline=True,
+            )
+            return {
+                "supported": True,
+                "reason": "",
+                "tracks": mc["tracks"],
+                "multicam": mc,
+                "recommendation": rec,
+            }
+
+        if action == "offline-probe-local":
+            raw_paths = data.get("paths") or ([] if not data.get("path") else [data.get("path")])
+            if not isinstance(raw_paths, list) or not raw_paths or len(raw_paths) > 3:
+                raise Problem("请提供 1 到 3 个本地 MP4 文件路径")
+            resolved_paths = []
+            for rp in raw_paths:
+                p = Path(str(rp).strip()).expanduser()
+                if not p.is_file() or p.is_symlink() or p.suffix.lower() != ".mp4":
+                    raise Problem(f"无效的本地 MP4 文件：{p.name}")
+                resolved_paths.append(p.resolve())
+            mc = analyze_local_cameras(resolved_paths)
+            primary_track = mc["tracks"][0]
+            fp = compute_media_fingerprint(resolved_paths[0])
+            dups = coordinator.fingerprints.find(fp, engine.root)
+            total_size = sum(p.stat().st_size for p in resolved_paths)
+            rec = recommend_modes(
+                coordinator.speed_history,
+                duration=primary_track["duration"],
+                size_bytes=total_size,
+                has_audio=any(t["hasAudio"] for t in mc["tracks"]),
+                has_video=any(t["valid"] for t in mc["tracks"]),
+                supports_offline=True,
+            )
+            est = engine.storage.estimate_task_bytes(
+                mode=str(data.get("mode") or "fast_text"),
+                duration=primary_track["duration"],
+                file_size=total_size,
+                keep_video=False,
+            )
+            return {
+                "multicam": mc,
+                "fingerprint": fp,
+                "duplicates": dups,
+                "recommendation": rec,
+                "capacityEstimate": est,
+            }
+
+        if action == "recommend-mode":
+            return recommend_modes(
+                coordinator.speed_history,
+                duration=float(data.get("duration") or 0.0),
+                size_bytes=int(data.get("sizeBytes") or 0),
+                has_audio=data.get("hasAudio", True) is not False,
+                has_video=data.get("hasVideo", True) is not False,
+                supports_offline=data.get("supportsOffline", True) is not False,
+                offline_reason=str(data.get("offlineReason") or ""),
+                confirmed_playback_speed=(
+                    float(data["confirmedSpeed"]) if data.get("confirmedSpeed") else None
+                ),
+            )
+
+        if action == "offline-enqueue":
+            mode = str(data.get("mode") or "fast_text")
+            will_call_ai = mode in ("fast_text", "full_multimedia") and data.get("skipNote") is not True
+            if will_call_ai and data.get("baseURL"):
+                check_destination(data)
+            return coordinator.enqueue_offline_task(data)
+
+        if action == "offline-batch":
+            items = data.get("items")
+            if not isinstance(items, list) or not items or len(items) > 20:
+                raise Problem("批量任务列表无效（1 到 20 项）")
+            created = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                mode = str(item.get("mode") or "fast_text")
+                if mode in ("fast_text", "full_multimedia") and item.get("skipNote") is not True and item.get("baseURL"):
+                    check_destination(item)
+                created.append(coordinator.enqueue_offline_task(item))
+            return {"tasks": created, "count": len(created)}
+
+        if action == "offline-task-pause":
+            return coordinator.pause_offline_task(str(data.get("taskId") or ""))
+
+        if action == "offline-task-resume":
+            return coordinator.resume_offline_task(str(data.get("taskId") or ""))
+
+        if action == "offline-task-cancel":
+            return coordinator.cancel_offline_task(str(data.get("taskId") or ""))
+
+        if action == "offline-task-retry":
+            return coordinator.retry_offline_task(str(data.get("taskId") or ""))
+
+        if action == "offline-reprocess":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            s_path = engine.root / sid / "session.json"
+            if not s_path.is_file():
+                raise Problem("未找到目标课程")
+            old_meta = read(s_path)
+            payload = {
+                **data,
+                "sessionId": sid,
+                "course": data.get("course") or old_meta.get("course") or "离线课程",
+                "preset": data.get("preset") or old_meta.get("preset") or "general",
+                "sourceKind": "reprocess",
+            }
+            mode = str(payload.get("mode") or old_meta.get("processingMode") or "fast_text")
+            payload["mode"] = mode
+            if mode in ("fast_text", "full_multimedia") and payload.get("skipNote") is not True and payload.get("baseURL"):
+                check_destination(payload)
+            return coordinator.enqueue_offline_task(payload)
+
+        if action == "resource-policy":
+            if any(k in data for k in ("policyId", "netConcurrency", "cpuConcurrency", "aiConcurrency")):
+                res = coordinator.set_resource_policy(
+                    data.get("policyId"),
+                    net_concurrency=data.get("netConcurrency"),
+                    cpu_concurrency=data.get("cpuConcurrency"),
+                    ai_concurrency=data.get("aiConcurrency"),
+                )
+                if data.get("policyId") in ("eco", "balanced", "performance"):
+                    with prefs_lock:
+                        preferences["resourcePolicy"] = data["policyId"]
+                        save(preferences_path, preferences)
+                return res
+            return coordinator.get_resource_policy()
+
+        if action == "session/media-link":
+            sid = str(data.get("sessionId") or "")
+            file_path = str(data.get("filePath") or "").strip()
+            if not file_path:
+                raise Problem("请输入本地 MP4 文件完整路径")
+            if not (engine.root / sid / "session.json").is_file():
+                raise Problem("未找到对应课程会话")
+            return coordinator.media_registry.relink(sid, file_path)
+
+        if action == "session/media-position":
+            return coordinator.media_registry.save_position(
+                str(data.get("sessionId") or ""),
+                float(data.get("positionSec") or 0.0),
+            )
+
+        if action == "session/media-delete-downloaded":
+            if coordinator.is_busy_for_cleanup():
+                raise Problem("任务运行期间不能删除视频文件")
+            return coordinator.media_registry.delete_downloaded_video(
+                str(data.get("sessionId") or ""),
+                confirmed=data.get("confirmed") is True,
+            )
+
+        if action == "session/filter-report":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            return {"filterReport": load_filter_report(engine.root / sid)}
+
+        if action == "session/filter-restore":
+            sid = str(data.get("sessionId") or "")
+            if not re.fullmatch(r"[a-f0-9]{32}", sid):
+                raise Problem("课程会话 ID 无效")
+            res = restore_filtered_segment(
+                engine.root / sid,
+                data.get("segmentId"),
+                restore_all=bool(data.get("restoreAll")),
+            )
+            try:
+                library.scan()
+            except Exception:
+                pass
+            return res
+
+        if action == "storage-detail":
+            return engine.storage.detailed_snapshot(coordinator.media_registry)
+
+        if action == "storage-estimate":
+            return engine.storage.estimate_task_bytes(
+                mode=str(data.get("mode") or "fast_text"),
+                duration=float(data.get("duration") or 0.0),
+                file_size=int(data.get("fileSize") or 0),
+                keep_video=data.get("keepVideo", True) is not False,
+            )
+
+        if action == "storage-clean-temp":
+            if coordinator.is_busy_for_cleanup():
+                raise Problem("任务运行期间不能清理临时文件")
+            return engine.storage.clean_temp_files(active_session_ids=coordinator.active_session_ids())
+
+        if action == "storage-clean-cache":
+            if coordinator.is_busy_for_cleanup():
+                raise Problem("任务运行期间不能清理缓存")
+            sid = data.get("sessionId") or None
+            if sid is not None and not re.fullmatch(r"[a-f0-9]{32}", str(sid)):
+                raise Problem("课程会话 ID 无效")
+            return engine.storage.clean_regenerable_cache(
+                sid,
+                clean_audio=data.get("cleanAudio", True) is not False,
+                clean_slides=bool(data.get("cleanSlides", False)),
+                active_session_ids=coordinator.active_session_ids(),
+            )
+
+        if action == "storage-set-dir":
+            if coordinator.is_busy_for_cleanup():
+                raise Problem("任务运行期间不能更改保存目录")
+            new_dir = str(data.get("videosDir") or "").strip()
+            if not new_dir:
+                target = engine.storage.set_videos_root(home / "videos")
+            else:
+                try:
+                    target = engine.storage.set_videos_root(new_dir)
+                except (OSError, ValueError) as exc:
+                    raise Problem(f"无法使用该保存目录：{exc}") from None
+            coordinator.media_registry.videos_dir = target
+            with prefs_lock:
+                preferences["videosDir"] = str(target)
+                save(preferences_path, preferences)
+            return engine.storage.detailed_snapshot(coordinator.media_registry)
+
         if action == "storage-preview":
             return engine.storage.preview_cleanup()
 
@@ -851,8 +1156,8 @@ def make_server(home, port):
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'self'; "
-                "style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'self'; "
-                "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "style-src 'self' 'unsafe-inline'; font-src data:; img-src data: 'self'; media-src 'self'; "
+                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
             if extra_headers:
                 for k, v in extra_headers.items():
@@ -860,9 +1165,96 @@ def make_server(home, port):
             self.end_headers()
             self.wfile.write(body)
 
+        def _serve_registered_media(self, sid: str, *, head_only: bool = False):
+            path = coordinator.media_registry.resolve_file(sid)
+            if path is None:
+                return self.reply(404, {"error": "本地视频未关联或已被移动/删除"})
+            try:
+                total = path.stat().st_size
+            except OSError:
+                return self.reply(404, {"error": "无法访问已登记的视频文件"})
+            range_hdr = self.headers.get("Range")
+            start, end = 0, total - 1
+            status = 200
+            if range_hdr:
+                m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_hdr.strip())
+                if not m or (not m.group(1) and not m.group(2)):
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else total - 1
+                else:
+                    suffix_len = int(m.group(2))
+                    start = max(0, total - suffix_len)
+                    end = total - 1
+                if start >= total or end < start:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, total - 1)
+                status = 206
+            length = max(0, end - start + 1)
+            self.send_response(status)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.end_headers()
+            if head_only or length == 0:
+                return
+            try:
+                with path.open("rb") as f:
+                    f.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = f.read(min(256 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+
+        def do_HEAD(self):
+            if self.headers.get("Host") != host:
+                return self.reply(404, {})
+            if self.path.startswith("/api/media/"):
+                sid = self.path.removeprefix("/api/media/").split("?", 1)[0]
+                return self._serve_registered_media(sid, head_only=True)
+            self.send_response(404)
+            self.end_headers()
+
         def do_GET(self):
             if self.headers.get("Host") != host:
                 return self.reply(404, {})
+            if self.path.startswith("/api/media/"):
+                sid = self.path.removeprefix("/api/media/").split("?", 1)[0]
+                return self._serve_registered_media(sid, head_only=False)
+            if self.path.startswith("/api/board/"):
+                rest = self.path.removeprefix("/api/board/").split("?", 1)[0]
+                parts = rest.split("/")
+                if len(parts) != 2 or not re.fullmatch(r"[a-f0-9]{32}", parts[0]) or not re.fullmatch(r"board-[0-9]{1,12}\.jpg", parts[1]):
+                    return self.reply(404, {"error": "无效的板书图片路径"})
+                base = (engine.root / parts[0]).resolve()
+                target = (base / parts[1])
+                try:
+                    if target.is_symlink():
+                        return self.reply(404, {"error": "图片不可用"})
+                    resolved = target.resolve(strict=True)
+                    if not resolved.is_relative_to(base) or not resolved.is_file():
+                        return self.reply(404, {"error": "图片不存在"})
+                    return self.reply(200, resolved.read_bytes(), "image/jpeg")
+                except OSError:
+                    return self.reply(404, {"error": "无法读取图片"})
             if self.path.startswith("/api/export-download/"):
                 token = self.path.removeprefix("/api/export-download/")
                 with export_lock:
@@ -901,6 +1293,41 @@ def make_server(home, port):
                 return self.reply(403, {"error": "请从本机控制台操作"})
             try:
                 size = int(self.headers.get("Content-Length", "0"))
+                if self.path == "/api/offline-upload":
+                    if not 0 < size <= VIDEO_LIMIT:
+                        raise Problem("请选择非空且不超过 8 GiB 的 MP4")
+                    self.connection.settimeout(120)
+                    meta = json.loads(unquote(self.headers.get("X-Video", "{}")))
+                    if not isinstance(meta, dict):
+                        raise Problem("视频参数格式错误")
+                    mode = str(meta.get("mode") or "fast_text")
+                    if mode in ("fast_text", "full_multimedia") and meta.get("skipNote") is not True and meta.get("baseURL"):
+                        check_destination(meta)
+                    videos_dir = engine.storage.videos_root
+                    videos_dir.mkdir(parents=True, exist_ok=True)
+                    import uuid as _uuid
+                    dest = videos_dir / f"import-{_uuid.uuid4().hex[:16]}.mp4"
+                    part = dest.with_suffix(".part")
+                    try:
+                        written = 0
+                        with part.open("xb") as out:
+                            while written < size:
+                                chunk = self.rfile.read(min(1024 * 1024, size - written))
+                                if not chunk:
+                                    raise Problem("视频上传中断")
+                                if written == 0 and (len(chunk) < 8 or chunk[4:8] != b"ftyp"):
+                                    raise Problem("上传的文件不是标准 MP4")
+                                out.write(chunk)
+                                written += len(chunk)
+                        part.rename(dest)
+                    finally:
+                        part.unlink(missing_ok=True)
+                    task = coordinator.enqueue_offline_task({
+                        **meta,
+                        "sourceKind": "local",
+                        "filePath": str(dest),
+                    })
+                    return self.reply(200, task)
                 if self.path in ("/api/file", "/api/link"):
                     if not busy.acquire(False):
                         raise Problem("请等待当前任务完成")

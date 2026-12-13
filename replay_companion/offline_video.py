@@ -26,14 +26,28 @@ class Track:
     duration: float
     primary: bool
     _src: str = field(repr=False)
+    muted: bool = False
+    paused: bool = False
+    has_audio_hint: bool | None = None
+    ready_state: int = 0
 
     @property
     def key(self):
         return hashlib.sha256(self._src.encode()).hexdigest()[:24]
 
     def public(self):
-        return dict(key=self.key, index=self.index, width=self.width, height=self.height,
-                    duration=self.duration, primary=self.primary)
+        return dict(
+            key=self.key,
+            index=self.index,
+            width=self.width,
+            height=self.height,
+            duration=self.duration,
+            primary=self.primary,
+            muted=self.muted,
+            paused=self.paused,
+            hasAudioHint=self.has_audio_hint,
+            readyState=self.ready_state,
+        )
 
 
 def _path(src):
@@ -64,8 +78,25 @@ def tracks(browser, tab_id):
             sid, context = client.selected
             script = """
               [...document.querySelectorAll('video')].filter(v => v.currentSrc || v.src || v.srcObject)
-              .map((v,i) => ({i, src:v.mediaKeys ? '' : v.currentSrc, w:v.videoWidth,
-                              h:v.videoHeight, d:Number.isFinite(v.duration) ? v.duration : 0}))
+              .map((v,i) => {
+                const audioBytes = Number(v.webkitAudioDecodedByteCount || 0);
+                const audioTracksLen = v.audioTracks && typeof v.audioTracks.length === 'number' ? v.audioTracks.length : null;
+                let hasAudioHint = null;
+                if (typeof v.mozHasAudio === 'boolean') hasAudioHint = v.mozHasAudio;
+                else if (audioTracksLen !== null) hasAudioHint = audioTracksLen > 0;
+                else if (audioBytes > 0) hasAudioHint = true;
+                return {
+                  i,
+                  src: v.mediaKeys ? '' : v.currentSrc,
+                  w: v.videoWidth,
+                  h: v.videoHeight,
+                  d: Number.isFinite(v.duration) ? v.duration : 0,
+                  muted: Boolean(v.muted),
+                  paused: Boolean(v.paused),
+                  readyState: Number(v.readyState || 0),
+                  hasAudioHint,
+                };
+              })
             """
             items = client.call("Runtime.evaluate", dict(expression=script, contextId=context,
                                                         returnByValue=True), sid)["result"]["value"]
@@ -79,8 +110,14 @@ def tracks(browser, tab_id):
             _path(item["src"])
         except Problem:
             continue
-        result.append(Track(item["i"], item["w"], item["h"], item["d"],
-                            item["i"] == player["index"], item["src"]))
+        result.append(Track(
+            item["i"], item["w"], item["h"], item["d"],
+            item["i"] == player["index"], item["src"],
+            muted=bool(item.get("muted", False)),
+            paused=bool(item.get("paused", False)),
+            has_audio_hint=item.get("hasAudioHint"),
+            ready_state=int(item.get("readyState") or 0),
+        ))
     return result
 
 
@@ -185,12 +222,34 @@ def verify(path, expected_duration):
         raise Problem("MP4 解码失败，请改用录制模式") from None
 
 
-def download(track, folder, *, progress=lambda done, total: None, cancelled=lambda: False):
+def make_range_fetcher(track, *, cancelled=lambda: False):
+    """Return a context-managed range fetcher using the exact same host/HTTPS/206 guards as _block."""
+    path = _path(track._src)
+    conn = http.client.HTTPSConnection("ylbvod58.cpu.edu.cn", 7001, timeout=25)
+
+    def fetch(first, last, identity):
+        return _block(conn, path, first, last, identity, cancelled)
+
+    def close():
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    return fetch, close
+
+
+def download(track, folder, *, progress=lambda done, total: None, cancelled=lambda: False, reuse_existing=False):
     """Use an exclusive partial file. Publish only after size and decode checks."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / f"lecture-{track.key}.mp4"
     if dest.exists():
+        if reuse_existing:
+            verify(dest, track.duration)
+            size = dest.stat().st_size
+            progress(size, size)
+            return dest
         raise Problem("本地已有同一视频，未覆盖")
     part = dest.with_suffix(".part")
     try:

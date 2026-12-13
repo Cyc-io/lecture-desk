@@ -39,8 +39,17 @@ SENSEVOICE_TRUSTED_HOSTS = (
     "xethub.hf.co",
 )
 
+ASR_MODEL_VERSION = "sensevoice-int8-2024-07-17"
+
 _HASH_CACHE_LOCK = threading.Lock()
 _HASH_CACHE: dict[tuple[str, int, int], bool] = {}
+
+_RECOGNIZER_LOCK = threading.Lock()
+_SHARED_RECOGNIZER: dict[str, object] = {
+    "key": None,
+    "instance": None,
+}
+_DECODE_LOCK = threading.Lock()
 
 
 def sensevoice_specs(folder: Path, *, replace_existing: bool = False) -> list[DownloadSpec]:
@@ -214,42 +223,129 @@ def import_model_file(
         raise Problem(str(exc)) from None
 
 
-def transcribe(files, folder, progress, *, control: DownloadControl | None = None):
+def get_shared_recognizer(folder: Path, *, num_threads: int | None = None):
+    """Reuse a single SenseVoice recognizer across tasks to avoid reloading the 239 MB model."""
     try:
         import sherpa_onnx
     except (ImportError, OSError):
         raise Problem("本地语音依赖未就绪，请使用 64 位 Python 3.12 重新运行 start.bat") from None
+    resolved = Path(folder).resolve()
+    threads = max(1, min(int(num_threads or min(os.cpu_count() or 1, 4)), os.cpu_count() or 1))
+    key = (str(resolved), threads)
+    with _RECOGNIZER_LOCK:
+        if _SHARED_RECOGNIZER["key"] == key and _SHARED_RECOGNIZER["instance"] is not None:
+            return _SHARED_RECOGNIZER["instance"]
+        recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=str(resolved / "model.int8.onnx"),
+            tokens=str(resolved / "tokens.txt"),
+            language="zh",
+            use_itn=True,
+            num_threads=threads,
+        )
+        _SHARED_RECOGNIZER["key"] = key
+        _SHARED_RECOGNIZER["instance"] = recognizer
+        return recognizer
+
+
+def release_shared_recognizer() -> None:
+    """Explicitly release cached ASR model instance to reclaim RAM if requested."""
+    with _RECOGNIZER_LOCK:
+        _SHARED_RECOGNIZER["key"] = None
+        _SHARED_RECOGNIZER["instance"] = None
+
+
+def transcribe_chunk(
+    path: Path,
+    folder: Path,
+    progress: Callable[[str], None] | None = None,
+    *,
+    recognizer=None,
+    num_threads: int | None = None,
+    control: DownloadControl | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_event: threading.Event | None = None,
+    offset_sec: float | None = None,
+    window_sec: int = 20,
+) -> list[str]:
+    """Transcribe a single mono PCM16 WAV segment using the reusable recognizer."""
+    path = Path(path)
+    if recognizer is None:
+        if progress:
+            progress("正在校验本地中文语音模型…")
+        prepare(Path(folder), progress or (lambda _m: None), control=control)
+        if progress:
+            progress("正在复用/加载 SenseVoice · CPU")
+        recognizer = get_shared_recognizer(Path(folder), num_threads=num_threads)
+
+    if offset_sec is None:
+        parts = path.stem.split("-")
+        offset = int(parts[1]) / 1000.0 if len(parts) >= 2 and parts[1].isdigit() else 0.0
+    else:
+        offset = float(offset_sec)
+
+    lines: list[str] = []
+    with wave.open(str(path), "rb") as audio:
+        rate = audio.getframerate()
+        if audio.getnchannels() != 1 or audio.getsampwidth() != 2:
+            raise Problem("录音格式错误，需要单声道 PCM16")
+        total_frames = audio.getnframes()
+        while audio.tell() < total_frames:
+            if pause_event is not None:
+                while not pause_event.is_set():
+                    if cancel_check and cancel_check():
+                        return lines
+                    pause_event.wait(0.15)
+            if cancel_check and cancel_check():
+                return lines
+            stamp = offset + audio.tell() / rate
+            samples = np.frombuffer(audio.readframes(rate * window_sec), dtype="<i2")
+            if not samples.size:
+                break
+            if samples.size < rate / 10 or np.max(np.abs(samples.astype(float))) < 20:
+                continue
+            with _DECODE_LOCK:
+                stream = recognizer.create_stream()
+                stream.accept_waveform(rate, samples.astype(np.float32) / 32768.0)
+                recognizer.decode_stream(stream)
+                text = stream.result.text.strip()
+            if text:
+                lines.append(f"[{stamp:.2f}s] {text}")
+    return lines
+
+
+def transcribe(
+    files,
+    folder,
+    progress,
+    *,
+    control: DownloadControl | None = None,
+    num_threads: int | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+):
     try:
         progress("正在校验本地中文语音模型…")
         prepare(Path(folder), progress, control=control)
         progress("正在加载 SenseVoice · CPU")
-        recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            model=str(Path(folder) / "model.int8.onnx"),
-            tokens=str(Path(folder) / "tokens.txt"),
-            language="zh",
-            use_itn=True,
-            num_threads=min(os.cpu_count() or 1, 4),
-        )
-        lines = []
-        for i, path in enumerate(files, 1):
-            offset = int(path.stem.split("-")[1]) / 1000
-            with wave.open(str(path)) as audio:
-                rate = audio.getframerate()
-                if audio.getnchannels() != 1 or audio.getsampwidth() != 2:
-                    raise Problem("录音格式错误，需要单声道 PCM16")
-                while audio.tell() < audio.getnframes():
-                    stamp = offset + audio.tell() / rate
-                    progress(f"本地转写 · 第 {i}/{len(files)} 段 · {stamp:.0f} 秒")
-                    samples = np.frombuffer(audio.readframes(rate * 20), dtype="<i2")
-                    if not samples.size:
-                        break
-                    if samples.size < rate / 10 or np.max(np.abs(samples.astype(float))) < 20:
-                        continue
-                    stream = recognizer.create_stream()
-                    stream.accept_waveform(rate, samples.astype(np.float32) / 32768)
-                    recognizer.decode_stream(stream)
-                    if text := stream.result.text.strip():
-                        lines.append(f"[{stamp:.2f}s] {text}")
+        recognizer = get_shared_recognizer(Path(folder), num_threads=num_threads)
+        lines: list[str] = []
+        file_list = list(files)
+        for i, path in enumerate(file_list, 1):
+            if cancel_check and cancel_check():
+                break
+            p = Path(path)
+            parts = p.stem.split("-")
+            offset = int(parts[1]) / 1000.0 if len(parts) >= 2 and parts[1].isdigit() else 0.0
+            progress(f"本地转写 · 第 {i}/{len(file_list)} 段 · {offset:.0f} 秒")
+            lines.extend(
+                transcribe_chunk(
+                    p,
+                    Path(folder),
+                    progress=None,
+                    recognizer=recognizer,
+                    cancel_check=cancel_check,
+                    offset_sec=offset,
+                )
+            )
         return lines
     except Problem:
         raise

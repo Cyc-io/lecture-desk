@@ -11,14 +11,24 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .asr import import_model_file, prepare as prepare_asr, sensevoice_status
+from .benchmarks import SpeedHistory
 from .browser import BrowserManager, PlayerAudioBrowserCapture
 from .downloads import DownloadControl, DownloadProgress
-from .engine import Engine, NoteConflictProblem, course_name, save
+from .engine import Engine, NoteConflictProblem, course_name, read, save
 from .health import HealthMonitor
 from .intelligence import CancellationToken
+from .media_registry import MediaRegistry
+from .ocr import close_shared_ocr
+from .offline_pipeline import (
+    ResourcePolicy,
+    build_resource_policies,
+    initial_stages,
+    run_offline_pipeline,
+)
 from .presets import PRESETS
 from .provider import Problem
 from .recovery import clean_metadata
+from .stage_cache import FingerprintIndex
 from .timeline import save_timeline
 
 MAX_ISOLATED_TASKS = 3
@@ -50,6 +60,19 @@ class TaskCoordinator:
         self.browser = browser
         self.home = Path(home)
         self.models_dir = self.home / "models" / "sensevoice"
+        self.videos_dir = self.home / "videos"
+        self.media_registry = MediaRegistry(self.home)
+        self.fingerprints = FingerprintIndex(self.home)
+        self.speed_history = SpeedHistory(self.home)
+        self._policies = build_resource_policies()
+        self._policy_id = "balanced"
+        self._custom_limits: dict[str, Optional[int]] = {"net": None, "cpu": None, "ai": None}
+        self._net_sem = threading.Semaphore(self._policies["balanced"].net_concurrency)
+        self._cpu_sem = threading.Semaphore(self._policies["balanced"].cpu_concurrency)
+        self._ai_sem = threading.Semaphore(self._policies["balanced"].ai_concurrency)
+        self._queue_path = self.home / "offline_queue.json"
+        self._offline_tasks: dict[str, dict[str, Any]] = {}
+        self._offline_controls: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
         self._isolated: dict[str, _IsolatedTask] = {}
         self._recent_isolated: list[dict[str, Any]] = []
@@ -72,10 +95,19 @@ class TaskCoordinator:
             "error": None,
         }
         self.engine.active_sessions_provider = self.active_session_ids
+        self._load_persisted_queue()
 
     def active_session_ids(self) -> set[str]:
         with self._lock:
-            return {tid for tid, task in self._isolated.items() if not task.stopped}
+            ids = {tid for tid, task in self._isolated.items() if not task.stopped}
+            for ot in self._offline_tasks.values():
+                if ot.get("status") in ("queued", "running", "paused") and ot.get("sessionId"):
+                    ids.add(ot["sessionId"])
+            return ids
+
+    def has_active_offline_tasks(self) -> bool:
+        with self._lock:
+            return any(t.get("status") in ("queued", "running", "paused") for t in self._offline_tasks.values())
 
     def has_isolated_tasks(self) -> bool:
         with self._lock:
@@ -91,6 +123,7 @@ class TaskCoordinator:
     def is_busy_for_cleanup(self) -> bool:
         return (
             self.has_active_recording()
+            or self.has_active_offline_tasks()
             or self.engine.generation.locked()
             or self.engine.auto_generating
             or self.is_download_active()
@@ -624,6 +657,309 @@ class TaskCoordinator:
         return {"imported": result, **self.model_status(verify_hash=True)}
 
     # ------------------------------------------------------------------
+    # Offline Processing Task Queue & Resource Policy
+    # ------------------------------------------------------------------
+
+    def _effective_policy(self) -> ResourcePolicy:
+        base = self._policies.get(self._policy_id, self._policies["balanced"])
+        return ResourcePolicy(
+            id=base.id,
+            name=base.name,
+            net_concurrency=self._custom_limits["net"] or base.net_concurrency,
+            cpu_concurrency=self._custom_limits["cpu"] or base.cpu_concurrency,
+            ai_concurrency=self._custom_limits["ai"] or base.ai_concurrency,
+            asr_threads=base.asr_threads,
+            video_threads=base.video_threads,
+            queue_size=base.queue_size,
+            slide_base_interval=base.slide_base_interval,
+            description=base.description,
+        )
+
+    def get_resource_policy(self) -> dict[str, Any]:
+        with self._lock:
+            eff = self._effective_policy()
+            return {
+                "active": eff.to_dict(),
+                "policies": {k: v.to_dict() for k, v in self._policies.items()},
+                "customLimits": dict(self._custom_limits),
+            }
+
+    def set_resource_policy(
+        self,
+        policy_id: Optional[str] = None,
+        *,
+        net_concurrency: Optional[int] = None,
+        cpu_concurrency: Optional[int] = None,
+        ai_concurrency: Optional[int] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if policy_id is not None:
+                if policy_id not in self._policies:
+                    raise Problem("资源策略无效（可选 eco / balanced / performance）")
+                self._policy_id = policy_id
+                if net_concurrency is None and cpu_concurrency is None and ai_concurrency is None:
+                    self._custom_limits = {"net": None, "cpu": None, "ai": None}
+            for key, val in (("net", net_concurrency), ("cpu", cpu_concurrency), ("ai", ai_concurrency)):
+                if val is not None:
+                    ival = int(val)
+                    if not 1 <= ival <= 6:
+                        raise Problem("并发数必须在 1 到 6 之间")
+                    self._custom_limits[key] = ival
+            eff = self._effective_policy()
+            self._net_sem = threading.Semaphore(eff.net_concurrency)
+            self._cpu_sem = threading.Semaphore(eff.cpu_concurrency)
+            self._ai_sem = threading.Semaphore(eff.ai_concurrency)
+        return self.get_resource_policy()
+
+    def _load_persisted_queue(self) -> None:
+        if not self._queue_path.is_file():
+            return
+        try:
+            raw = read(self._queue_path)
+            if not isinstance(raw, list):
+                return
+            for item in raw[-30:]:
+                if not isinstance(item, dict) or not item.get("taskId"):
+                    continue
+                if item.get("status") in ("queued", "running", "paused"):
+                    item["status"] = "interrupted"
+                    item["error"] = "上次运行异常退出，点击「重试」可从最近完成阶段继续"
+                self._offline_tasks[item["taskId"]] = item
+        except (OSError, ValueError):
+            pass
+
+    def _persist_queue(self) -> None:
+        with self._lock:
+            items = []
+            for item in list(self._offline_tasks.values())[-30:]:
+                # Strip raw private paths if needed; keep minimal params required for resume
+                items.append(dict(item))
+        try:
+            save(self._queue_path, items)
+        except OSError:
+            pass
+
+    def _public_offline_task(self, task: dict[str, Any]) -> dict[str, Any]:
+        pub = {k: v for k, v in task.items() if k != "params"}
+        params = task.get("params") or {}
+        pub["sourceKind"] = params.get("sourceKind", "local")
+        pub["mode"] = params.get("mode", "fast_text")
+        pub["templateId"] = params.get("templateId")
+        pub["timeRanges"] = params.get("timeRanges")
+        pub["keepVideo"] = params.get("keepVideo", True)
+        return pub
+
+    def list_offline_tasks(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [self._public_offline_task(t) for t in reversed(list(self._offline_tasks.values()))]
+
+    def enqueue_offline_task(
+        self,
+        params: dict[str, Any],
+        *,
+        asr_fn=None,
+        ocr_fn=None,
+        note_fn=None,
+    ) -> dict[str, Any]:
+        mode = str(params.get("mode") or "fast_text")
+        source_kind = str(params.get("sourceKind") or "local")
+        course = course_name(params.get("course") or "离线课程")
+        task_id = uuid.uuid4().hex
+        sid = params.get("sessionId") if (isinstance(params.get("sessionId"), str) and len(params.get("sessionId")) == 32) else uuid.uuid4().hex
+        stored_params = {**params, "course": course, "mode": mode, "sourceKind": source_kind, "sessionId": sid}
+
+        assets_opts = stored_params.get("assets") or {}
+        want_slides = (mode == "full_multimedia") or (mode == "assets_only" and bool(assets_opts.get("slides", True)))
+        want_ocr = (mode == "full_multimedia" and stored_params.get("enableOcr", True) is not False) or (
+            mode == "assets_only" and bool(assets_opts.get("ocr", False)) and want_slides
+        )
+        want_note = mode in ("fast_text", "full_multimedia") and stored_params.get("skipNote") is not True
+
+        record = {
+            "taskId": task_id,
+            "sessionId": sid,
+            "course": course,
+            "mode": mode,
+            "sourceKind": source_kind,
+            "status": "queued",
+            "progress": 0.0,
+            "stages": initial_stages(
+                mode,
+                need_download=(source_kind == "cloud"),
+                need_slides=want_slides,
+                need_ocr=want_ocr,
+                need_note=want_note,
+            ),
+            "download": {"bytesDone": 0, "bytesTotal": 0, "speedBps": 0.0, "etaSeconds": None},
+            "result": None,
+            "error": None,
+            "fallbackRealtimeSuggested": False,
+            "params": stored_params,
+            "createdAt": datetime.now().astimezone().isoformat(),
+            "updatedAt": datetime.now().astimezone().isoformat(),
+        }
+        cancel_ev = threading.Event()
+        pause_ev = threading.Event()
+        pause_ev.set()
+
+        with self._lock:
+            self._offline_tasks[task_id] = record
+            self._offline_controls[task_id] = {"cancel": cancel_ev, "pause": pause_ev}
+            if len(self._offline_tasks) > 30:
+                oldest = next(iter(self._offline_tasks))
+                if self._offline_tasks[oldest]["status"] not in ("queued", "running", "paused"):
+                    self._offline_tasks.pop(oldest, None)
+                    self._offline_controls.pop(oldest, None)
+        self._persist_queue()
+        self._launch_offline_worker(task_id, asr_fn=asr_fn, ocr_fn=ocr_fn, note_fn=note_fn)
+        return self._public_offline_task(record)
+
+    def _launch_offline_worker(self, task_id: str, *, asr_fn=None, ocr_fn=None, note_fn=None) -> None:
+        with self._lock:
+            record = self._offline_tasks[task_id]
+            ctrl = self._offline_controls[task_id]
+            policy = self._effective_policy()
+            net_sem, cpu_sem, ai_sem = self._net_sem, self._cpu_sem, self._ai_sem
+
+        def on_stage(key: str, status: str, pct: float, detail: str) -> None:
+            with self._lock:
+                for st in record["stages"]:
+                    if st["key"] == key:
+                        st["status"] = status
+                        st["progress"] = round(float(pct), 1)
+                        st["detail"] = detail
+                        break
+                active_stages = [s for s in record["stages"] if s["status"] != "skipped"]
+                if active_stages:
+                    record["progress"] = round(sum(s["progress"] for s in active_stages) / len(active_stages), 1)
+                record["updatedAt"] = datetime.now().astimezone().isoformat()
+
+        def on_dl_stats(stats: dict[str, Any]) -> None:
+            with self._lock:
+                record["download"] = dict(stats)
+                record["updatedAt"] = datetime.now().astimezone().isoformat()
+
+        def worker() -> None:
+            with self._lock:
+                record["status"] = "running"
+                record["error"] = None
+                record["fallbackRealtimeSuggested"] = False
+                record["updatedAt"] = datetime.now().astimezone().isoformat()
+            self._persist_queue()
+            try:
+                result = run_offline_pipeline(
+                    engine=self.engine,
+                    media_registry=self.media_registry,
+                    fingerprints=self.fingerprints,
+                    speed_history=self.speed_history,
+                    models_dir=self.models_dir,
+                    videos_dir=self.engine.storage.videos_root,
+                    params=dict(record["params"]),
+                    policy=policy,
+                    on_stage=on_stage,
+                    on_download_stats=on_dl_stats,
+                    cancel_check=ctrl["cancel"].is_set,
+                    pause_event=ctrl["pause"],
+                    browser=self.browser,
+                    asr_fn=asr_fn,
+                    ocr_fn=ocr_fn,
+                    note_fn=note_fn,
+                    net_semaphore=net_sem,
+                    cpu_semaphore=cpu_sem,
+                    ai_semaphore=ai_sem,
+                )
+                with self._lock:
+                    record["status"] = "completed"
+                    record["progress"] = 100.0
+                    record["result"] = result
+                    record["updatedAt"] = datetime.now().astimezone().isoformat()
+                self.engine._emit_notifications([
+                    ("离线解析完成", f"《{record['course']}》已处理完毕", "success")
+                ])
+            except Problem as exc:
+                msg = str(exc)
+                cancelled = ctrl["cancel"].is_set()
+                suggest_rt = any(k in msg for k in ("实时后台挂课", "录制模式", "HTTP", "MP4", "未发现"))
+                with self._lock:
+                    record["status"] = "cancelled" if cancelled else "failed"
+                    record["error"] = msg
+                    record["fallbackRealtimeSuggested"] = bool(suggest_rt and not cancelled)
+                    for st in record["stages"]:
+                        if st["status"] == "running":
+                            st["status"] = "failed" if not cancelled else "pending"
+                    record["updatedAt"] = datetime.now().astimezone().isoformat()
+            except Exception:
+                with self._lock:
+                    record["status"] = "failed"
+                    record["error"] = "离线处理发生意外错误，请检查文件完整性、磁盘空间或模型配置"
+                    for st in record["stages"]:
+                        if st["status"] == "running":
+                            st["status"] = "failed"
+                    record["updatedAt"] = datetime.now().astimezone().isoformat()
+            finally:
+                self._persist_queue()
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def pause_offline_task(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            record = self._offline_tasks.get(task_id)
+            ctrl = self._offline_controls.get(task_id)
+            if not record or not ctrl or record["status"] not in ("queued", "running"):
+                raise Problem("任务当前不可暂停")
+            ctrl["pause"].clear()
+            record["status"] = "paused"
+            record["updatedAt"] = datetime.now().astimezone().isoformat()
+            return self._public_offline_task(record)
+
+    def resume_offline_task(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            record = self._offline_tasks.get(task_id)
+            ctrl = self._offline_controls.get(task_id)
+            if not record or not ctrl or record["status"] != "paused":
+                raise Problem("任务未处于暂停状态")
+            ctrl["pause"].set()
+            record["status"] = "running"
+            record["updatedAt"] = datetime.now().astimezone().isoformat()
+            return self._public_offline_task(record)
+
+    def cancel_offline_task(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            record = self._offline_tasks.get(task_id)
+            ctrl = self._offline_controls.get(task_id)
+            if not record:
+                raise Problem("未找到指定的离线任务")
+            if ctrl:
+                ctrl["cancel"].set()
+                ctrl["pause"].set()
+            if record["status"] in ("queued", "running", "paused"):
+                record["status"] = "cancelled"
+                record["error"] = "用户已取消任务"
+                record["updatedAt"] = datetime.now().astimezone().isoformat()
+            return self._public_offline_task(record)
+
+    def retry_offline_task(self, task_id: str, *, asr_fn=None, ocr_fn=None, note_fn=None) -> dict[str, Any]:
+        with self._lock:
+            record = self._offline_tasks.get(task_id)
+            if not record:
+                raise Problem("未找到指定的离线任务")
+            if record["status"] in ("queued", "running", "paused"):
+                raise Problem("任务正在运行中，无需重试")
+            cancel_ev = threading.Event()
+            pause_ev = threading.Event()
+            pause_ev.set()
+            self._offline_controls[task_id] = {"cancel": cancel_ev, "pause": pause_ev}
+            record["status"] = "queued"
+            record["error"] = None
+            for st in record["stages"]:
+                if st["status"] == "failed":
+                    st["status"] = "pending"
+                    st["progress"] = 0
+            record["updatedAt"] = datetime.now().astimezone().isoformat()
+        self._launch_offline_worker(task_id, asr_fn=asr_fn, ocr_fn=ocr_fn, note_fn=note_fn)
+        return self._public_offline_task(record)
+
+    # ------------------------------------------------------------------
     # Unified Snapshot & Shutdown
     # ------------------------------------------------------------------
 
@@ -633,6 +969,8 @@ class TaskCoordinator:
             isolated = [self._serialize_isolated(t) for t in self._isolated.values() if not t.stopped]
             recent = list(self._recent_isolated)
             gen_tasks = [dict(item) for item in reversed(list(self._gen_tasks.values()))]
+            offline_tasks = [self._public_offline_task(t) for t in reversed(list(self._offline_tasks.values()))]
+            policy = self._effective_policy().to_dict()
         with self._download_lock:
             download = dict(self._download_state)
         mode = "single" if base["recording"] else ("isolated_multi" if isolated else "idle")
@@ -643,10 +981,16 @@ class TaskCoordinator:
             "recentIsolatedTasks": recent,
             "maxIsolatedTasks": MAX_ISOLATED_TASKS,
             "generationTasks": gen_tasks,
+            "offlineTasks": offline_tasks,
+            "resourcePolicy": policy,
             "modelDownload": download,
         }
 
     def shutdown(self) -> None:
+        with self._lock:
+            for tid, ctrl in list(self._offline_controls.items()):
+                ctrl["cancel"].set()
+                ctrl["pause"].set()
         self.cancel_model_download()
         self.engine.cancel_generation()
         with self._lock:
@@ -656,6 +1000,10 @@ class TaskCoordinator:
                 self.stop_isolated(tid, suppress_missing=True)
             except Exception:
                 pass
+        try:
+            close_shared_ocr()
+        except Exception:
+            pass
         try:
             self.engine.stop()
         finally:
