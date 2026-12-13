@@ -72,7 +72,7 @@ def main(portable: Path) -> None:
         "SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "COMSPEC"}}
     env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32")
     env["PYTHONUTF8"] = "1"
-    with tempfile.TemporaryDirectory(prefix="独立 中文验收 ") as stage:
+    with tempfile.TemporaryDirectory(prefix="独立 中文验收 ", ignore_cleanup_errors=True) as stage:
         root = Path(stage)
         home = root / "空白 数据"
         with zipfile.ZipFile(portable) as archive:
