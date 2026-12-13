@@ -37,6 +37,11 @@ dialog .row{justify-content:flex-end}
 #privacy,#progress{overflow-wrap:anywhere}
 #progress{color:#12685c;font-weight:600;margin-bottom:0}
 .warning{color:#ab422e}
+.resources,#recoveries{margin:14px 0}
+#recoveryList{display:grid;gap:10px;margin-top:12px}
+.recovery-item{border-top:1px solid #dae3e0;padding-top:10px}
+.recovery-item p{margin:4px 0 8px;overflow-wrap:anywhere}
+#cachePanel{margin-top:10px;color:#526964}
 figure{margin:20px 0;background:#f3f7f6;padding:10px;border-radius:10px}
 figure img{display:block;max-width:100%;margin:auto}
 figcaption{color:#526964;font-size:13px;margin-top:6px}

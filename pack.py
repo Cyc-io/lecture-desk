@@ -13,6 +13,9 @@ FILES = (
     "replay_companion/__init__.py", "replay_companion/__main__.py",
     "replay_companion/presets/__init__.py", "replay_companion/capture.py",
     "replay_companion/engine.py", "replay_companion/provider.py", "replay_companion/region.py",
+    "docs/recording-reliability-integration.md",
+    "replay_companion/health.py", "replay_companion/recovery.py", "replay_companion/power.py",
+    "replay_companion/storage_monitor.py", "replay_companion/notifications.py",
 )
 
 if __name__ == "__main__":

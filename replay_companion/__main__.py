@@ -74,10 +74,19 @@ def make_server(home, port):
     settings = configure(DEFAULTS, old)
     if settings != old:
         save(path, settings)
+    preferences_path = home / "preferences.json"
+    try:
+        preferences = read(preferences_path)
+    except (OSError, ValueError):
+        preferences = {"notificationsEnabled": True}
+    if not isinstance(preferences, dict):
+        preferences = {"notificationsEnabled": True}
     engine = Engine(home / "notes", settings)
+    engine.notification.enabled = preferences.get("notificationsEnabled") is not False
     browser = BrowserManager(home / "browser_profile")
     busy = threading.Lock()
     picking = threading.Lock()
+    notification_lock = threading.Lock()
     state = {"globalF9": False}
 
     def check_destination(data):
@@ -86,7 +95,9 @@ def make_server(home, port):
                 raise Problem("模型设置已更改，请刷新后确认发送范围")
 
     def dispatch(action, data):
-        if action in ("start", "browser-start", "settings", "generate"):
+        if action in ("start", "browser-start", "settings", "generate", "recovery-notes",
+                      "recovery-continue", "recovery-continue-screen", "recovery-abandon",
+                      "storage-preview", "storage-clear"):
             if not busy.acquire(False):
                 raise Problem("请等待当前任务完成")
             try:
@@ -126,7 +137,39 @@ def make_server(home, port):
                 data.get("autoGenerate") is True,
             )
         if action == "status":
-            return {**engine.status(), **state.copy()}
+            cursor = data.get("notificationCursor", 0)
+            if type(cursor) is not int or cursor < 0:
+                raise Problem("通知游标无效")
+            return {**engine.status(), **state.copy(),
+                    "notificationEvents": engine.notification.since(cursor)}
+        if action in ("recovery-continue", "recovery-continue-screen") and sys.platform != "win32":
+            raise Problem("系统环回录制需要 Windows")
+        if action == "recovery-continue":
+            return engine.resume_browser(data["sessionId"], browser.resolve(data["tabId"]))
+        if action == "recovery-continue-screen":
+            return engine.resume_screen(data["sessionId"], data.get("region"))
+        if action == "recovery-notes":
+            check_destination(data)
+            return engine.recovery_to_notes(data["sessionId"])
+        if action == "recovery-abandon":
+            return engine.abandon_recovery(data["sessionId"])
+        if action == "notifications":
+            if type(data.get("enabled")) is not bool:
+                raise Problem("通知选项无效")
+            preferences = {"notificationsEnabled": data["enabled"]}
+            with notification_lock:
+                save(preferences_path, preferences)
+                engine.notification.enabled = data["enabled"]
+            return {"notificationsEnabled": engine.notification.enabled}
+        if action == "storage-preview":
+            return engine.storage.preview_cleanup()
+        if action == "storage-clear":
+            if engine.capture or engine.generation.locked() or engine.auto_generating:
+                raise Problem("录制或笔记生成期间不能清理缓存")
+            try:
+                return engine.storage.clear_preview(data.get("token"))
+            except ValueError as exc:
+                raise Problem(str(exc)) from None
         if action == "courses":
             return engine.courses()
         if action == "detail":
@@ -249,4 +292,7 @@ if __name__ == "__main__":
     finally:
         shutdown.set()
         server.server_close()
-        engine.stop()
+        try:
+            engine.stop()
+        finally:
+            engine.power.close()
