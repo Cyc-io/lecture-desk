@@ -1,7 +1,7 @@
 # Lecture Desk 全仓库独立代码审查报告（Release Candidate `v1.0.0-rc.1`）
 
-- **审查日期**：2026-12-13（已合入 `codex/ffmpeg-lgpl-compliance` 与 `codex/ui-simplify`，并完成发布集成修复与重打校验）
-- **审查分支 / 工作树**：`codex/lecture-release`（位于 `C:/Users/cyc/Desktop/lecture-desk-release`，已合入 `7b9641a` 与 `36156fa`，并包含 `pack.py` 白名单补全与 `do_POST` `_CountingReader` Loopback 早退断连/超时修复）
+- **审查日期**：2026-12-13（已合入 `codex/ffmpeg-lgpl-compliance`、`codex/ui-simplify` 与 `origin/codex/preview`，并完成发布集成修复与重打校验）
+- **审查分支 / 工作树**：`codex/lecture-release`（位于 `C:/Users/cyc/Desktop/lecture-desk-release`，已合入 `7b9641a`、`36156fa` 与 `7aad0b9`，并包含 `pack.py` 白名单补全与 `do_POST` `_CountingReader` Loopback 早退断连/超时修复）
 - **审查范围**：全部 Python 后端模块（39 个文件）、原生 Web 前端（`web/index.html`, `web/app.js`, `web/style.css`）、浏览器采集脚本（`player_audio.js`）、离线解析/提取课件/参考课件/跨课次复习模块、打包脚本及全部测试套件。
 
 ---
@@ -13,7 +13,7 @@
 1. **PyInstaller 冻结模式资源路径与用户数据目录未分离**
    - **定位**：`replay_companion/__main__.py`（`ROOT = Path(__file__).resolve().parents[1]`）、`replay_companion/exporters/pdf.py`（`MODULES` 硬编码源码相对路径）、`replay_companion/browser.py`（`player_audio.js` 直接相对源码读取）。
    - **风险**：脱离源码目录运行 `LectureDesk.exe` 时无法加载 `web/`、`node_modules/`（KaTeX/markdown-it）与 `player_audio.js`，且安装版写入 `Program Files` 会因权限失败或升级覆盖用户笔记。
-   - **修复**：新增 [runtime.py](file:///C:/Users/cyc/Desktop/lecture-desk-release/replay_companion/runtime.py) 统一解析 `resource_root()`、`app_dir()`、`default_data_dir()`；便携版使用 `<exe_dir>/data`，安装版（`installed.marker` 或只读安装目录）自动使用 `%LOCALAPPDATA%\LectureDesk\data`；同步改造 `__main__.py`、`exporters/pdf.py`、`browser.py` 并通过中文路径独立解压 `LectureDesk.exe` 实测验证。
+   - **修复**：新增 [runtime.py](../replay_companion/runtime.py) 统一解析 `resource_root()`、`app_dir()`、`default_data_dir()`；便携版使用 `<exe_dir>/data`，安装版（`installed.marker` 或只读安装目录）自动使用 `%LOCALAPPDATA%\LectureDesk\data`；同步改造 `__main__.py`、`exporters/pdf.py`、`browser.py` 并通过中文路径独立解压 `LectureDesk.exe` 实测验证。
 
 2. **屏幕框选子进程在冻结 EXE 中失效**
    - **定位**：`replay_companion/__main__.py` `select` 动作硬编码 `[sys.executable, "-m", "replay_companion.region"]`。
@@ -22,7 +22,7 @@
 
 3. **版本号分散且缺少安全更新检查机制**
    - **定位**：原 `APP_VERSION` 仅定义在 `provider.py`，`package.json` 无版本号，EXE 元数据与 UI 均未统一。
-   - **修复**：新增单一版本真源 [version.py](file:///C:/Users/cyc/Desktop/lecture-desk-release/replay_companion/version.py)（`1.0.0-rc.1`）与只读安全更新检查 [updater.py](file:///C:/Users/cyc/Desktop/lecture-desk-release/replay_companion/updater.py)（严格校验官方 GitHub Releases 链接、区分稳定版/预发布版、支持启动可选检查、离线降级不阻塞，绝不自动执行远程安装程序）；同步 `package.json`、EXE `VSVersionInfo`、`LectureDesk.iss` 与前端界面。
+   - **修复**：新增单一版本真源 [version.py](../replay_companion/version.py)（`1.0.0-rc.1`）与只读安全更新检查 [updater.py](../replay_companion/updater.py)（严格校验官方 GitHub Releases 链接、区分稳定版/预发布版、支持启动可选检查、离线降级不阻塞，绝不自动执行远程安装程序）；同步 `package.json`、EXE `VSVersionInfo`、`LectureDesk.iss` 与前端界面。
 
 ### P1（并发安全、密钥防泄漏与体检完整性 — 已全部修复）
 
@@ -68,8 +68,8 @@
 | AI 笔记增强（6 模板、分段合并、引用校验、费用统计） | **已实现并验证（Mock AI）** | `tests/intelligence` (29/29) |
 | DPAPI 安全存储、脱敏日志、可信模型下载、环境诊断 | **已实现并验证** | `tests/security` (14) + `tests/downloads` (14) + `tests/diagnostics` (6) |
 | 统一版本管理、安全更新检查、Windows 独立客户端打包 | **已实现并验证** | `test_release_candidate.py` (5/5) + 独立中文路径 `LectureDesk.exe` 实测 |
-| GitHub Actions CI 与 Draft Release | 本地构建和媒体审计通过 | 远端工作流未触发，发布前复核同页源码 |
-| GPT-6.3 Astra 直接从视频生成笔记（可选 · 默认关闭） | **已实现并验证（合成短视频 + Mock API + 实浏览器验收）** | `tests/test_astra_video.py` + 实浏览器验收；尚未调用真实付费线上 API |
+| GitHub Actions CI & Draft Release 工作流 + 开源包装 | **源码就绪，Windows 合规门禁已在本地通过（待发新 Tag 发布二进制）** | `.github/workflows/ci.yml`, `release.yml`, `packaging/audit_windows.py`, `THIRD_PARTY_NOTICES.md` |
+| GPT-6.3 Astra 直接从视频生成笔记（可选 · 实验性 · 默认关闭） | **已实现并验证（实验性：合成短视频 + Mock API + 实浏览器验收）** | `tests/test_astra_video.py` + 实浏览器验收；尚未调用真实付费线上 API |
 
 ---
 
