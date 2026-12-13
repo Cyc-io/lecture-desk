@@ -21,11 +21,18 @@ def clean_metadata(session):
 
 
 def sessions(root):
-    for path in Path(root).glob("*/session.json"):
+    root_path = Path(root)
+    try:
+        if root_path.is_symlink():
+            return
+        root_dir = root_path.resolve()
+    except OSError:
+        return
+    for path in root_dir.glob("*/session.json"):
         if not safe_session_id(path.parent.name):
             continue
         try:
-            if path.is_symlink() or path.parent.resolve() != path.parent.absolute():
+            if path.is_symlink() or path.parent.is_symlink() or path.parent.resolve() != root_dir / path.parent.name:
                 continue
             item = json.loads(path.read_text(encoding="utf-8"))
             if (not isinstance(item, dict) or item.get("sessionId") != path.parent.name

@@ -876,10 +876,11 @@ def export_slide_deck_pdf(
     if not active_slides:
         raise ExportError("当前课程没有可导出的课件页面（请确认已提取 PPT 关键帧且未全部移除）")
 
+    session_dir_resolved = session_dir.resolve()
     rendered: list[dict[str, Any]] = []
     for slide in active_slides:
         src = session_dir / str(slide.get("sourceFile") or "")
-        if not src.is_file() or src.is_symlink() or src.resolve().parent != session_dir:
+        if not src.is_file() or src.is_symlink() or src.resolve().parent != session_dir_resolved:
             continue
         box = slide.get("cropBox") if use_crop else None
         crop_tuple = tuple(int(v) for v in box) if isinstance(box, list) and len(box) == 4 else None
