@@ -30,7 +30,7 @@ class ExportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.notes = self.root / "模拟 本地资料"
         self.folder = fixture(self.notes)
         self.out = self.root / "课堂 导出"
