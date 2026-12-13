@@ -77,6 +77,7 @@ class TaskCoordinator:
         self._lock = threading.RLock()
         self._isolated: dict[str, _IsolatedTask] = {}
         self._recent_isolated: list[dict[str, Any]] = []
+        self._worker_threads: set[threading.Thread] = set()
         self._gen_tasks: dict[str, dict[str, Any]] = {}
         self._gen_tokens: dict[str, CancellationToken] = {}
         self._gen_tokens_by_session: dict[str, CancellationToken] = {}
@@ -100,6 +101,21 @@ class TaskCoordinator:
         self.engine.active_sessions_provider = self.active_session_ids
         self.engine.media_resolver = self.media_registry.resolve_file
         self._load_persisted_queue()
+
+    def _spawn_worker(self, target: Any) -> threading.Thread:
+        """Start a tracked daemon worker thread so shutdown can join cleanly."""
+        def runner() -> None:
+            try:
+                target()
+            finally:
+                with self._lock:
+                    self._worker_threads.discard(thread)
+
+        thread = threading.Thread(target=runner, daemon=True)
+        with self._lock:
+            self._worker_threads.add(thread)
+        thread.start()
+        return thread
 
     def active_session_ids(self) -> set[str]:
         with self._lock:
@@ -549,7 +565,7 @@ class TaskCoordinator:
                     if self._gen_tokens_by_session.get(session_id) is token:
                         self._gen_tokens_by_session.pop(session_id, None)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._spawn_worker(worker)
         return dict(record)
 
     def cancel_generation_task(self, session_id: Optional[str] = None) -> dict[str, Any]:
@@ -1002,7 +1018,7 @@ class TaskCoordinator:
             finally:
                 self._persist_queue()
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._spawn_worker(worker)
 
     def pause_offline_task(self, task_id: str) -> dict[str, Any]:
         with self._lock:
@@ -1123,6 +1139,11 @@ class TaskCoordinator:
             for tid, ctrl in list(self._offline_controls.items()):
                 ctrl["cancel"].set()
                 ctrl["pause"].set()
+            for tok in list(self._gen_tokens.values()):
+                tok.cancel()
+            workers = list(self._worker_threads)
+        with self._download_lock:
+            dl_thread = self._download_thread
         self.cancel_model_download()
         self.engine.cancel_generation()
         with self._lock:
@@ -1132,6 +1153,12 @@ class TaskCoordinator:
                 self.stop_isolated(tid, suppress_missing=True)
             except Exception:
                 pass
+        current = threading.current_thread()
+        for worker in workers:
+            if worker is not current and worker.is_alive():
+                worker.join(timeout=5.0)
+        if dl_thread is not None and dl_thread is not current and dl_thread.is_alive():
+            dl_thread.join(timeout=5.0)
         try:
             close_shared_ocr()
         except Exception:
