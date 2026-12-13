@@ -15,6 +15,7 @@ from .benchmarks import SpeedHistory
 from .browser import BrowserManager, PlayerAudioBrowserCapture
 from .downloads import DownloadControl, DownloadProgress
 from .engine import Engine, NoteConflictProblem, course_name, read, save
+from .errors import friendly_model_download_error
 from .health import HealthMonitor
 from .intelligence import CancellationToken
 from .media_registry import MediaRegistry
@@ -602,13 +603,14 @@ class TaskCoordinator:
                         "message": str(exc),
                         "error": None if cancelled else str(exc),
                     })
-            except Exception:
+            except Exception as exc:
+                msg = friendly_model_download_error(exc)
                 with self._download_lock:
                     self._download_state.update({
                         "active": False,
                         "status": "error",
-                        "message": "模型下载失败，请检查网络连接",
-                        "error": "模型下载失败，请检查网络连接",
+                        "message": msg,
+                        "error": msg,
                     })
             finally:
                 with self._download_lock:
@@ -729,11 +731,17 @@ class TaskCoordinator:
             pass
 
     def _persist_queue(self) -> None:
+        secret_keys = {"apikey", "api_key", "key", "authorization", "cookie", "token", "secret"}
         with self._lock:
             items = []
             for item in list(self._offline_tasks.values())[-30:]:
-                # Strip raw private paths if needed; keep minimal params required for resume
-                items.append(dict(item))
+                entry = dict(item)
+                if isinstance(entry.get("params"), dict):
+                    entry["params"] = {
+                        k: v for k, v in entry["params"].items()
+                        if str(k).lower() not in secret_keys
+                    }
+                items.append(entry)
         try:
             save(self._queue_path, items)
         except OSError:
@@ -769,7 +777,15 @@ class TaskCoordinator:
         course = course_name(params.get("course") or "离线课程")
         task_id = uuid.uuid4().hex
         sid = params.get("sessionId") if (isinstance(params.get("sessionId"), str) and len(params.get("sessionId")) == 32) else uuid.uuid4().hex
-        stored_params = {**params, "course": course, "mode": mode, "sourceKind": source_kind, "sessionId": sid}
+        with self._lock:
+            for existing in self._offline_tasks.values():
+                if existing.get("sessionId") == sid and existing.get("status") in ("queued", "running", "paused"):
+                    raise Problem("该课程已有正在进行的离线解析任务，请等待完成或取消后再重试")
+        stored_params = {
+            k: v for k, v in params.items()
+            if str(k).lower() not in {"apikey", "api_key", "key", "authorization", "cookie", "token"}
+        }
+        stored_params.update({"course": course, "mode": mode, "sourceKind": source_kind, "sessionId": sid})
 
         assets_opts = stored_params.get("assets") or {}
         want_slides = (mode == "full_multimedia") or (mode == "assets_only" and bool(assets_opts.get("slides", True)))

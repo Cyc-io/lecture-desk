@@ -204,7 +204,9 @@ def _fallback_markdown(markdown: str) -> str:
     return "\n".join(output)
 
 
-MODULES = Path(__file__).resolve().parents[2] / "node_modules"
+from ..runtime import resource_root
+
+MODULES = resource_root() / "node_modules"
 
 
 def _katex_assets() -> tuple[Path, Path, Path] | None:

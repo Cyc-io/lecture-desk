@@ -23,9 +23,19 @@ import numpy as np
 
 from .capture import Board, Capture, open_exclusive_media
 from .provider import DEFAULT_BROWSER_URL, Problem
+from .runtime import resource_root
 from .timeline import TimelineTracker, load_timeline
 
-_PLAYER_AUDIO_JS = (Path(__file__).resolve().parent / "player_audio.js").read_text(encoding="utf-8")
+
+def _load_player_audio_js() -> str:
+    direct = Path(__file__).resolve().parent / "player_audio.js"
+    if direct.is_file():
+        return direct.read_text(encoding="utf-8")
+    bundled = resource_root() / "replay_companion" / "player_audio.js"
+    return bundled.read_text(encoding="utf-8")
+
+
+_PLAYER_AUDIO_JS = _load_player_audio_js()
 
 STUDENT_HOME = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/home.htm"
 

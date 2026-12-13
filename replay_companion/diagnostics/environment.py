@@ -94,6 +94,7 @@ class EnvironmentDoctor:
         "websockets": ("websockets", True),
         "docx": ("python-docx", True),
         "PIL": ("Pillow", True),
+        "pypdf": ("pypdf", True),
         "pyaudiowpatch": ("PyAudioWPatch", os.name == "nt"),
     }
 
@@ -307,14 +308,13 @@ class EnvironmentDoctor:
         try:
             katex_js = self.project_root / "node_modules/katex/dist/katex.min.js"
             md_js = self.project_root / "node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"
-            if not frozen:
-                assets_ok = katex_js.is_file() and md_js.is_file()
-                findings.append(_result(
-                    PASS if assets_ok else WARNING,
-                    "前端离线渲染资源（KaTeX / markdown-it）已就绪。" if assets_ok else "缺少前端离线渲染资源（node_modules）。",
-                    None if assets_ok else "运行 start.bat 或 npm ci 安装 KaTeX 与 markdown-it 离线包。",
-                    katex=katex_js.is_file(), markdown_it=md_js.is_file(),
-                ))
+            assets_ok = katex_js.is_file() and md_js.is_file()
+            findings.append(_result(
+                PASS if assets_ok else WARNING,
+                "前端离线渲染资源（KaTeX / markdown-it）已就绪。" if assets_ok else "缺少前端离线渲染资源（node_modules）。",
+                None if assets_ok else ("请重新解压完整客户端程序包。" if frozen else "运行 start.bat 或 npm ci 安装 KaTeX 与 markdown-it 离线包。"),
+                katex=katex_js.is_file(), markdown_it=md_js.is_file(),
+            ))
         except OSError:
             pass
 
