@@ -26,7 +26,7 @@
 - [x] 阶段 1：创建独立 Worktree (`lecture-desk-integration`) 与 `codex/lecture-integration` 分支，建立 `TASK_PLAN.md`
 - [x] 阶段 2：无损合并 5 个分支并解决冲突（`browser.py`, `pack.py`, `README.md`）+ 跑通全部基线测试 -> 本地提交 1 (`1bdf65e`)
 - [x] 阶段 3：全面代码审查与后端统一架构接入（DPAPI 安全存储、结构化脱敏日志、模型下载管理与 SenseVoice 集成、环境诊断与 ZIP 导出、AI 增强生成+模板+费用+取消/分段重试、本地资料库+版本历史+冲突保护+多格式导出、多任务调度中心+实验性独立音轨隔离+双时间轴对齐+音频串音防护+锁外异步 Toast）-> 本地提交 2
-- [ ] 阶段 4：UI/UX 全面重构（Notion/Linear/Obsidian 风格、暖白+低饱和青绿、完整深色模式、统一 SVG、7 大真实页面全部直连真实后端）-> 本地提交 3
+- [x] 阶段 4：UI/UX 全面重构（Notion/Linear/Obsidian 风格、暖白+低饱和青绿、完整深色模式、统一 SVG、7 大真实页面全部直连真实后端）-> 本地提交 3
 - [ ] 阶段 5：全面自动化测试、真实浏览器多分辨率/深浅色/中文路径/多任务/异常状态/长篇笔记视觉与交互验收、打包解压启动验收、`pip check`、`start.bat --smoke` -> 修复所有问题 -> 本地提交 4
 - [ ] 阶段 6：更新 `README.md`、`requirements.txt`、`start.bat`、`pack.py`，生成集成报告、测试报告、GitHub 发布交接文档 -> 本地提交 5
 
