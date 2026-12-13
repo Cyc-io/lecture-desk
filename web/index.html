@@ -50,6 +50,18 @@
 </div>
 </details>
 </section>
+<section id="recoveries" hidden aria-live="polite">
+<div class="row"><b>发现未完成录制</b><span>可继续、保留素材生成笔记，或放弃恢复（素材不会删除）</span></div>
+<div id="recoveryList"></div>
+</section>
+<section class="resources">
+<div class="row">
+<b>存储与通知</b><span id="storageInfo">读取磁盘状态…</span>
+<label style="margin:0"><input id="notificationsEnabled" type="checkbox" checked> 录制与笔记通知</label>
+<button id="cachePreview">预览可清理缓存</button>
+</div>
+<div id="cachePanel" hidden></div>
+</section>
 <p id="notice" role="status"></p>
 <div class="layout">
 <aside><div class="row"><b>课程目录</b><button id="refresh">刷新</button></div><nav id="list"></nav></aside>

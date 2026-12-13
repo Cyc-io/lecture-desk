@@ -13,6 +13,7 @@ const templates = {
 let config, presets, region, current, recording = false, globalF9 = false, generating = false, autoGenerating = false
 let windowMap = new Map(), tabMap = new Map(), wasRecording = false, wasAutoGenerating = false
 let selectedTab = null, lastError = null, pollTick = 0, userEditedCourse = false
+let notificationCursor = 0, recoverySignature = ''
 const pending = new Set()
 
 async function api(action, data = {}) {
@@ -137,6 +138,85 @@ function add(parent, tag, text) {
 function duration(t) {
   return [Math.floor(t / 60), Math.floor(t % 60)].map(v => String(v).padStart(2, '0')).join(':')
 }
+function sizeText(bytes) {
+  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + ' GB'
+  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(0) + ' MB'
+  return (bytes / 1024).toFixed(0) + ' KB'
+}
+function renderStorage(storage) {
+  if (!storage) return
+  const categories = storage.categories || {}
+  const free = storage.state === 'unknown' || storage.freeBytes == null ? '未知' : sizeText(storage.freeBytes)
+  const estimate = storage.estimatedSeconds == null ? '' : ' · 按当前写入速率约 ' + duration(storage.estimatedSeconds)
+  const warning = storage.state === 'low' ? '空间偏低 · ' : storage.state === 'critical' ? '空间不足 · ' : ''
+  $('storageInfo').textContent = `${warning}剩余 ${free} · 音频 ${sizeText(categories.audio || 0)} · 截图 ${sizeText(categories.screenshots || 0)} · 模型 ${sizeText(categories.models || 0)} · 临时 ${sizeText(categories.temporary || 0)}${estimate}`
+  $('storageInfo').classList.toggle('warning', storage.state === 'low' || storage.state === 'critical')
+}
+function renderRecoveries(items = []) {
+  const signature = JSON.stringify(items)
+  if (signature === recoverySignature) return
+  recoverySignature = signature
+  const section = $('recoveries'), container = $('recoveryList')
+  section.hidden = !items.length
+  container.replaceChildren()
+  for (const item of items) {
+    const row = document.createElement('div')
+    row.className = 'recovery-item'
+    const title = add(row, 'p', `${item.course || '未命名课程'} · ${duration(item.duration || 0)} · ${item.source === 'browser' ? '云课堂' : '窗口录制'}`)
+    title.className = 'recovery-title'
+    const actions = document.createElement('div')
+    actions.className = 'row'
+    const resume = add(actions, 'button', '继续录制')
+    resume.onclick = async () => {
+      try {
+        if (item.source === 'browser') {
+          const tabId = $('browserTab').value
+          if (!tabId) throw Error('请先在专用浏览器打开对应课程页，再选择课程标签页')
+          if (!confirm(`确认所选页面对应《${item.course}》？将尝试定位到保存进度（约 ${duration(item.playbackTime || 0)}）后继续录制。续录结束后请手动生成笔记。`)) return
+          status(await api('recovery-continue', {sessionId:item.sessionId, tabId}))
+        } else {
+          if (!region) throw Error('请先重新选择对应课程窗口或框选录制区域')
+          if (!confirm(`请确认已选中《${item.course}》并手动调到上次中断处。继续录制？`)) return
+          status(await api('recovery-continue-screen', {sessionId:item.sessionId, region}))
+        }
+        notify('已继续录制；新增素材将从已保存时间点继续编号。')
+        await list()
+      } catch (err) { notify(err) }
+    }
+    const notes = add(actions, 'button', '保留素材并生成笔记')
+    notes.onclick = async () => {
+      if (!confirmGeneration(item)) return
+      generating = true
+      controls()
+      try {
+        await api('recovery-notes', {sessionId:item.sessionId, ...destination()})
+        await list()
+        await show({course:item.course, sessionId:item.sessionId})
+        notify('已保留原有素材并生成笔记。')
+      } catch (err) { notify(err) }
+      finally { generating = false; controls() }
+    }
+    const abandon = add(actions, 'button', '放弃恢复')
+    abandon.onclick = async () => {
+      if (!window.confirm('放弃恢复？这只会标记任务，不会删除录音、关键帧或笔记。')) return
+      try {
+        await api('recovery-abandon', {sessionId:item.sessionId})
+        notify('已放弃恢复；原始素材仍保留。')
+        recoverySignature = ''
+        status(await api('status', {notificationCursor}))
+      } catch (err) { notify(err) }
+    }
+    row.append(actions)
+    container.append(row)
+  }
+}
+function renderNotifications(events = []) {
+  for (const event of events) {
+    if (event.id <= notificationCursor) continue
+    notificationCursor = Math.max(notificationCursor, event.id || 0)
+    if (!event.native) notify(`${event.title}：${event.message}`)
+  }
+}
 let importing = false
 function controls() {
   const busy = recording || generating || importing || autoGenerating
@@ -150,6 +230,8 @@ function controls() {
   $('browserStart').classList.toggle('live', recording)
   $('browserSpeed').disabled = $('browserAutoGen').disabled = $('browserTab').disabled = recording || importing
   $('course').disabled = $('preset').disabled = recording || importing
+  for (const button of $('recoveryList').querySelectorAll('button')) button.disabled = busy
+  $('cachePreview').disabled = busy
   $('generate').disabled = busy
   $('generate').textContent = (generating || autoGenerating) ? '正在生成…' : current?.note ? '重新生成' : '生成笔记'
 }
@@ -174,7 +256,12 @@ function status(s) {
   $('clock').textContent = (recording ? '已录 ' : '') + duration(s.elapsed)
   $('record').classList.toggle('live', recording)
   $('record').textContent = recording ? '停止录制' : '开始录制'
-  $('progress').textContent = s.warning || ''
+  const alerts = (s.health?.alerts || []).map(item => item.message)
+  $('progress').textContent = [...alerts, s.warning].filter(Boolean).join(' · ')
+  renderStorage(s.storage)
+  renderRecoveries(s.recoveries)
+  $('notificationsEnabled').checked = s.notificationsEnabled !== false
+  renderNotifications(s.notificationEvents)
   if (recording) $('portalStatus').hidden = true
   const error = s.autoError || s.error
   if (error && error !== lastError) notify(error)
@@ -188,7 +275,7 @@ function status(s) {
 }
 async function poll() {
   try {
-    status(await api('status'))
+    status(await api('status', {notificationCursor}))
     pollTick++
     if (!recording && !importing && !autoGenerating && !generating && pollTick % 2 === 1) {
       const res = await api('browser-tabs')
@@ -196,6 +283,35 @@ async function poll() {
     }
   } catch (err) { notify(err instanceof TypeError ? '本地服务已断开，请检查启动窗口' : err) }
   setTimeout(poll, 1000)
+}
+async function previewCache() {
+  const preview = await api('storage-preview')
+  const panel = $('cachePanel')
+  panel.replaceChildren()
+  panel.hidden = false
+  if (!preview.files.length) {
+    panel.textContent = '没有可清理的模型或临时缓存；录音、笔记和未完成任务不在清理范围内。'
+    return
+  }
+  const summary = add(panel, 'p', `可清理 ${preview.files.length} 个模型/临时文件，共 ${sizeText(preview.totalBytes)}。原始录音、课程笔记和未完成任务数据不会删除。`)
+  const list = document.createElement('ul')
+  for (const file of preview.files) add(list, 'li', `${file.name} · ${sizeText(file.sizeBytes)}`)
+  panel.append(list)
+  const clear = add(panel, 'button', '确认清理这些缓存')
+  clear.onclick = async () => {
+    if (!window.confirm(`确认清理 ${preview.files.length} 个缓存文件，共 ${sizeText(preview.totalBytes)}？`)) return
+    try {
+      const result = await api('storage-clear', {token:preview.token})
+      panel.textContent = `已清理 ${result.filesRemoved} 个文件，释放 ${sizeText(result.bytesFreed)}。`
+      status(await api('status', {notificationCursor}))
+    } catch (err) { notify(err) }
+  }
+}
+$('cachePreview').onclick = () => previewCache().catch(notify)
+$('notificationsEnabled').onchange = async () => {
+  const enabled = $('notificationsEnabled').checked
+  try { await api('notifications', {enabled}) }
+  catch (err) { $('notificationsEnabled').checked = !enabled; notify(err) }
 }
 async function refreshWindows() {
   const {windows} = await api('windows')
@@ -389,10 +505,13 @@ async function show(item) {
   }
 }
 on('refresh', list)
+function confirmGeneration(target) {
+  return confirm('将《' + target.course + '》的逐字稿、打点及课件文字' + (config.vision ? '和 PPT 关键帧' : '') + '发送至\n' +
+    config.baseURL + '\n可能产生费用，已有笔记将在成功后覆盖。确认继续？')
+}
 on('generate', async () => {
   const target = ref(current)
-  if (!confirm('将《' + target.course + '》的逐字稿、打点及课件文字' + (config.vision ? '和 PPT 关键帧' : '') + '发送至\n' +
-    config.baseURL + '\n可能产生费用，已有笔记将在成功后覆盖。确认继续？')) return
+  if (!confirmGeneration(target)) return
   generating = true
   controls()
   try {

@@ -1,6 +1,7 @@
 """Managed local browser session (persistent profile) and background CDP capture."""
 import base64
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,8 @@ VIDEO_CONTROL_JS = r"""
   const describe = (v,index) => ({
     index, currentTime:v.currentTime, duration:Number.isFinite(v.duration) ? v.duration : 0,
     rate:v.playbackRate, paused:v.paused, muted:v.muted || !v.volume, ready:v.readyState,
+    network:v.networkState, seeking:v.seeking,
+    decoded:v.getVideoPlaybackQuality?.().totalVideoFrames ?? v.webkitDecodedFrameCount ?? null,
     visible:!!(v.offsetWidth && v.offsetHeight), ended:v.ended,
     tracked:watch?.session === session && watch.video.deref() === v
   });
@@ -42,7 +45,10 @@ VIDEO_CONTROL_JS = r"""
   }
   const v = videos[index];
   if (!v) return null;
+  const resumeTime = __RESUME_TIME__;
   if (!describe(v,index).tracked && !v.ended) {
+    if (resumeTime != null && (!v.readyState || !Number.isFinite(v.duration) || resumeTime >= v.duration))
+      return null;
     watch?.controller?.abort();
     const controller = new AbortController();
     const state = window[key] = {session, video:new WeakRef(v), controller};
@@ -51,6 +57,8 @@ VIDEO_CONTROL_JS = r"""
     }, {once:true, signal:controller.signal});
     const requested = __SPEED__;
     try {
+      if (resumeTime != null && Math.abs(v.currentTime - resumeTime) > 0.1)
+        v.currentTime = resumeTime;
       if (requested && v.playbackRate !== requested) v.playbackRate = requested;
     } catch {}
     if (v.paused) v.play().catch(() => {});
@@ -340,7 +348,7 @@ class CDPClient:
                                                flatten=True), sid)
         self.call("Runtime.enable", sid=sid)
 
-    def player(self, speed):
+    def player(self, speed, *, resume_time=None):
         while self.pending:
             try:
                 self.enable(self.pending.pop())
@@ -351,6 +359,7 @@ class CDPClient:
             sid, context = pair
             script = VIDEO_CONTROL_JS.replace("__SPEED__", str(speed)).replace("__INDEX__", str(index))
             script = script.replace("__SESSION__", self.session)
+            script = script.replace("__RESUME_TIME__", json.dumps(resume_time))
             result = self.call("Runtime.evaluate", dict(expression=script, contextId=context,
                                                         userGesture=True, returnByValue=True), sid)
             return result["result"].get("value")
@@ -368,14 +377,32 @@ class CDPClient:
                 return video
             return evaluate(pair, video["index"])
 
+    def login_state(self):
+        for sid, context in list(self.contexts):
+            try:
+                result = self.call("Runtime.evaluate", dict(
+                    expression="Boolean(document.querySelector('input[type=password],form[action*=login]'))",
+                    contextId=context, returnByValue=True), sid)
+                if result.get("result", {}).get("value") is True:
+                    return True
+            except Problem:
+                self.contexts.discard((sid, context))
+        return False
+
     def close(self):
         self.sock.close()
 
 
 class BrowserCapture(Capture):
-    def __init__(self, directory, ws_url, speed=2):
-        super().__init__(directory, [0, 0, 1280, 720])
+    def __init__(self, directory, ws_url, speed=2, elapsed_offset=0, board_count=0, resume_time=None):
+        super().__init__(directory, [0, 0, 1280, 720], elapsed_offset, board_count)
         self.ws_url, self.requested_speed = ws_url, speed
+        try:
+            resume_time = float(resume_time)
+        except (TypeError, ValueError, OverflowError):
+            resume_time = None
+        self.resume_time = (resume_time if resume_time is not None and math.isfinite(resume_time)
+                            and resume_time >= 0 else None)
         self.actual_rate = None
         self.paused = True
         self.session_id = uuid.uuid4().hex
@@ -383,12 +410,19 @@ class BrowserCapture(Capture):
         self.ended = False
         self.warning = ""
         self.client = None
+        self.ready_state = 0
+        self.buffering = False
+        self.player_state = "missing"
 
     def observe(self, val):
+        self.decoded_frames = val.get("decoded")
         self.video_time = val["currentTime"]
         self.video_duration = val["duration"]
         self.actual_rate = val["rate"]
         self.paused = val["paused"]
+        self.ready_state = val.get("ready", 0)
+        self.buffering = not self.paused and self.ready_state <= 2 and val.get("network") == 2
+        self.player_state = "ready"
         if self.paused:
             self.warning = "主视频已暂停，录制计时仍在继续"
         elif val["muted"]:
@@ -406,36 +440,52 @@ class BrowserCapture(Capture):
 
     def video(self):
         board = Board()
+        self.restore_board(board)
         failures = 0
         missing = time.monotonic()
         while not self.stop.is_set():
             try:
+                taking_shot = False
                 self.client = cdp = CDPClient(self.ws_url)
                 if self.stop.is_set():
                     return
                 cdp.session = self.session_id
                 cdp.enable()
                 while not self.stop.is_set():
-                    val = cdp.player(self.requested_speed)
+                    val = cdp.player(self.requested_speed, resume_time=self.resume_time)
                     if not val:
+                        self.player_state = "login" if cdp.login_state() else "missing"
                         if time.monotonic() - missing > 7:
-                            raise Problem("未发现播放器，请在专用浏览器点开录播并确认可以播放")
+                            self.error_kind = "login_expired" if self.player_state == "login" else "player_missing"
+                            raise Problem("课程页登录可能已失效，请重新登录并选择课程页" if self.player_state == "login"
+                                          else "未发现课程播放器，请检查标签页并重新选择课程页")
                         self.stop.wait(.4)
                         continue
+                    if self.resume_time is not None:
+                        if val.get("seeking") or val.get("ready", 0) < 2:
+                            if time.monotonic() - missing > 8:
+                                raise Problem("课程定位超时，请重新选择原课程页面")
+                            self.stop.wait(.1)
+                            continue
+                        if abs(val["currentTime"] - self.resume_time) > 1.5:
+                            raise Problem("未能定位到断点，请确认课程页面和播放进度后重试")
                     missing = time.monotonic()
                     self.observe(val)
+                    self.resume_time = None
                     if val["ended"]:
                         if not self.ready[1].is_set():
                             raise Problem("视频已结束，请从头播放后再挂课")
                         self.ended = True
                         self.stop.set()
                         return
+                    taking_shot = True
                     shot = cdp.call("Page.captureScreenshot", {"format": "jpeg", "quality": 90})
                     raw = base64.b64decode(shot["data"])
                     frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
                     if frame is None:
                         raise ValueError()
                     self.sample(board, frame)
+                    taking_shot = False
                     failures = 0
                     self.ready[1].set()
                     self.stop.wait(1 / max(1, min(4, self.actual_rate)))
@@ -445,6 +495,8 @@ class BrowserCapture(Capture):
                 failures += 1
                 if failures >= 3 or (isinstance(exc, Problem) and not isinstance(exc, CommandFailed)):
                     self.error = str(exc) if isinstance(exc, Problem) else "课程页连接或截图失败，请恢复窗口并检查存储空间"
+                    if self.error_kind is None:
+                        self.error_kind = "screenshot" if taking_shot else "player_missing"
                     self.stop.set()
                     return
                 self.warning = "正在重新连接课程页，请不要最小化窗口"
