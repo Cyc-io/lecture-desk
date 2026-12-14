@@ -16,6 +16,7 @@ import uuid
 from .asr import ASR_MODEL_VERSION, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
 from .astra_video import validate_astra_request
 from .benchmarks import SpeedHistory
+from .cloud_catalog import resolve_lesson_tracks
 from .content_filter import run_content_filter
 from .courseware import build_courseware_pipeline_matcher
 from .engine import Engine, course_name, read, save
@@ -37,6 +38,9 @@ from .offline_video import download as download_cloud_track, make_range_fetcher,
 from .presets import PRESETS
 from .provider import Problem
 from .stage_cache import FingerprintIndex, StageCache, compute_media_fingerprint, stage_key
+
+
+_CLOUD_LESSON_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -199,13 +203,14 @@ def run_offline_pipeline(
     user_requirements = params.get("userRequirements")
     use_vision = bool(params.get("vision", False)) if mode == "full_multimedia" else False
 
-    source_kind = str(params.get("sourceKind") or "local")  # "local" | "cloud" | "reprocess"
+    source_kind = str(params.get("sourceKind") or "local")  # "local" | "cloud" | "cloud_lesson" | "reprocess"
+    is_cloud_source = source_kind in ("cloud", "cloud_lesson")
     direct_video = params.get("directVideo") is True
     direct_video_confirmed = params.get("directVideoConfirmed") is True
     direct_video_consent = params.get("directVideoConsent") if isinstance(params.get("directVideoConsent"), dict) else None
     require_consent_binding = bool(params.get("requireConsentBinding"))
     if direct_video:
-        if source_kind == "cloud":
+        if is_cloud_source:
             raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM），请先选择本地视频。")
         if mode == "assets_only":
             raise Problem("「仅保存素材模式」不会调用外部模型；如需 GPT-6.3 Astra 直接视频理解，请切换非纯素材模式。")
@@ -240,18 +245,50 @@ def run_offline_pipeline(
                     sem.release()
         return _Ctx()
 
+    def _check_control() -> None:
+        if cancel_check() or (cancel_event is not None and cancel_event.is_set()):
+            raise Problem("任务已取消")
+        if pause_event is not None:
+            while not pause_event.is_set():
+                if cancel_check() or (cancel_event is not None and cancel_event.is_set()):
+                    raise Problem("任务已取消")
+                time.sleep(0.1)
+
     # ------------------------------------------------------------------
     # STAGE 1 & 2: Media Probe & Acquisition (Cloud or Local)
     # ------------------------------------------------------------------
     on_stage("probe", "running", 10, "正在检测媒体信息…")
     try:
-        if source_kind == "cloud":
+        if is_cloud_source:
             tab_id = str(params.get("tabId") or "").strip()
-            if browser is None or (not tab_id and not browser.tabs().get("tabs")):
-                raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
-            tab_id, found = resolve_cloud_tracks(browser, tab_id)
-            if not found:
-                raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
+            if source_kind == "cloud_lesson":
+                lesson_title = str(params.get("lessonTitle") or "").strip()
+                lesson_room = str(params.get("lessonRoom") or "").strip()
+                if not lesson_title:
+                    raise Problem("缺少云课堂课次信息，请重新选择课次")
+                if browser is None:
+                    raise Problem("请先打开云课堂并在专用浏览器中完成登录")
+                on_stage("probe", "running", 15, f"正在专用浏览器依次定位「{lesson_title}」…")
+                with _CLOUD_LESSON_LOCK:
+                    _check_control()
+                    tab_id, found = resolve_lesson_tracks(
+                        browser,
+                        tab_id or None,
+                        course,
+                        lesson_title,
+                        lesson_room,
+                        cancelled=cancel_check,
+                    )
+                    deadline_wait = time.monotonic() + 1.0
+                    while time.monotonic() < deadline_wait:
+                        _check_control()
+                        time.sleep(0.1)
+            else:
+                if browser is None or (not tab_id and not browser.tabs().get("tabs")):
+                    raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
+                tab_id, found = resolve_cloud_tracks(browser, tab_id)
+                if not found:
+                    raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
             audio_sel = str(params.get("audioTrackKey") or "auto")
             slide_sel = str(params.get("slideTrackKey") or "auto")
 
@@ -363,7 +400,7 @@ def run_offline_pipeline(
             media_registry.register(
                 sid,
                 audio_media_path,
-                source_kind="downloaded" if source_kind == "cloud" else "imported",
+                source_kind="downloaded" if is_cloud_source else "imported",
                 fingerprint=fingerprint,
                 extra_tracks={"slide": str(slide_media_path)} if (slide_media_path and slide_media_path != audio_media_path) else None,
             )
@@ -409,7 +446,7 @@ def run_offline_pipeline(
         if session_json_path.is_file():
             session_meta = read(session_json_path)
         else:
-            default_source = "offline_cloud" if source_kind == "cloud" else ("audio" if media_type == "audio" else "mp4")
+            default_source = "offline_cloud" if is_cloud_source else ("audio" if media_type == "audio" else "mp4")
             session_meta = {
                 "course": course,
                 "sessionId": sid,
@@ -436,7 +473,7 @@ def run_offline_pipeline(
             "slideOffsetSec": slide_offset_sec,
             "recordingState": "processing",
         })
-        for meta_key in ("semester", "week", "section"):
+        for meta_key in ("semester", "week", "section", "lessonTitle"):
             val = str(params.get(meta_key) or "").strip()
             if val:
                 session_meta[meta_key] = val[:80]
@@ -719,7 +756,7 @@ def run_offline_pipeline(
                             )
                         except RangeFallbackRequired as exc:
                             # Clean fallback to full validated download if Range failed mid-extraction
-                            if source_kind != "cloud" or cloud_audio_track is None:
+                            if not is_cloud_source or cloud_audio_track is None:
                                 raise
                             ondemand_metrics["fallbackReason"] = str(exc)
                             for old_w in session_dir.glob("audio-*.wav"):
@@ -959,7 +996,7 @@ def run_offline_pipeline(
         })
 
         # If user chose not to keep downloaded cloud video (after processing), remove only downloaded copy
-        if source_kind == "cloud" and not keep_video and audio_media_path and audio_media_path.is_file():
+        if is_cloud_source and not keep_video and audio_media_path and audio_media_path.is_file():
             if audio_media_path.is_relative_to(videos_dir.resolve()):
                 try:
                     media_registry.delete_downloaded_video(sid, confirmed=True)

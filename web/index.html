@@ -263,6 +263,7 @@
                   <svg class="icon"><use href="#ic-browser"/></svg>
                   <span>打开云课堂</span>
                 </button>
+                <button class="btn-primary btn-sm" id="offLoadCatalogBtn">读取课程与课次</button>
                 <button class="btn-secondary btn-sm" id="offDetectTracksBtn">检测离线机位</button>
               </div>
             </div>
@@ -273,6 +274,22 @@
                 <option value="">等待在专用浏览器中打开已授权录播课…</option>
               </select>
               <span class="hint-inline" id="offTrackSummary">仅处理已授权的录播课</span>
+            </div>
+
+            <!-- DOM-only Cloud Course & Lesson Checklist (shown after clicking 读取课程与课次) -->
+            <div class="subcard mt-10" id="offCloudCatalogBox" hidden>
+              <div class="inline-bar">
+                <span class="badge" id="offCatalogSemester">云课堂</span>
+                <select id="offCatalogCourse" class="flex-1" aria-label="选择云课堂课程"></select>
+                <button type="button" class="btn-ghost btn-sm" id="offCatalogRecentBtn">选最近3节</button>
+                <button type="button" class="btn-ghost btn-sm" id="offCatalogAllBtn">全选</button>
+                <button type="button" class="btn-ghost btn-sm" id="offCatalogClearBtn">清空</button>
+              </div>
+              <div class="catalog-lesson-list mt-8" id="offCatalogLessons"></div>
+              <div class="inline-bar mt-10">
+                <span class="hint-inline" id="offCatalogCount">已选 0 节课</span>
+                <button type="button" class="btn-primary btn-sm ml-auto" id="offBatchCatalogBtn">批量下载选中课次并生成笔记</button>
+              </div>
             </div>
 
             <!-- Local Audio/Video Picker & Drag-and-Drop (shown in local_mp4 entry) -->

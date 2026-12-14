@@ -1166,6 +1166,30 @@ input, select, textarea, .segmented, .inline-gap { max-width: 100%; }
 #setModelList button:hover, #setModelList button[aria-pressed="true"] {
   background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);
 }
+.catalog-lesson-list {
+  max-height: 240px;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+}
+.catalog-lesson-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.catalog-lesson-item:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.catalog-lesson-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
 .schedule-row {
   display: flex;
   align-items: center;
