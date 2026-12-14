@@ -32,7 +32,13 @@ from replay_companion.offline_pipeline import build_resource_policies, run_offli
 from replay_companion.provider import DEFAULTS, Problem
 from replay_companion.slide_deck import export_slide_deck_pdf, extract_slide_deck
 from replay_companion.tasks import TaskCoordinator
-from replay_companion.updater import check_for_updates
+from replay_companion.updater import (
+    UpdateManager,
+    _extract_portable_zip,
+    _is_official_asset_url,
+    check_for_updates,
+    parse_sha256sums,
+)
 from replay_companion.version import APP_VERSION, GITHUB_RELEASES_URL, is_newer_version, parse_semver
 
 
@@ -181,6 +187,178 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.assertFalse(res_off["ok"])
         self.assertTrue(res_off["offline"])
         self.assertFalse(res_off["hasUpdate"])
+
+        # Asset allowlist & self-update plan resolution
+        self.assertTrue(_is_official_asset_url("https://github.com/Cyc-io/lecture-desk/releases/download/v1.0.2/LectureDesk-1.0.2-windows-x64-setup.exe"))
+        self.assertTrue(_is_official_asset_url("https://objects.githubusercontent.com/github-production-release-asset/123"))
+        self.assertFalse(_is_official_asset_url("http://github.com/Cyc-io/lecture-desk/releases/download/v1.0.2/a.exe"))
+        self.assertFalse(_is_official_asset_url("https://evil.example.invalid/LectureDesk.exe"))
+
+        releases_with_assets = [
+            {
+                "tag_name": "v9.9.9",
+                "name": "拾课 v9.9.9",
+                "prerelease": False,
+                "draft": False,
+                "body": "Security update",
+                "html_url": "https://github.com/Cyc-io/lecture-desk/releases/tag/v9.9.9",
+                "assets": [
+                    {
+                        "name": "LectureDesk-9.9.9-windows-x64-setup.exe",
+                        "browser_download_url": "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/LectureDesk-9.9.9-windows-x64-setup.exe",
+                        "size": 1234,
+                    },
+                    {
+                        "name": "LectureDesk-9.9.9-windows-x64-portable.zip",
+                        "browser_download_url": "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/LectureDesk-9.9.9-windows-x64-portable.zip",
+                        "size": 5678,
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/SHA256SUMS.txt",
+                        "size": 128,
+                    },
+                ],
+            }
+        ]
+        plan_src = check_for_updates(current_version="1.0.1", fetcher=lambda _u, _t: releases_with_assets, mode="source")
+        self.assertFalse(plan_src["canSelfUpdate"])
+        plan_inst = check_for_updates(current_version="1.0.1", fetcher=lambda _u, _t: releases_with_assets, mode="installed")
+        self.assertTrue(plan_inst["canSelfUpdate"])
+        self.assertEqual(plan_inst["updateAsset"]["name"], "LectureDesk-9.9.9-windows-x64-setup.exe")
+        plan_port = check_for_updates(current_version="1.0.1", fetcher=lambda _u, _t: releases_with_assets, mode="portable")
+        self.assertTrue(plan_port["canSelfUpdate"])
+        self.assertEqual(plan_port["updateAsset"]["name"], "LectureDesk-9.9.9-windows-x64-portable.zip")
+
+    def test_self_updater_sha256_verification_portable_zip_and_apply(self):
+        import hashlib
+        import io
+        import zipfile
+        import httpx
+
+        with tempfile.TemporaryDirectory(prefix="测试自更新_") as td:
+            root = Path(td)
+            updates_dir = root / "updates"
+            app_dir_path = root / "app"
+            app_dir_path.mkdir()
+
+            # 1. Source mode cleanly refuses in-app binary update
+            mgr_src = UpdateManager(updates_dir, current_version="1.0.1", mode_fn=lambda: "source", app_dir_fn=lambda: app_dir_path)
+            with self.assertRaises(Problem):
+                mgr_src.start_download()
+
+            # 2. Installed mode: SHA-256 verification success + busy guard + detached launcher
+            setup_bytes = b"MZ-SYNTHETIC-SETUP-PAYLOAD"
+            setup_sha = hashlib.sha256(setup_bytes).hexdigest()
+            sums_bytes = f"{setup_sha}  LectureDesk-9.9.9-windows-x64-setup.exe\n".encode("utf-8")
+
+            def _fake_checker(**_kw):
+                return {
+                    "ok": True,
+                    "hasUpdate": True,
+                    "canSelfUpdate": True,
+                    "latest": {"version": "9.9.9", "tag": "v9.9.9"},
+                    "updateAsset": {
+                        "name": "LectureDesk-9.9.9-windows-x64-setup.exe",
+                        "url": "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/LectureDesk-9.9.9-windows-x64-setup.exe",
+                        "size": len(setup_bytes),
+                        "sha256": setup_sha,
+                    },
+                    "checksumAsset": {
+                        "name": "SHA256SUMS.txt",
+                        "url": "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/SHA256SUMS.txt",
+                    },
+                }
+
+            def _make_downloader(payload_map):
+                def _dl(url, dest, **_kw):
+                    data = payload_map[url]
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(data)
+                    cb = _kw.get("on_progress")
+                    if cb:
+                        cb(len(data), len(data))
+                    return hashlib.sha256(data).hexdigest()
+                return _dl
+
+            mgr_inst = UpdateManager(updates_dir, current_version="1.0.1", mode_fn=lambda: "installed", app_dir_fn=lambda: app_dir_path)
+            mgr_inst.start_download(
+                checker=_fake_checker,
+                downloader=_make_downloader({
+                    "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/SHA256SUMS.txt": sums_bytes,
+                    "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/LectureDesk-9.9.9-windows-x64-setup.exe": setup_bytes,
+                }),
+            )
+            mgr_inst._worker.join(timeout=5)
+            st = mgr_inst.status()
+            self.assertEqual(st["stage"], "verified", st)
+            self.assertTrue(st["canApply"])
+            self.assertEqual(st["sha256"], setup_sha)
+
+            with self.assertRaises(Problem):
+                mgr_inst.prepare_and_launch_apply(is_busy_fn=lambda: True, launcher=lambda *_a: None)
+
+            launched = []
+            stopped = threading.Event()
+            res_apply = mgr_inst.prepare_and_launch_apply(
+                is_busy_fn=lambda: False,
+                pid=4242,
+                launcher=lambda ps1, args: launched.append((ps1, args)),
+                shutdown_fn=stopped.set,
+            )
+            self.assertTrue(res_apply["applying"])
+            self.assertEqual(len(launched), 1)
+            self.assertTrue(launched[0][0].is_file())
+            self.assertEqual(launched[0][1][:2], ["4242", "installed"])
+            self.assertTrue(stopped.wait(timeout=2.5))
+
+            # 3. SHA-256 mismatch rejects payload and deletes bad file
+            mgr_bad = UpdateManager(updates_dir / "bad", current_version="1.0.1", mode_fn=lambda: "installed", app_dir_fn=lambda: app_dir_path)
+            mgr_bad.start_download(
+                checker=_fake_checker,
+                downloader=_make_downloader({
+                    "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/SHA256SUMS.txt": sums_bytes,
+                    "https://github.com/Cyc-io/lecture-desk/releases/download/v9.9.9/LectureDesk-9.9.9-windows-x64-setup.exe": b"CORRUPTED",
+                }),
+            )
+            mgr_bad._worker.join(timeout=5)
+            bad_st = mgr_bad.status()
+            self.assertEqual(bad_st["stage"], "failed")
+            self.assertFalse(bad_st["canApply"])
+            self.assertFalse((updates_dir / "bad" / "9.9.9" / "LectureDesk-9.9.9-windows-x64-setup.exe").exists())
+
+            # 4. Portable ZIP safety: reject traversal and extract valid bundle
+            bad_zip = root / "bad.zip"
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../evil.txt", "nope")
+            with self.assertRaises(Problem):
+                _extract_portable_zip(bad_zip, root / "bad_staged")
+
+            good_zip = root / "good.zip"
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("LectureDesk/LectureDesk.exe", b"EXE")
+                zf.writestr("LectureDesk/_internal/mod.pyd", b"PYD")
+            good_zip.write_bytes(buf.getvalue())
+            staged = _extract_portable_zip(good_zip, root / "good_staged")
+            self.assertTrue((staged / "LectureDesk.exe").is_file())
+            self.assertTrue((staged / "_internal" / "mod.pyd").is_file())
+            self.assertEqual(parse_sha256sums(sums_bytes.decode()), {"LectureDesk-9.9.9-windows-x64-setup.exe": setup_sha})
+
+            # 5. HTTP updater endpoints respond safely
+            home = root / "srv_home"
+            srv, _eng, _st = make_server(home, 0)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            base = f"http://127.0.0.1:{srv.server_port}"
+            try:
+                with httpx.Client(base_url=base, headers={"Origin": base, "X-Lecture": "1"}, trust_env=False) as cli:
+                    self.assertEqual(cli.post("/api/update-status", json={}).json()["stage"], "idle")
+                    self.assertEqual(cli.post("/api/update-apply", json={}).status_code, 400)
+                    self.assertEqual(cli.post("/api/update-cancel", json={}).json()["stage"], "idle")
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
     def test_runtime_portable_vs_installed_data_dir_separation(self):
         with tempfile.TemporaryDirectory(prefix="测试运行模式_") as td:

@@ -1500,10 +1500,12 @@
                   <div class="panel-head">
                     <div>
                       <h2>版本与更新检查</h2>
-                      <p class="panel-desc" id="updateCurrentLabel">当前版本检测中… 仅做只读版本检查，不会自动下载或执行远程安装程序，离线环境下完全不影响使用。</p>
+                      <p class="panel-desc" id="updateCurrentLabel">当前版本检测中… 默认仅做只读版本检查；如确认升级，将下载官方包并经 SHA-256 校验后自动更新，离线环境下完全不影响使用。</p>
                     </div>
                     <div class="inline-gap">
                       <button type="button" class="btn-secondary btn-sm" id="checkUpdateBtn">检查更新</button>
+                      <button type="button" class="btn-primary btn-sm" id="applyUpdateBtn" hidden>一键更新并重启</button>
+                      <button type="button" class="btn-ghost btn-sm" id="cancelUpdateBtn" hidden>取消更新</button>
                       <a class="btn-ghost btn-sm" id="openReleasesLink" href="https://github.com/Cyc-io/lecture-desk/releases" target="_blank" rel="noopener noreferrer">官方 Releases</a>
                     </div>
                   </div>

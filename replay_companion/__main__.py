@@ -91,7 +91,7 @@ from .slide_deck import (
 from .stage_cache import StageCache, compute_media_fingerprint
 from .tasks import TaskCoordinator
 from .timeline import enrich_transcript_with_timeline, load_timeline
-from .updater import check_for_updates
+from .updater import UpdateManager, check_for_updates
 from .version import GITHUB_RELEASES_URL
 from .video import LIMIT as VIDEO_LIMIT, import_video
 from .windows import list_windows
@@ -251,6 +251,8 @@ def make_server(home, port):
     app_logger = get_structured_logger(logger_name, log_dir, rotation="size")
 
     library = Library(home / "notes")
+    update_manager = UpdateManager(home / "updates")
+    server_ref: dict[str, Any] = {"server": None}
     state = {"globalF9": False, "libraryReady": False,
              "ocrStatus": {"available": False, "backend": "checking", "language": ""}}
 
@@ -380,7 +382,38 @@ def make_server(home, port):
 
         if action == "update-check":
             include_pre = bool(data.get("includePrerelease", preferences.get("includePrereleaseUpdates", False)))
-            return check_for_updates(current_version=APP_VERSION, include_prerelease=include_pre)
+            res = check_for_updates(current_version=APP_VERSION, include_prerelease=include_pre)
+            res["updateStatus"] = update_manager.status()
+            return res
+
+        if action == "update-download":
+            include_pre = bool(data.get("includePrerelease", preferences.get("includePrereleaseUpdates", False)))
+            return update_manager.start_download(include_prerelease=include_pre)
+
+        if action == "update-status":
+            return update_manager.status()
+
+        if action == "update-cancel":
+            return update_manager.cancel()
+
+        if action == "update-apply":
+            def _is_busy() -> bool:
+                return (
+                    coordinator.has_active_recording()
+                    or coordinator.has_active_offline_tasks()
+                    or engine.auto_generating
+                    or engine.generation.locked()
+                )
+
+            def _trigger_shutdown() -> None:
+                srv = server_ref.get("server")
+                if srv is not None:
+                    threading.Thread(target=srv.shutdown, daemon=True).start()
+
+            return update_manager.prepare_and_launch_apply(
+                is_busy_fn=_is_busy,
+                shutdown_fn=_trigger_shutdown,
+            )
 
         if action == "settings":
             if coordinator.has_active_recording() or coordinator.has_active_offline_tasks() or engine.auto_generating or engine.generation.locked():
@@ -2075,6 +2108,10 @@ def make_server(home, port):
             if warmup.is_alive():
                 warmup.join()
             try:
+                update_manager.cancel()
+            except Exception:
+                pass
+            try:
                 coordinator.shutdown()
             except Exception:
                 pass
@@ -2090,6 +2127,8 @@ def make_server(home, port):
     server.coordinator = coordinator
     server.library = library
     server.key_store = key_store
+    server.update_manager = update_manager
+    server_ref["server"] = server
     host = f"127.0.0.1:{server.server_port}"
     warmup.start()
     return server, engine, state

@@ -102,6 +102,8 @@ const state = {
   cloudCatalog: null,
   selectedCatalogIndexes: new Set(),
   matchedLessonMeta: null,
+  updateInfo: null,
+  updatePollTimer: null,
 }
 
 // ------------------------------------------------------------------
@@ -3223,8 +3225,11 @@ function applyInitPayload(data) {
   }
   if ($('updateCurrentLabel') && state.appVersion) {
     const modeMap = {portable: 'Windows 便携版', installed: 'Windows 安装版', source: '源码运行模式'}
+    const suffix = state.runtimeMode === 'source'
+      ? '当前为源码运行模式，仅做只读检查，可用 git pull 或前往 Releases 更新。'
+      : '支持从官方 GitHub Releases 下载并经 SHA-256 校验后一键更新，离线环境下不受影响。'
     $('updateCurrentLabel').textContent =
-      `当前版本：v${state.appVersion}（${modeMap[state.runtimeMode] || state.runtimeMode}）· 仅做只读版本检查，不会自动下载或执行远程安装程序，离线环境下不受影响。`
+      `当前版本：v${state.appVersion}（${modeMap[state.runtimeMode] || state.runtimeMode}）· ${suffix}`
   }
   if ($('openReleasesLink') && state.releasesUrl) $('openReleasesLink').href = state.releasesUrl
   if ($('prefCheckUpdateStartup')) $('prefCheckUpdateStartup').checked = Boolean(data.preferences?.checkUpdatesOnStartup)
@@ -4536,6 +4541,18 @@ function bindEvents() {
     } catch (err) { toast(err, 'error') }
   })
   $('checkUpdateBtn')?.addEventListener('click', () => runUpdateCheck(false))
+  $('applyUpdateBtn')?.addEventListener('click', startSelfUpdateFlow)
+  $('cancelUpdateBtn')?.addEventListener('click', async () => {
+    try {
+      const st = await api('update-cancel')
+      if (state.updatePollTimer) {
+        clearInterval(state.updatePollTimer)
+        state.updatePollTimer = null
+      }
+      renderUpdateStatus(st)
+      toast('已取消更新下载', 'info')
+    } catch (err) { toast(err, 'error') }
+  })
   $('prefCheckUpdateStartup')?.addEventListener('change', async e => {
     try {
       const res = await api('preferences', {checkUpdatesOnStartup: e.target.checked})
@@ -5089,9 +5106,107 @@ function bindPhase2Events() {
   $('reviewRunOfflineBtn')?.addEventListener('click', () => runCourseReviewGeneration(true))
 }
 
+function renderUpdateStatus(st) {
+  const box = $('updateStatusBox')
+  const applyBtn = $('applyUpdateBtn')
+  const cancelBtn = $('cancelUpdateBtn')
+  if (!st || !box) return
+  const active = st.stage === 'checking' || st.stage === 'downloading' || st.stage === 'verifying'
+  if (cancelBtn) cancelBtn.hidden = !active
+  if (applyBtn) {
+    applyBtn.disabled = active || st.stage === 'applying'
+    if (st.stage === 'verified' && st.canApply) {
+      applyBtn.hidden = false
+      applyBtn.textContent = `立即安装 ${st.tag || ''} 并重启`
+    } else if (!active && state.updateInfo?.hasUpdate && state.updateInfo?.canSelfUpdate) {
+      applyBtn.hidden = false
+      applyBtn.textContent = `一键更新至 ${state.updateInfo.latest?.tag || ''} 并重启`
+    }
+  }
+  box.hidden = false
+  const text = st.message || '正在处理更新…'
+  const shaNote = st.sha256 ? `（SHA-256: ${st.sha256.slice(0, 12)}…）` : ''
+  box.replaceChildren(el('span', {text: `${text}${shaNote}`}))
+}
+
+async function applyVerifiedUpdateNow() {
+  try {
+    const res = await api('update-apply')
+    const box = $('updateStatusBox')
+    const applyBtn = $('applyUpdateBtn')
+    const cancelBtn = $('cancelUpdateBtn')
+    if (applyBtn) applyBtn.disabled = true
+    if (cancelBtn) cancelBtn.hidden = true
+    if (box) {
+      box.hidden = false
+      box.replaceChildren(el('span', {text: res.message || '正在安装更新并重启新版，请稍候 5–15 秒后刷新页面…'}))
+    }
+    toast(res.message || '正在安装更新并重启…', 'info')
+  } catch (err) {
+    toast(err, 'error')
+    renderUpdateStatus({stage: 'failed', canApply: false, message: err.message})
+  }
+}
+
+async function startSelfUpdateFlow() {
+  const info = state.updateInfo
+  if (!info?.hasUpdate || !info?.canSelfUpdate) {
+    return toast(info?.selfUpdateHint || '当前版本暂不支持应用内自动更新', 'warning')
+  }
+  if (state.status?.recordingState === 'recording' || state.offlineTasks?.some(t => t.status === 'running')) {
+    return toast('请先停止当前录制或等待离线任务完成后再更新', 'warning')
+  }
+  try {
+    const st = await api('update-status')
+    if (st.stage === 'verified' && st.canApply && st.version === info.latest?.version) {
+      openConfirmModal(
+        '安装并重启拾课',
+        `${st.assetName} 已完成 SHA-256 校验（${st.sha256?.slice(0, 16)}…）。确认立即关闭当前窗口、安装 ${info.latest?.tag} 并自动重启吗？`,
+        () => applyVerifiedUpdateNow(),
+      )
+      return
+    }
+  } catch {}
+
+  const sizeText = info.updateAsset?.size ? `（约 ${formatBytes(info.updateAsset.size)}）` : ''
+  const includePrerelease = Boolean($('prefIncludePrerelease')?.checked || state.preferences.includePrereleaseUpdates)
+  openConfirmModal(
+    `一键更新至 ${info.latest?.tag || ''}`,
+    `${info.selfUpdateHint || ''}\n\n目标文件：${info.updateAsset?.name || ''}${sizeText}\n下载完成后会先校验 SHA-256，校验通过后自动安装并重启，保留现有笔记与模型。确认继续？`,
+    async () => {
+      try {
+        const initSt = await api('update-download', {includePrerelease})
+        renderUpdateStatus(initSt)
+        if (state.updatePollTimer) clearInterval(state.updatePollTimer)
+        state.updatePollTimer = setInterval(async () => {
+          try {
+            const cur = await api('update-status')
+            renderUpdateStatus(cur)
+            if (cur.stage === 'verified' && cur.canApply) {
+              clearInterval(state.updatePollTimer)
+              state.updatePollTimer = null
+              await applyVerifiedUpdateNow()
+            } else if (cur.stage === 'failed' || cur.stage === 'cancelled' || cur.stage === 'idle') {
+              clearInterval(state.updatePollTimer)
+              state.updatePollTimer = null
+              if (cur.stage === 'failed' && cur.message) toast(cur.message, 'error')
+            }
+          } catch {
+            clearInterval(state.updatePollTimer)
+            state.updatePollTimer = null
+          }
+        }, 500)
+      } catch (err) {
+        toast(err, 'error')
+      }
+    },
+  )
+}
+
 async function runUpdateCheck(silent = false) {
   const box = $('updateStatusBox')
   const logBox = $('updateChangelogBox')
+  const applyBtn = $('applyUpdateBtn')
   if (box && !silent) {
     box.hidden = false
     box.textContent = '正在向 GitHub Releases 检查最新版本…'
@@ -5100,9 +5215,19 @@ async function runUpdateCheck(silent = false) {
   try {
     const includePrerelease = Boolean($('prefIncludePrerelease')?.checked || state.preferences.includePrereleaseUpdates)
     const res = await api('update-check', {includePrerelease})
+    state.updateInfo = res
+    if (applyBtn) {
+      const showApply = Boolean(res.hasUpdate && res.canSelfUpdate && res.updateAsset)
+      applyBtn.hidden = !showApply
+      applyBtn.disabled = false
+      if (showApply) applyBtn.textContent = `一键更新至 ${res.latest?.tag || ''} 并重启`
+    }
     if (box) {
       box.hidden = false
       box.replaceChildren(el('span', {text: res.message || '检查完成'}))
+      if (res.hasUpdate && res.selfUpdateHint) {
+        box.append(el('div', {className: 'hint-text mt-6', text: res.selfUpdateHint}))
+      }
       if (res.hasUpdate && res.releasesUrl) {
         box.append(
           document.createTextNode(' '),
@@ -5123,6 +5248,9 @@ async function runUpdateCheck(silent = false) {
       } else {
         logBox.hidden = true
       }
+    }
+    if (res.updateStatus && ['checking', 'downloading', 'verifying', 'verified'].includes(res.updateStatus.stage)) {
+      renderUpdateStatus(res.updateStatus)
     }
     if (silent && res.hasUpdate) {
       toast(res.message, 'info')
