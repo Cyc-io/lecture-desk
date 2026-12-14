@@ -238,6 +238,7 @@ function renderMarkdownSafe(target, markdown, {interactiveCitations = false} = {
     if (citeRe.test(n.data)) nodes.push(n)
     citeRe.lastIndex = 0
   }
+  if (interactiveCitations) renderNoteTimeline(noteTimelineEntries(nodes))
   for (const node of nodes) {
     node.data = withoutTimeCitations(node.data)
     if (!interactiveCitations) continue
@@ -740,17 +741,38 @@ function directSummary(result) {
     : cleanup})
 }
 
+const ignoredVoiceTasks = new Set()
+try {
+  const stored = JSON.parse(localStorage.getItem('ld_ignored_voice_tasks'))
+  if (Array.isArray(stored)) stored.forEach(id => ignoredVoiceTasks.add(id))
+} catch {}
+
+function renderDashboardVoiceWarning(task) {
+  const box = $('dashVoiceWarning')
+  const id = task?.taskId
+  const message = task?.status === 'completed' && task.result?.voiceWarning
+  box.hidden = !id || !message || ignoredVoiceTasks.has(id)
+  if (box.hidden) return
+  if (box.dataset.task !== id || box.dataset.course !== task.course) {
+    box.dataset.task = id
+    box.dataset.course = task.course
+    showVoiceWarning($('dashVoiceMessage'), message, task.mode, task.course)
+  }
+}
+
+function dismissDashboardVoiceWarning() {
+  const box = $('dashVoiceWarning')
+  if (!box.dataset.task) return
+  ignoredVoiceTasks.add(box.dataset.task)
+  box.hidden = true
+  try { localStorage.setItem('ld_ignored_voice_tasks', JSON.stringify([...ignoredVoiceTasks].slice(-100))) } catch {}
+}
+
 function renderOfflineTasks(s) {
   const list = $('offlineTaskList')
   if (!list) return
   const tasks = s.offlineTasks || []
-  const latest = tasks.find(t => t.status === 'completed')
-  const warning = latest?.result?.voiceWarning
-  const box = $('dashVoiceWarning')
-  if (box.dataset.task !== latest?.taskId) {
-    box.dataset.task = latest?.taskId || ''
-    showVoiceWarning(box, warning, latest?.mode, latest?.course)
-  }
+  renderDashboardVoiceWarning(tasks[0])
   const activeCount = tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'paused').length
   $('offlineQueueSummary').textContent = activeCount ? `进行中 ${activeCount} 项 · 共 ${tasks.length} 条` : (tasks.length ? `共 ${tasks.length} 条历史记录` : '当前无离线解析任务')
   list.replaceChildren()
@@ -1111,20 +1133,35 @@ function matchTemplate(name) {
   return 'standard'
 }
 
+function suggestedTemplate(course) {
+  const fallback = state.config?.noteTemplate || 'standard'
+  const configured = state.templates.find(t => t.id === fallback)
+  const custom = configured ? !configured.builtin : !['standard', 'detailed', 'cram', 'cornell', 'math', 'coding', 'pharmacy'].includes(fallback)
+  const match = !course || custom ? 'standard' : matchTemplate(course)
+  return {id: match === 'standard' ? fallback : match, matched: match !== 'standard'}
+}
+
 function updateCourseTemplate(prefix) {
   const course = $(prefix + 'Course').value.trim()
   const select = $(prefix + 'Template')
   const hint = $(prefix + 'Match')
-  if (!select.dataset.manual) {
-    select.value = matchTemplate(course)
-    const label = state.templates.find(t => t.id === select.value)?.name
-    hint.textContent = course && label ? '已按课程名自动匹配：' + label + ' 模板' : ''
-  } else {
+  if (select.dataset.manual) {
     hint.textContent = '已手动选择模板'
+    return
   }
+  const {id, matched} = suggestedTemplate(course)
+  select.value = id
+  const label = state.templates.find(t => t.id === id)?.name
+  hint.textContent = matched && label ? '已按课程名自动匹配：' + label + ' 模板' : ''
   const preset = $(prefix + 'Preset')
-  if (!preset.dataset.manual) {
-    preset.value = ({math: 'math', coding: 'coding', pharmacy: 'biomed'})[select.value] || 'general'
+  if (preset.dataset.manual) return
+  const subject = {math: 'math', coding: 'coding', pharmacy: 'biomed', cram: 'general'}[id]
+  if (matched && subject) {
+    if (preset.dataset.beforeMatch === undefined) preset.dataset.beforeMatch = preset.value
+    preset.value = subject
+  } else if (preset.dataset.beforeMatch !== undefined) {
+    preset.value = preset.dataset.beforeMatch
+    delete preset.dataset.beforeMatch
   }
 }
 
@@ -1163,9 +1200,46 @@ function syncCourseNameFromTab(tabId) {
   })
 }
 
+const timeCitation = /\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OCR)\s+\d{1,3}:\d{2}(?::\d{2})?(?:\s*[·|][^\]\n]+)?\]/
+
+function noteTimelineEntries(nodes) {
+  const entries = new Map()
+  const pattern = new RegExp(timeCitation.source, 'g')
+  for (const node of nodes) {
+    const block = node.parentElement?.closest('p, li, tr, h1, h2, h3, h4, blockquote') || node.parentElement
+    for (const [raw] of node.data.matchAll(pattern)) {
+      const clock = raw.match(/\d{1,3}:\d{2}(?::\d{2})?/)[0]
+      const seconds = clock.split(':').reduce((total, part) => total * 60 + Number(part), 0)
+      if (entries.has(seconds)) continue
+      const text = withoutTimeCitations(block?.textContent || node.data).replace(/\s+/g, ' ').trim()
+      entries.set(seconds, {clock, seconds, block, text: text || '课堂来源'})
+    }
+  }
+  return [...entries.values()].sort((a, b) => a.seconds - b.seconds)
+}
+
+function renderNoteTimeline(entries) {
+  const list = $('noteTimelineList')
+  $('noteTimeline').hidden = !entries.length
+  $('noteTimelineCount').textContent = entries.length
+  list.replaceChildren()
+  for (const entry of entries) {
+    list.append(el('button', {
+      type: 'button', className: 'timeline-link', title: entry.text.slice(0, 180),
+      onClick: () => {
+        if (state.currentSession?.media?.available) seekReaderVideo(entry.seconds)
+        entry.block?.scrollIntoView({behavior: 'smooth', block: 'center'})
+      },
+    }, [
+      el('span', {className: 'chapter-time', text: entry.clock}),
+      el('span', {className: 'timeline-text', text: entry.text.slice(0, 80)}),
+    ]))
+  }
+}
+
 // Hide generated timestamps only in rendered prose. Keep the source Markdown intact.
 function withoutTimeCitations(text) {
-  const marker = /\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OCR)\s+\d{1,3}:\d{2}(?::\d{2})?(?:\s*[·|][^\]\n]+)?\]/
+  const marker = timeCitation
   const run = new RegExp(String.raw`[ \t]*${marker.source}(?:[ \t]*[、,，;；]?[ \t]*${marker.source})*`, 'g')
   return text.replace(run, '')
 }
@@ -1413,7 +1487,7 @@ function renderLibraryList() {
       }))
       actions.push(el('button', {
         className: 'btn-ghost btn-sm',
-        text: '元信息',
+        text: '改名 / 课程信息',
         onClick: () => openMetadataModal(item),
       }))
       actions.push(el('button', {
@@ -1611,6 +1685,48 @@ async function openSessionInEditor(sessionId) {
   } catch (err) { toast(err, 'error') }
 }
 
+function setReaderLayout(toc, inspector, persist = true) {
+  $('readerTocPanel').hidden = !toc
+  $('readerInspector').hidden = !inspector
+  for (const [id, visible, label] of [
+    ['toggleReaderToc', toc, '目录'],
+    ['toggleReaderInspector', inspector, '资料栏'],
+  ]) {
+    $(id).textContent = (visible ? '收起' : '展开') + label
+    $(id).setAttribute('aria-expanded', String(visible))
+  }
+  $('toggleReaderFocus').textContent = toc || inspector ? '只看笔记' : '展开两侧'
+  if (persist) {
+    try { localStorage.setItem('ld_reader_layout', JSON.stringify({toc, inspector})) } catch {}
+  }
+}
+
+function bindReaderLayout() {
+  const timeline = $('noteTimeline')
+  try { timeline.open = localStorage.getItem('ld_note_timeline') !== 'closed' } catch {}
+  timeline.addEventListener('toggle', () => {
+    try { localStorage.setItem('ld_note_timeline', timeline.open ? 'open' : 'closed') } catch {}
+  })
+  let saved
+  try { saved = JSON.parse(localStorage.getItem('ld_reader_layout')) } catch {}
+  const narrow = window.matchMedia('(max-width: 1180px)')
+  const restore = () => setReaderLayout(saved?.toc ?? !narrow.matches, saved?.inspector ?? true, false)
+  restore()
+  narrow.addEventListener('change', restore)
+  function choose(toc, inspector) {
+    saved = {toc, inspector}
+    setReaderLayout(toc, inspector)
+  }
+  $('toggleReaderToc').addEventListener('click', () =>
+    choose($('readerTocPanel').hidden, !$('readerInspector').hidden))
+  $('toggleReaderInspector').addEventListener('click', () =>
+    choose(!$('readerTocPanel').hidden, $('readerInspector').hidden))
+  $('toggleReaderFocus').addEventListener('click', () => {
+    const expand = $('readerTocPanel').hidden && $('readerInspector').hidden
+    choose(expand, expand)
+  })
+}
+
 function renderReader(options = {}) {
   const s = state.currentSession
   if (!s) {
@@ -1734,6 +1850,7 @@ function renderReader(options = {}) {
       })
     }
   } else {
+    renderNoteTimeline([])
     prose.replaceChildren(
       el('h2', {text: '尚未生成 AI 复习笔记'}),
       el('p', {
@@ -2148,6 +2265,8 @@ function renderReaderEmphasis(s) {
 }
 
 function activateInspectorTab(name) {
+  // Reveal linked search results without changing the saved layout.
+  if ($('readerInspector').hidden) setReaderLayout(!$('readerTocPanel').hidden, true, false)
   for (const b of qsa('#inspectorTabs .tab-btn')) b.classList.toggle('active', b.dataset.itab === name)
   for (const p of qsa('.inspector-pane')) p.classList.toggle('active', p.id === 'ipane-' + name)
 }
@@ -2795,7 +2914,7 @@ function openGenerateModal(session) {
     media: session.media || null,
   }
   $('genModalCourseInfo').textContent = `课程：《${session.course}》 · 时长 ${formatDuration(session.duration)}`
-  $('genTemplate').value = session.note?.intelligence?.template_id || session.templateId || matchTemplate(session.course || '')
+  $('genTemplate').value = session.note?.intelligence?.template_id || session.templateId || suggestedTemplate(session.course).id
   $('genStrategy').value = state.config.chunkStrategy || 'hybrid'
   $('genRequirements').value = state.config.noteRequirements || ''
   $('genForceRefresh').checked = false
@@ -2837,6 +2956,8 @@ function openGenerateModal(session) {
 
 function openMetadataModal(item) {
   state.metaTargetSid = item.session_id
+  $('metaError').hidden = true
+  $('metaCourse').defaultValue = $('metaCourse').value = item.course || ''
   $('metaSemester').value = item.semester || ''
   $('metaTeacher').value = item.teacher || ''
   $('metaWeek').value = item.week || ''
@@ -2844,6 +2965,8 @@ function openMetadataModal(item) {
   $('metaTags').value = (item.tags || []).join(', ')
   $('metaFavorite').checked = Boolean(item.favorite)
   $('modalMetadata').showModal()
+  $('metaCourse').focus()
+  $('metaCourse').select()
 }
 
 function openConflictModal(sessionId, conflict) {
@@ -2928,6 +3051,7 @@ function applyInitPayload(data) {
 
   applyTheme(state.preferences.theme || 'system')
   populateTemplateSelects()
+  for (const prefix of ['off', 'dash', 'task']) updateCourseTemplate(prefix)
   updateTopSecurityIndicators()
   updatePrivacyHints()
   updateOfflineModeUI()
@@ -3530,7 +3654,7 @@ function bindEvents() {
         sessionId: s.session_id,
         course: s.course,
         mode: 'full_multimedia',
-        templateId: s.note?.intelligence?.template_id || s.templateId || matchTemplate(s.course),
+        templateId: s.note?.intelligence?.template_id || s.templateId || suggestedTemplate(s.course).id,
         ...destinationPayload(),
       })
       toast(`已发起增量重算：《${s.course}》（将自动复用已有有效缓存）`, 'success')
@@ -3823,6 +3947,8 @@ function bindEvents() {
 
   // Reader events
   $('readerPickLibBtn').addEventListener('click', () => navigate('library'))
+  $('dismissDashVoice').addEventListener('click', dismissDashboardVoiceWarning)
+  bindReaderLayout()
   $('readerBackBtn').addEventListener('click', () => navigate('library'))
   $('readerFavBtn').addEventListener('click', async () => {
     if (!state.currentSession) return
@@ -3833,7 +3959,9 @@ function bindEvents() {
       refreshLibrary().catch(() => {})
     } catch (err) { toast(err, 'error') }
   })
-  $('readerEditMetaBtn').addEventListener('click', () => state.currentSession && openMetadataModal(state.currentSession))
+  for (const id of ['readerEditMetaBtn', 'editorRenameBtn']) {
+    $(id).addEventListener('click', () => state.currentSession && openMetadataModal(state.currentSession))
+  }
   $('readerGenerateBtn').addEventListener('click', () => state.currentSession && openGenerateModal(state.currentSession))
   for (const btn of qsa('#inspectorTabs .tab-btn')) {
     btn.addEventListener('click', () => activateInspectorTab(btn.dataset.itab))
@@ -4190,8 +4318,18 @@ function bindEvents() {
     if (!state.metaTargetSid) return
     try {
       const tags = $('metaTags').value.split(/[,，;；]/).map(s => s.trim()).filter(Boolean)
-      await api('library/metadata', {
-        sessionId: state.metaTargetSid,
+      const sid = state.metaTargetSid
+      const course = $('metaCourse').value.trim()
+      if (!course || course.includes('/')) {
+        $('metaCourse').setCustomValidity('请填写课程名称，不能包含斜线 /')
+        $('metaCourse').reportValidity()
+        $('metaCourse').setCustomValidity('')
+        return
+      }
+      const renamed = course !== $('metaCourse').defaultValue
+      const updated = await api('library/metadata', {
+        sessionId: sid,
+        ...(renamed ? {course} : {}),
         semester: $('metaSemester').value.trim() || null,
         teacher: $('metaTeacher').value.trim() || null,
         week: $('metaWeek').value.trim() || null,
@@ -4200,13 +4338,22 @@ function bindEvents() {
         favorite: $('metaFavorite').checked,
       })
       $('modalMetadata').close()
-      toast('课程元信息已更新', 'success')
-      await refreshLibrary()
-      if (state.currentSession?.session_id === state.metaTargetSid) {
-        await openSessionData(state.metaTargetSid)
+      toast(renamed ? '课程已改名' : '课程信息已更新', 'success')
+      if (state.currentSession?.session_id === sid) {
+        // Keep local editor drafts and playback position intact.
+        for (const key of ['course', 'semester', 'teacher', 'week', 'section', 'tags', 'favorite']) {
+          state.currentSession[key] = updated[key]
+        }
+        $('editorCourseTitle').textContent = updated.course
         if (state.view === 'reader') renderReader()
       }
-    } catch (err) { toast(err, 'error') }
+      await refreshLibrary()
+      if (!$('libSearchResultsPanel').hidden) await runFullTextSearch()
+    } catch (err) {
+      if (!$('modalMetadata').open) return toast(err, 'error')
+      $('metaError').textContent = err.message
+      $('metaError').hidden = false
+    }
   })
 
   // Conflict modal handlers
@@ -4719,6 +4866,7 @@ async function boot() {
       if (!sel) continue
       sel.replaceChildren()
       for (const [id, label] of Object.entries(data.presets || {})) sel.add(new Option(label, id))
+      if (selId !== 'screenPreset' && selId !== 'importPreset') sel.value = 'general'
     }
     setDashboardEntry('cloud_offline')
     updateOfflineModeUI()

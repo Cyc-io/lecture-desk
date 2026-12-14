@@ -841,6 +841,17 @@ class TaskCoordinator:
         pub["keepVideo"] = params.get("keepVideo", True)
         return pub
 
+    def sync_course_name(self, session_id: str, course: str) -> None:
+        """Keep retries from restoring a stale course title."""
+        with self._lock:
+            for task in (*self._offline_tasks.values(), *self._gen_tasks.values()):
+                if task.get("sessionId") == session_id:
+                    task["course"] = course
+                    for key in ("params", "result"):
+                        if isinstance(task.get(key), dict) and "course" in task[key]:
+                            task[key]["course"] = course
+        self._persist_queue()
+
     def list_offline_tasks(self) -> list[dict[str, Any]]:
         with self._lock:
             return [self._public_offline_task(t) for t in reversed(list(self._offline_tasks.values()))]

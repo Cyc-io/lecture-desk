@@ -167,6 +167,12 @@ class FingerprintIndex:
         existing = []
         for item in entries:
             sid = item.get("sessionId", "")
-            if sid and (Path(notes_root) / sid / "session.json").is_file():
-                existing.append(dict(item))
+            path = Path(notes_root) / sid / "session.json"
+            if sid and path.is_file():
+                try:
+                    session = read(path)
+                except (ValueError, OSError):
+                    continue
+                if isinstance(session, dict):
+                    existing.append(dict(item, course=session.get("course") or item.get("course")))
         return existing

@@ -267,8 +267,12 @@ class UnifiedIntegrationTests(unittest.TestCase):
         self.assertNotIn("directory", detail)
         self.assertEqual(detail["referenceText"], "补充课件：苯二氮卓类构效关系")
 
-        meta = api("library/metadata", sessionId=sid, teacher="李教授", semester="2026秋",
+        for invalid in (" ", "a/b", "https://example.org", "token=example", "课" * 101):
+            api("library/metadata", expected=400, sessionId=sid, course=invalid)
+        meta = api("library/metadata", sessionId=sid, course="药化复习", teacher="李教授", semester="2026秋",
                    week="第6周", section="3-4节", tags=["期末重点", "药化"], favorite=True)
+        self.assertEqual(meta["course"], "药化复习")
+        self.assertEqual(api("library/session", sessionId=sid)["course"], "药化复习")
         self.assertEqual(meta["teacher"], "李教授")
         self.assertTrue(meta["favorite"])
 
@@ -297,7 +301,7 @@ class UnifiedIntegrationTests(unittest.TestCase):
         self.assertEqual(dl_md.status_code, 200)
         self.assertTrue(dl_md.content[:2] == b"PK")
 
-        course_exp = api("library/export", format="markdown_course", course="药物化学与分析", zip=True)
+        course_exp = api("library/export", format="markdown_course", course="药化复习", zip=True)
         self.assertEqual(client.get(course_exp["downloadUrl"]).status_code, 200)
 
         docx_exp = api("library/export", format="docx", sessionId=sid)

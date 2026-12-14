@@ -560,9 +560,15 @@ class OfflinePipelineTests(unittest.TestCase):
                 self.assertEqual(len(ocr_calls), ocr_before)
                 self.assertEqual(len(note_calls), 2)
 
-                # 4. Duplicate fingerprint detection on re-probe
+                # 4. Duplicate detection and retries must use the renamed course.
+                new_name = "药理学 · 第八讲"
+                renamed = client.post("/api/library/metadata", json={"sessionId": sid, "course": new_name})
+                self.assertEqual(renamed.status_code, 200, renamed.text)
+                self.assertEqual(server.coordinator._offline_tasks[task1["taskId"]]["params"]["course"], new_name)
+                tasks = server.coordinator.list_offline_tasks()
+                self.assertTrue(all(t["course"] == new_name for t in tasks if t["sessionId"] == sid))
                 probe_res = client.post("/api/offline-probe-local", json={"path": str(mp4)}).json()
-                self.assertTrue(any(d["sessionId"] == sid for d in probe_res["duplicates"]))
+                self.assertTrue(any(d["sessionId"] == sid and d["course"] == new_name for d in probe_res["duplicates"]))
 
                 # 5. Local Media Player HTTP 206 Range streaming & security allowlist
                 r_range = client.get(f"/api/media/{sid}", headers={"Range": "bytes=0-1023"})

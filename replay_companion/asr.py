@@ -59,8 +59,8 @@ def sensevoice_specs(folder: Path, *, replace_existing: bool = False) -> list[Do
             name=name,
             destination=folder / name,
             sources=(
-                f"https://huggingface.co/{REPO}/{name}",
                 f"https://hf-mirror.com/{REPO}/{name}",
+                f"https://huggingface.co/{REPO}/{name}",
             ),
             sha256=digest,
             expected_size=size,

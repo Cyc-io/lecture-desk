@@ -583,11 +583,16 @@ class Library:
         return item
 
     def update_metadata(self, session_id: str, **changes: Any) -> dict[str, Any]:
-        allowed = {"semester", "teacher", "week", "section", "tags", "favorite"}
+        allowed = {"course", "semester", "teacher", "week", "section", "tags", "favorite"}
         unknown = set(changes) - allowed
         if unknown or not changes:
             raise ValueError(f"仅支持更新 {', '.join(sorted(allowed))}")
-        self._session_directory(session_id)
+        directory = self._session_directory(session_id)
+        if "course" in changes:
+            name = changes["course"]
+            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100 or "/" in name:
+                raise LibraryError("请填写课程名（最多 100 字，不含斜线）")
+            changes["course"] = name.strip()
         assignments: list[str] = []
         values: list[Any] = []
         normalized_tags: list[str] | None = None
@@ -611,7 +616,8 @@ class Library:
             exists = connection.execute("SELECT managed_fields FROM sessions WHERE session_id=?", (session_id,)).fetchone()
             if not exists:
                 raise SessionNotFound("未找到本地课程资料")
-            fields = sorted(set(json.loads(exists[0])).union(changes))
+            # The course name lives in session.json, unlike library-only fields.
+            fields = sorted(set(json.loads(exists[0])).union(changes) - {"course"})
             values.extend([json.dumps(fields), _now(), session_id])
             connection.execute(f"UPDATE sessions SET {', '.join(assignments)}, updated_at=? WHERE session_id=?", values)
             if normalized_tags is not None:
@@ -621,9 +627,18 @@ class Library:
                     [(session_id, tag, tag.casefold()) for tag in normalized_tags],
                 )
             row = connection.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
-            record = self._load_record(self._session_directory(session_id))
+            record = self._load_record(directory)
             self._apply_managed(record, row)
+            rename = "course" in changes and changes["course"] != record["course"]
+            if rename:
+                record["course"] = record["session"]["course"] = changes["course"]
             self._replace_search_docs(connection, record, self._tags_for(connection, session_id))
+            if rename:
+                if self._signature(directory) != record["signature"]:
+                    raise LibraryError("课程资料已变化，请刷新后重试")
+                self._atomic_write_json(directory / "session.json", record["session"])
+                signature = self._signature(directory) if row["file_signature"] == record["signature"] else ""
+                connection.execute("UPDATE sessions SET file_signature=? WHERE session_id=?", (signature, session_id))
         return self.get_session(session_id)
 
     @staticmethod

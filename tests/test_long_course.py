@@ -1,10 +1,13 @@
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 import wave
 from pathlib import Path
 
+from replay_companion.browser import BrowserManager
 from replay_companion.errors import friendly_error
 from replay_companion.health import HealthMonitor
 from replay_companion.intelligence.templates import default_registry
@@ -12,6 +15,40 @@ from replay_companion.voice import quiet_pcm, sparse_speech
 
 
 class LongCourseTests(unittest.TestCase):
+    def test_tabs_return_cached_hint_during_slow_dns_timeout(self):
+        started, release, returned = threading.Event(), threading.Event(), threading.Event()
+        browser = BrowserManager(Path("unused"))
+        browser.proxy_cache = (float("-inf"), "cached")
+        results = []
+
+        def slow_dns(*args):
+            started.set()
+            release.wait(5)
+            raise TimeoutError("slow DNS")
+
+        def poll():
+            results.extend(browser.tabs() for _ in range(2))
+            returned.set()
+
+        with patch.object(browser, "_alive", return_value=False), patch(
+            "replay_companion.browser.socket.getaddrinfo", side_effect=slow_dns
+        ) as dns:
+            thread = threading.Thread(target=poll)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(1))
+                self.assertTrue(returned.wait(1), "tabs waited for DNS")
+                self.assertFalse(browser.lock.locked())
+                self.assertEqual([r["proxyHint"] for r in results], ["cached", "cached"])
+                dns.assert_called_once()
+            finally:
+                release.set()
+                thread.join(2)
+                if browser._proxy_worker:
+                    browser._proxy_worker.join(2)
+            self.assertEqual(browser.tabs()["proxyHint"], "")
+            dns.assert_called_once()
+
     def test_pcm_and_sparse_transcript(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.wav"

@@ -83,6 +83,38 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(self.lib.search("随机变量", tags=["期末", "课堂"]))
         self.assertFalse(self.lib.search("随机变量", start="2026-12-11"))
 
+    def test_rename_survives_rebuild_without_touching_note_or_other_sessions(self):
+        other = self.root / OTHER
+        other.mkdir()
+        write(other / "session.json", dict(self.meta, sessionId=OTHER))
+        self.lib.scan()
+        before = (self.folder / "note.json").read_bytes()
+        versions = self.lib.list_versions(SID)
+        result = self.lib.update_metadata(SID, course="  高等数学 · 极限  ", teacher="张老师")
+        self.assertEqual(result["course"], "高等数学 · 极限")
+        self.assertEqual(result["teacher"], "张老师")
+        self.assertEqual(result["note_revision"], self.rev)
+        self.assertEqual(self.lib.list_versions(SID), versions)
+        self.assertEqual((self.folder / "note.json").read_bytes(), before)
+        self.assertEqual((self.folder / "audio-001.wav").read_bytes(), b"fixture")
+        self.assertEqual(json.loads((self.folder / "session.json").read_text("utf-8")),
+                         dict(self.meta, course="高等数学 · 极限"))
+        self.assertEqual([x["sessionId"] for x in self.lib.search("概率论", fields=["course"])], [OTHER])
+        self.assertEqual(self.lib.search("极限", fields=["course"])[0]["sessionId"], SID)
+        self.lib.rebuild_index()
+        self.assertEqual(self.lib.get_session(SID)["course"], "高等数学 · 极限")
+
+    def test_rename_validation_and_rollback(self):
+        for name in (None, "  ", "a/b", "长" * 101):
+            with self.assertRaises(LibraryError):
+                self.lib.update_metadata(SID, course=name)
+        with patch.object(self.lib, "_atomic_write_json", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.lib.update_metadata(SID, course="高数", teacher="张老师")
+        self.assertEqual(self.lib.get_session(SID)["course"], "概率论")
+        self.assertEqual(self.lib.get_session(SID)["teacher"], "陈老师")
+        self.assertFalse(self.lib.search("高数", fields=["course"]))
+
     def test_metadata_survives_edit_and_scan(self):
         self.lib.update_metadata(SID, teacher="周老师", tags=["复习", "Review", "review"],
                                  week=3, section=2, semester="秋季", favorite=True)

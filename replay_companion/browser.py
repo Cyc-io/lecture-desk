@@ -164,15 +164,27 @@ class BrowserManager:
         self.proc = None
         self.loading_since = {}
         self.retried = set()
-        self.proxy_cache = (0.0, "")
+        self.proxy_cache = (float("-inf"), "")
+        self._proxy_lock = threading.Lock()
+        self._proxy_worker = None
 
-    def _proxy_hint(self):
-        now = time.monotonic()
-        if now - self.proxy_cache[0] >= 5:
+    def _refresh_proxy_hint(self):
+        # A slow resolver must never hold the browser lock or spawn overlapping probes.
+        with self._proxy_lock:
+            if time.monotonic() - self.proxy_cache[0] < 5:
+                return
+            if self._proxy_worker is not None and self._proxy_worker.is_alive():
+                return
+            self._proxy_worker = threading.Thread(target=self._probe_proxy, daemon=True)
+            self._proxy_worker.start()
+
+    def _probe_proxy(self):
+        try:
             hint = ("检测到虚拟网卡代理（如 FlClash TUN / Fake-IP · 198.18.x.x）仍在接管校园网："
                     "请在 FlClash 中关闭「虚拟网卡 / TUN」，或在规则中将 *.cpu.edu.cn 与 192.168.0.0/16 设为直连（DIRECT）。") if fake_ip_hijacked() else ""
-            self.proxy_cache = (now, hint)
-        return self.proxy_cache[1]
+        except (ValueError, IndexError):
+            hint = ""
+        self.proxy_cache = (time.monotonic(), hint)
 
     def _alive(self):
         # Chromium writes both a port and a per-instance browser ID for port 0.
@@ -249,6 +261,7 @@ class BrowserManager:
         return [item for item in res.json() if item.get("type") == "page" and item.get("webSocketDebuggerUrl")]
 
     def open(self, url=""):
+        self._refresh_proxy_hint()
         url = (url or "").strip()
         if url:
             parsed = urlsplit(url)
@@ -309,15 +322,16 @@ class BrowserManager:
             if selected is None:
                 portal = self._portal(pages)
                 return dict(running=True, tabs=sorted(tabs, key=lambda t: -t["rank"]),
-                            portal=portal, proxyHint=self._proxy_hint())
+                            portal=portal, proxyHint=self.proxy_cache[1])
         except (httpx.HTTPError, ValueError, KeyError):
             raise Problem("无法读取浏览器标签页，请重新打开云课堂") from None
         raise Problem("课程页已关闭或需要重新登录，请重新选课")
 
     def tabs(self):
+        self._refresh_proxy_hint()
         with self.lock:
             return (self._tabs_unlocked() if self._alive()
-                    else dict(running=False, tabs=[], portal=None, proxyHint=self._proxy_hint()))
+                    else dict(running=False, tabs=[], portal=None, proxyHint=self.proxy_cache[1]))
 
     def resolve(self, tab_id):
         with self.lock:

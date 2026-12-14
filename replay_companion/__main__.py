@@ -34,7 +34,7 @@ from .courseware import (
 )
 from .diagnostics import DiagnosticReportExporter, EnvironmentDoctor
 from .diagnostics.report import ReportExportError
-from .engine import Engine, NoteConflictProblem, read, save
+from .engine import Engine, NoteConflictProblem, course_name, read, save
 from .errors import CAMPUS_HINT
 from .errors import friendly_error, friendly_port_error
 from .exporters import (
@@ -832,11 +832,17 @@ def make_server(home, port):
 
         if action == "library/metadata":
             sid = data["sessionId"]
-            allowed = ("semester", "teacher", "week", "section", "tags", "favorite")
+            allowed = ("course", "semester", "teacher", "week", "section", "tags", "favorite")
             changes = {k: data[k] for k in allowed if k in data}
             if not changes:
                 raise Problem("请至少提供一个需要更新的元数据字段")
+            if "course" in changes:
+                changes["course"] = course_name(changes["course"])
+                if sid in engine._active_session_ids() or (engine._active_gen and engine._active_gen["sessionId"] == sid):
+                    raise Problem("该课程正在录制、解析或生成笔记，请在任务结束后改名")
             updated = library.update_metadata(sid, **changes)
+            if "course" in changes:
+                coordinator.sync_course_name(sid, updated["course"])
             return _sanitize_library_item(updated)
 
         if action == "library/search":

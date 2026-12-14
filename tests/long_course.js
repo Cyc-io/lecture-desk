@@ -22,6 +22,15 @@ const ctx = {
 }
 const app = fs.readFileSync('web/app.js', 'utf8')
 vm.runInNewContext(app.replace(/\nboot\(\)\s*$/, ''), ctx)
+get('modalMetadata').showModal = () => {}
+get('metaCourse').focus = () => {}
+get('metaCourse').select = () => {}
+ctx.openMetadataModal({session_id: 'one', course: '药理学'})
+assert.equal(get('metaCourse').value, '药理学')
+get('metaCourse').value = '未保存的修改'
+ctx.openMetadataModal({session_id: 'two', course: '高数'})
+assert.equal(get('metaCourse').value, '高数')
+assert.equal(get('metaCourse').defaultValue, '高数')
 assert.equal(ctx.cleanCourseName('教学中心 - 药理学 - 课堂实录'), '药理学')
 assert.equal(ctx.cleanCourseName('播放器 | 高数 - 在线学习'), '高数')
 assert.equal(ctx.cleanCourseName('D:\\课\\2026-12-12_08-30-00_有机化学_1080p_merged.mp4', true), '有机化学')
@@ -82,3 +91,90 @@ for (const interactiveCitations of [true, false]) {
 }
 assert.equal(ctx.withoutTimeCitations('实验在 10:06 开始 [视频 01:10:06]。'), '实验在 10:06 开始。')
 assert.equal(ctx.withoutTimeCitations('参见 [PPT 第 3 页 · frame:003]'), '参见 [PPT 第 3 页 · frame:003]')
+
+// The two reader panels can be collapsed independently without rebuilding the note.
+let layout
+ctx.localStorage = {getItem: () => layout, setItem: (_, value) => { layout = value }}
+ctx.window.matchMedia = () => ({matches: false, addEventListener() {}})
+ctx.bindReaderLayout()
+assert.equal(get('readerTocPanel').hidden, false)
+get('toggleReaderToc').click()
+assert.equal(get('readerTocPanel').hidden, true)
+assert.equal(get('readerInspector').hidden, false)
+get('toggleReaderInspector').click()
+assert.equal(get('readerInspector').hidden, true)
+assert.equal(get('toggleReaderFocus').textContent, '展开两侧')
+ctx.bindReaderLayout()
+assert.equal(get('toggleReaderToc')['aria-expanded'], 'false')
+assert.equal(get('toggleReaderInspector')['aria-expanded'], 'false')
+get('toggleReaderFocus').click()
+assert.equal(get('readerTocPanel').hidden, false)
+assert.equal(get('readerInspector').hidden, false)
+get('toggleReaderInspector').click()
+assert.equal(get('readerTocPanel').hidden, false)
+assert.equal(get('readerInspector').hidden, true)
+get('toggleReaderFocus').click()
+assert.equal(get('readerTocPanel').hidden, true)
+assert.equal(get('readerInspector').hidden, true)
+ctx.document.querySelectorAll = () => []
+ctx.activateInspectorTab('transcript')
+assert.equal(get('readerInspector').hidden, false)
+assert.equal(JSON.parse(layout).inspector, false)
+
+// Respect a configured default and restore the prior preset after a keyword match.
+vm.runInNewContext("state.config = {noteTemplate:'cornell'}; state.templates = [{id:'cornell',builtin:true},{id:'math',builtin:true,name:'数理推导'},{id:'my-notes',builtin:false}]", ctx)
+get('dashPreset').value = 'biomed'
+for (const title of ['', '大学英语']) {
+  ctx.prefill('dash', title)
+  assert.equal(get('dashTemplate').value, 'cornell')
+  assert.equal(get('dashPreset').value, 'biomed')
+  assert.equal(get('dashMatch').textContent, '')
+}
+ctx.prefill('dash', '高数')
+assert.equal(get('dashTemplate').value, 'math')
+assert.equal(get('dashPreset').value, 'math')
+ctx.prefill('dash', '大学英语')
+assert.equal(get('dashTemplate').value, 'cornell')
+assert.equal(get('dashPreset').value, 'biomed')
+vm.runInNewContext("state.config.noteTemplate = 'my-notes'", ctx)
+for (const title of ['高数', '', '音乐', 'Python']) {
+  ctx.prefill('dash', title)
+  assert.equal(get('dashTemplate').value, 'my-notes')
+  assert.equal(get('dashPreset').value, 'biomed')
+  assert.equal(get('dashMatch').textContent, '')
+}
+
+const savedPrefs = new Map()
+ctx.localStorage = {getItem: k => savedPrefs.get(k) ?? null, setItem: (k, v) => savedPrefs.set(k, v)}
+const silentTask = {taskId: 'first', course: '高数', status: 'completed', mode: 'fast_text', result: {voiceWarning: '静音'}}
+ctx.renderDashboardVoiceWarning(silentTask)
+assert.equal(get('dashVoiceWarning').hidden, false)
+ctx.dismissDashboardVoiceWarning()
+ctx.renderDashboardVoiceWarning(silentTask)
+assert.equal(get('dashVoiceWarning').hidden, true)
+assert.deepEqual(JSON.parse(savedPrefs.get('ld_ignored_voice_tasks')), ['first'])
+ctx.renderDashboardVoiceWarning({...silentTask, taskId: 'second'})
+assert.equal(get('dashVoiceWarning').hidden, false)
+ctx.renderDashboardVoiceWarning({taskId: 'third', status: 'running'})
+assert.equal(get('dashVoiceWarning').hidden, true)
+ctx.showVoiceWarning(get('readerVoiceWarning'), '静音', 'fast_text')
+assert.equal(get('readerVoiceWarning').hidden, false)
+assert.equal(get('readerVoiceWarning').children[1].textContent, '切换到完整图文模式')
+
+let jumped = false
+const block = {textContent: '向量的基 [课堂 02:15 · transcript:0010]', scrollIntoView() { jumped = true }}
+const entries = ctx.noteTimelineEntries([
+  {data: '复习 [视频 01:00:01]'},
+  {data: block.textContent, parentElement: {closest: () => block}},
+  {data: '重复 [课堂 02:15 · transcript:0010]'},
+])
+assert.deepEqual(Array.from(entries, item => item.seconds), [135, 3601])
+assert.equal(entries[0].text, '向量的基')
+ctx.renderNoteTimeline(entries)
+get('noteTimelineList').children[0].click()
+assert.equal(jumped, true)
+get('noteTimeline').open = false
+get('noteTimeline').toggle()
+assert.equal(savedPrefs.get('ld_note_timeline'), 'closed')
+ctx.renderNoteTimeline([])
+assert.equal(get('noteTimeline').hidden, true)

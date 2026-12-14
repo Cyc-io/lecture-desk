@@ -245,7 +245,12 @@
             <button class="seg-btn" data-entry="realtime" id="entryRealtimeBtn">实时录制</button>
           </div>
 
-          <div id="dashVoiceWarning" class="notice-yellow" role="status" hidden></div>
+          <div id="dashVoiceWarning" class="notice-yellow" role="status" hidden>
+            <div id="dashVoiceMessage"></div>
+            <button id="dismissDashVoice" type="button" class="icon-btn" aria-label="关闭本次静音提醒" title="不再显示本次提醒">
+              <svg class="icon"><use href="#ic-close"/></svg>
+            </button>
+          </div>
           <div id="campusNotice" class="notice-yellow">提示：获取学校云课堂视频需在<strong>校园网（或已连接学校 VPN）</strong>环境下进行；校外网络或手机热点可能导致页面无法访问或视频获取失败。</div>
           <!-- Streamlined Offline Processing Composer (Default View) -->
           <div class="panel mt-16" id="offlineComposerPanel">
@@ -813,7 +818,7 @@
                   <span>视频联动</span>
                 </button>
                 <button class="btn-secondary btn-sm" id="readerReprocessBtn" title="使用缓存复用重新处理（修改模板/区间/OCR）">增量重算</button>
-                <button class="btn-secondary btn-sm" id="readerEditMetaBtn">元信息</button>
+                <button class="btn-secondary btn-sm" id="readerEditMetaBtn">改名 / 课程信息</button>
                 <button class="btn-primary btn-sm" id="readerGenerateBtn">
                   <svg class="icon"><use href="#ic-spark"/></svg>
                   <span>生成笔记</span>
@@ -859,9 +864,18 @@
             <div class="intel-bar" id="readerIntelBar" hidden></div>
             <div class="conflict-bar" id="readerConflictBar" hidden></div>
 
+            <div class="reader-layout-controls" role="group" aria-label="阅读布局">
+              <button type="button" class="btn-ghost btn-sm" id="toggleReaderToc" aria-controls="readerTocPanel" aria-expanded="true">收起目录</button>
+              <button type="button" class="btn-secondary btn-sm" id="toggleReaderFocus" aria-controls="readerTocPanel readerInspector">只看笔记</button>
+              <button type="button" class="btn-ghost btn-sm" id="toggleReaderInspector" aria-controls="readerInspector" aria-expanded="true">收起资料栏</button>
+            </div>
             <div class="reader-grid">
               <!-- TOC & Chapters Sidebar -->
               <aside class="reader-toc panel" id="readerTocPanel">
+                <details id="noteTimeline" class="note-timeline" open hidden>
+                  <summary>笔记时间线 <span id="noteTimelineCount" class="hint-inline"></span></summary>
+                  <nav id="noteTimelineList" aria-label="笔记时间线"></nav>
+                </details>
                 <div class="chapters-box" id="readerChaptersSection">
                   <div class="chapters-head">
                     <div class="subhead">课程章节</div>
@@ -943,6 +957,7 @@
             <div class="panel editor-topbar">
               <div class="inline-gap">
                 <strong id="editorCourseTitle">课程名称</strong>
+                <button class="btn-ghost btn-sm" id="editorRenameBtn" type="button">改名</button>
                 <span class="badge" id="editorVersionBadge">v0</span>
                 <span class="hint-inline" id="editorDirtyLabel">已同步</span>
               </div>
@@ -1500,11 +1515,17 @@
   <dialog id="modalMetadata" class="modal">
     <form id="metadataForm" method="dialog">
       <div class="modal-head">
-        <h3>编辑课程元信息</h3>
+        <h3>编辑课程信息</h3>
         <button type="button" class="icon-btn" data-close-modal="modalMetadata"><svg class="icon"><use href="#ic-close"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="form-grid">
+          <div class="field span-2">
+            <label for="metaCourse">课程名称</label>
+            <input id="metaCourse" required maxlength="100" placeholder="请输入课程名称" aria-describedby="metaCourseHint">
+            <small class="hint-text" id="metaCourseHint">只修改本节课程的名称，保留原文件、笔记和版本记录。</small>
+          </div>
+          <div id="metaError" class="notice-yellow span-2" role="alert" hidden></div>
           <div class="field"><label for="metaSemester">学期</label><input id="metaSemester" placeholder="例如：2026 秋"></div>
           <div class="field"><label for="metaTeacher">授课教师</label><input id="metaTeacher" placeholder="例如：张教授"></div>
           <div class="field"><label for="metaWeek">周次</label><input id="metaWeek" placeholder="例如：第 6 周"></div>
@@ -1515,7 +1536,7 @@
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-ghost" data-close-modal="modalMetadata">取消</button>
-        <button type="submit" class="btn-primary">保存元信息</button>
+        <button type="submit" class="btn-primary">保存修改</button>
       </div>
     </form>
   </dialog>
