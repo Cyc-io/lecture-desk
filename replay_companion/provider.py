@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .errors import friendly_http_error
+from .schedule import normalize_weekly_schedule
 from .security.api_keys import (
     ApiKeyStore,
     ApiKeyStoreError,
@@ -46,6 +47,7 @@ DEFAULTS: dict[str, Any] = dict(
     noteRequirements="",
     notePrices={},
     chunkStrategy="hybrid",
+    weeklySchedule=[],
 )
 
 
@@ -160,6 +162,11 @@ def configure(previous, fields):
     raw_astra = fields.get("astraDirectVideo", previous.get("astraDirectVideo", False))
     if not isinstance(raw_astra, bool):
         raise Problem("GPT-6.3 Astra 直接从视频生成笔记配置格式错误")
+    raw_schedule = fields.get("weeklySchedule", previous.get("weeklySchedule", []))
+    try:
+        weekly_schedule = normalize_weekly_schedule(raw_schedule)
+    except ValueError as exc:
+        raise Problem(str(exc)) from None
     return dict(
         baseURL=url,
         apiKey=key,
@@ -171,6 +178,7 @@ def configure(previous, fields):
         noteRequirements=requirements.strip(),
         notePrices=prices,
         chunkStrategy=strategy,
+        weeklySchedule=weekly_schedule,
     )
 
 

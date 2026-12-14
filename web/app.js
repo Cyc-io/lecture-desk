@@ -99,6 +99,9 @@ const state = {
   readerVideoOpen: false,
   readerVideoSplit: false,
   lastSavedPosAt: 0,
+  cloudCatalog: null,
+  selectedCatalogIndexes: new Set(),
+  matchedLessonMeta: null,
 }
 
 // ------------------------------------------------------------------
@@ -906,6 +909,8 @@ function setDashboardEntry(entry) {
   $('offCloudSourceBar').hidden = entry !== 'cloud_offline'
   $('offLocalSourceBar').hidden = entry !== 'local_mp4'
   $('offBrowserOpenBtn').hidden = entry !== 'cloud_offline'
+  if ($('offLoadCatalogBtn')) $('offLoadCatalogBtn').hidden = entry !== 'cloud_offline'
+  if ($('offCloudCatalogBox')) $('offCloudCatalogBox').hidden = entry !== 'cloud_offline' || !state.cloudCatalog
   $('offDetectTracksBtn').hidden = entry !== 'cloud_offline'
   $('offFallbackBanner').hidden = true
   $('offDuplicateBanner').hidden = true
@@ -2564,8 +2569,145 @@ function renderSettingsView() {
 
   renderTemplatesManager()
   renderPriceTable()
+  renderWeeklySchedule()
   if (state.modelStatus) renderLocalModels(state.modelStatus)
   if (state.status?.storage) renderStorageStats(state.status.storage)
+}
+
+function renderWeeklySchedule() {
+  const box = $('scheduleList')
+  if (!box) return
+  const rules = state.config?.weeklySchedule || []
+  box.replaceChildren()
+  if (!rules.length) {
+    box.append(el('p', {className: 'hint-text', text: '暂未配置每周课表规则。添加后可在导入本地视频或录课时按星期与节次/时间自动填入课程名。'}))
+    return
+  }
+  rules.forEach((rule, idx) => {
+    const timeText = rule.startTime && rule.endTime ? ` ${rule.startTime}-${rule.endTime}` : ''
+    const secText = rule.section ? ` · ${rule.section}` : ''
+    const tplName = rule.templateId ? (state.templates.find(t => t.id === rule.templateId)?.name || rule.templateId) : '按课程名匹配'
+    box.append(el('div', {className: 'schedule-row'}, [
+      el('span', {text: `${rule.weekdayLabel || `星期${rule.weekday}`}${secText}${timeText} → 《${rule.course}》（${tplName}）`}),
+      el('button', {
+        type: 'button',
+        className: 'btn-ghost btn-sm',
+        text: '删除',
+        onClick: async () => {
+          const next = rules.filter((_, i) => i !== idx)
+          await saveWeeklySchedule(next)
+        },
+      }),
+    ]))
+  })
+}
+
+async function saveWeeklySchedule(nextRules) {
+  try {
+    const res = await api('settings', {
+      ...state.config,
+      weeklySchedule: nextRules,
+    })
+    applyInitPayload(res)
+    renderWeeklySchedule()
+    toast('每周课表规则已保存', 'success')
+  } catch (err) { toast(err, 'error') }
+}
+
+async function applyScheduleMatch(text, timestampMs = null) {
+  try {
+    const res = await api('schedule-match', {text: String(text || ''), timestampMs})
+    state.matchedLessonMeta = res
+    if (res.matched && res.course) {
+      prefill('off', res.course)
+      if (res.templateId && !$('offTemplate').dataset.manual) {
+        $('offTemplate').value = res.templateId
+      }
+      const hintParts = [res.weekdayLabel, res.section].filter(Boolean).join(' ')
+      if ($('offMatch')) {
+        $('offMatch').textContent = `已按每周课表匹配（${hintParts}）：${res.course}`
+      }
+    }
+    return res
+  } catch {
+    return null
+  }
+}
+
+function updateCatalogCount() {
+  const lbl = $('offCatalogCount')
+  if (lbl) lbl.textContent = `已选 ${state.selectedCatalogIndexes.size} 节课`
+}
+
+function renderCloudCatalog() {
+  const box = $('offCloudCatalogBox')
+  const list = $('offCatalogLessons')
+  const courseSel = $('offCatalogCourse')
+  const sem = $('offCatalogSemester')
+  const cat = state.cloudCatalog
+  if (!box || !list || !courseSel) return
+  if (!cat) {
+    box.hidden = true
+    return
+  }
+  box.hidden = state.dashEntry !== 'cloud_offline'
+  if (sem) sem.textContent = cat.semester || '云课堂'
+  courseSel.replaceChildren()
+  const courses = cat.courses?.length ? cat.courses : (cat.selectedCourse ? [cat.selectedCourse] : [])
+  for (const c of courses) courseSel.add(new Option(c, c))
+  if (cat.selectedCourse) courseSel.value = cat.selectedCourse
+  list.replaceChildren()
+  const lessons = cat.lessons || []
+  if (!lessons.length) {
+    list.append(el('p', {className: 'muted-empty', text: '该课程下暂未读取到课堂实录回放卡片'}))
+    updateCatalogCount()
+    return
+  }
+  lessons.forEach((item, idx) => {
+    const chk = el('input', {type: 'checkbox'})
+    chk.checked = state.selectedCatalogIndexes.has(idx)
+    chk.addEventListener('change', () => {
+      if (chk.checked) state.selectedCatalogIndexes.add(idx)
+      else state.selectedCatalogIndexes.delete(idx)
+      updateCatalogCount()
+    })
+    const meta = [item.room ? `教室 ${item.room}` : '', item.classes].filter(Boolean).join(' · ')
+    list.append(el('label', {className: 'catalog-lesson-item'}, [
+      chk,
+      el('div', {}, [
+        el('div', {text: item.title}),
+        meta ? el('div', {className: 'catalog-lesson-meta', text: meta}) : null,
+      ]),
+    ]))
+  })
+  updateCatalogCount()
+}
+
+async function loadCloudCatalog(courseName = '') {
+  const tabId = $('offCloudTab')?.value || state.cloudCatalog?.tabId || ''
+  $('offTrackSummary').textContent = '正在从专用浏览器读取课程目录与课次…'
+  try {
+    const res = await api('cloud-catalog', {tabId, course: courseName})
+    state.cloudCatalog = res
+    state.selectedCatalogIndexes = new Set()
+    if (res.tabId) {
+      state.selectedTab = res.tabId
+      if ($('offCloudTab')) $('offCloudTab').value = res.tabId
+    }
+    if (res.selectedCourse) {
+      const courseInput = $('offCourse')
+      if (courseInput) {
+        courseInput.dataset.manual = ''
+        prefill('off', res.selectedCourse)
+      }
+    }
+    renderCloudCatalog()
+    $('offTrackSummary').textContent = `已同步《${res.selectedCourse || '云课堂'}》共 ${res.lessons?.length || 0} 节课次`
+    toast(`已读取 ${res.courses?.length || 0} 门课程 · 当前课程共 ${res.lessons?.length || 0} 节课`, 'success')
+  } catch (err) {
+    $('offTrackSummary').textContent = err.message
+    toast(err, 'error')
+  }
 }
 
 function renderDpapiBanner() {
@@ -3015,11 +3157,12 @@ function syncOnboardingStep() {
 // Init & Event Wiring
 // ------------------------------------------------------------------
 function populateTemplateSelects() {
-  for (const selId of ['setNoteTemplate', 'genTemplate', 'offTemplate', 'dashTemplate', 'taskTemplate']) {
+  for (const selId of ['setNoteTemplate', 'genTemplate', 'offTemplate', 'dashTemplate', 'taskTemplate', 'schedTemplate']) {
     const sel = $(selId)
     if (!sel) continue
     const prev = sel.value
     sel.replaceChildren()
+    if (selId === 'schedTemplate') sel.add(new Option('按课程名自动匹配', ''))
     for (const tpl of state.templates) sel.add(new Option(`${tpl.name} (${tpl.id})`, tpl.id))
     if (prev) sel.value = prev
   }
@@ -3223,6 +3366,85 @@ function bindEvents() {
     $('dashBrowserTab').value = $('taskBrowserTab').value = state.selectedTab
     syncCourseNameFromTab(state.selectedTab)
   })
+  $('offLoadCatalogBtn')?.addEventListener('click', () => loadCloudCatalog(''))
+  $('offCatalogCourse')?.addEventListener('change', e => loadCloudCatalog(e.target.value))
+  $('offCatalogAllBtn')?.addEventListener('click', () => {
+    const len = state.cloudCatalog?.lessons?.length || 0
+    state.selectedCatalogIndexes = new Set(Array.from({length: len}, (_, i) => i))
+    renderCloudCatalog()
+  })
+  $('offCatalogRecentBtn')?.addEventListener('click', () => {
+    const len = Math.min(3, state.cloudCatalog?.lessons?.length || 0)
+    state.selectedCatalogIndexes = new Set(Array.from({length: len}, (_, i) => i))
+    renderCloudCatalog()
+  })
+  $('offCatalogClearBtn')?.addEventListener('click', () => {
+    state.selectedCatalogIndexes = new Set()
+    renderCloudCatalog()
+  })
+  $('offBatchCatalogBtn')?.addEventListener('click', async () => {
+    const cat = state.cloudCatalog
+    if (!cat) return toast('请先点击「读取课程与课次」', 'warning')
+    const picked = [...state.selectedCatalogIndexes]
+      .sort((a, b) => a - b)
+      .map(i => cat.lessons?.[i])
+      .filter(Boolean)
+    if (!picked.length) return toast('请至少勾选 1 节需要下载并生成笔记的课次', 'warning')
+    const mode = $('offMode').value
+    const batchCourse = $('offCourse').value.trim() || cat.selectedCourse || $('offCatalogCourse')?.value || '课堂实录'
+    try {
+      await api('cloud-batch-enqueue', {
+        tabId: cat.tabId || $('offCloudTab').value || '',
+        course: batchCourse,
+        semester: cat.semester || '',
+        lessons: picked,
+        mode,
+        preset: $('offPreset').value || 'general',
+        templateId: $('offTemplate').value || state.config?.noteTemplate || 'standard',
+        keepVideo: $('offKeepVideo').checked,
+        enableOcr: $('offEnableOcr').checked,
+        enableFilter: $('offEnableFilter').checked,
+        vision: $('offVision').checked,
+        assets: {
+          audio: $('offAssetAudio').checked,
+          transcript: $('offAssetTranscript').checked,
+          slides: $('offAssetSlides').checked,
+          ocr: $('offAssetOcr').checked,
+        },
+        ...(state.stagedCourseware ? {
+          coursewarePath: state.stagedCourseware.filePath,
+          coursewareName: state.stagedCourseware.fileName,
+          coursewareScope: $('offCoursewareScope')?.value || 'matched_only',
+        } : {}),
+        ...(mode !== 'assets_only' ? destinationPayload() : {}),
+      })
+      clearStagedCoursewareUI()
+      toast(`已批量加入 ${picked.length} 节《${batchCourse}》课次到离线队列`, 'success')
+      navigate('tasks')
+      await pollNow()
+    } catch (err) { toast(err, 'error') }
+  })
+
+  $('addSchedRuleBtn')?.addEventListener('click', async () => {
+    const course = $('schedCourse').value.trim()
+    const section = $('schedSection').value.trim()
+    const startTime = $('schedStart').value.trim()
+    const endTime = $('schedEnd').value.trim()
+    if (!course) return toast('请填写课程名称', 'warning')
+    if (!section && !(startTime && endTime)) return toast('请填写节次（如 第1-2节）或完整时间段', 'warning')
+    const next = [...(state.config?.weeklySchedule || []), {
+      weekday: Number($('schedWeekday').value || 1),
+      section,
+      startTime,
+      endTime,
+      course,
+      templateId: $('schedTemplate').value || '',
+    }]
+    await saveWeeklySchedule(next)
+    $('schedCourse').value = ''
+    $('schedSection').value = ''
+  })
+
   $('offDetectTracksBtn').addEventListener('click', async () => {
     const tabId = $('offCloudTab').value
     if (!tabId) return toast('请先打开云课堂并选中录播课标签页', 'warning')
@@ -3274,6 +3496,7 @@ function bindEvents() {
     $('offLocalPathInput').value = ''
     state.offlineLocalPaths = []
     prefill('off', cleanCourseName(files[0].name, true))
+    applyScheduleMatch(files[0].name, files[0].lastModified || Date.now())
     $('offLocalSummary').textContent = files.length === 1
       ? `已选择本地媒体：${files[0].name} (${formatBytes(files[0].size)})`
       : `已批量选择 ${files.length} 个本地音视频文件（将按任务队列依次解析，纯音频自动跳过抽帧/OCR）`
@@ -3345,6 +3568,7 @@ function bindEvents() {
       }
       $('offLocalSummary').textContent = (res.multicam?.notes || []).join(' ')
       prefill('off', cleanCourseName(paths[0], true))
+      applyScheduleMatch(paths[0], null)
       const dupBox = $('offDuplicateBanner')
       if (res.duplicates?.length) {
         dupBox.hidden = false
@@ -3376,6 +3600,8 @@ function bindEvents() {
         mode,
         preset: $('offPreset').value || 'general',
         templateId: $('offTemplate').value || state.config?.noteTemplate || 'standard',
+        week: state.matchedLessonMeta?.weekMeta || state.matchedLessonMeta?.week || '',
+        section: state.matchedLessonMeta?.section || '',
         timeRanges: $('offTimeRanges').value.trim() || null,
         slideOffsetSec: Number($('offSlideOffset').value || 0),
         slideInterval: Number($('offSlideInterval').value || 3),

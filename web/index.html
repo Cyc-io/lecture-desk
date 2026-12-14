@@ -263,6 +263,7 @@
                   <svg class="icon"><use href="#ic-browser"/></svg>
                   <span>打开云课堂</span>
                 </button>
+                <button class="btn-primary btn-sm" id="offLoadCatalogBtn">读取课程与课次</button>
                 <button class="btn-secondary btn-sm" id="offDetectTracksBtn">检测离线机位</button>
               </div>
             </div>
@@ -273,6 +274,22 @@
                 <option value="">等待在专用浏览器中打开已授权录播课…</option>
               </select>
               <span class="hint-inline" id="offTrackSummary">仅处理已授权的录播课</span>
+            </div>
+
+            <!-- DOM-only Cloud Course & Lesson Checklist (shown after clicking 读取课程与课次) -->
+            <div class="subcard mt-10" id="offCloudCatalogBox" hidden>
+              <div class="inline-bar">
+                <span class="badge" id="offCatalogSemester">云课堂</span>
+                <select id="offCatalogCourse" class="flex-1" aria-label="选择云课堂课程"></select>
+                <button type="button" class="btn-ghost btn-sm" id="offCatalogRecentBtn">选最近3节</button>
+                <button type="button" class="btn-ghost btn-sm" id="offCatalogAllBtn">全选</button>
+                <button type="button" class="btn-ghost btn-sm" id="offCatalogClearBtn">清空</button>
+              </div>
+              <div class="catalog-lesson-list mt-8" id="offCatalogLessons"></div>
+              <div class="inline-bar mt-10">
+                <span class="hint-inline" id="offCatalogCount">已选 0 节课</span>
+                <button type="button" class="btn-primary btn-sm ml-auto" id="offBatchCatalogBtn">批量下载选中课次并生成笔记</button>
+              </div>
             </div>
 
             <!-- Local Audio/Video Picker & Drag-and-Drop (shown in local_mp4 entry) -->
@@ -1218,6 +1235,49 @@
                         <textarea id="setNoteRequirements" name="noteRequirements" rows="2" maxlength="2000" placeholder="例如：保留所有英文专业术语对照，每节附 3 道选择题…"></textarea>
                       </div>
                     </div>
+                    </details>
+
+                    <details class="adv-details mt-12" id="weeklyScheduleDetails">
+                      <summary>每周课表按节次自动匹配课程名（可选）</summary>
+                      <p class="hint-text mt-8">配置本学期每周固定课程后，导入含日期时间/节次的本地视频或录制时会自动填入课程名、周次节次与对应模板。</p>
+                      <div id="scheduleList" class="mt-8"></div>
+                      <div class="form-grid mt-10">
+                        <div class="field">
+                          <label for="schedWeekday">星期</label>
+                          <select id="schedWeekday">
+                            <option value="1">星期一</option>
+                            <option value="2">星期二</option>
+                            <option value="3">星期三</option>
+                            <option value="4">星期四</option>
+                            <option value="5">星期五</option>
+                            <option value="6">星期六</option>
+                            <option value="7">星期日</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="schedSection">节次（如 第1-2节 或 第6节次）</label>
+                          <input id="schedSection" maxlength="30" placeholder="第1-2节">
+                        </div>
+                        <div class="field">
+                          <label for="schedStart">开始时间（可选）</label>
+                          <input id="schedStart" type="time">
+                        </div>
+                        <div class="field">
+                          <label for="schedEnd">结束时间（可选）</label>
+                          <input id="schedEnd" type="time">
+                        </div>
+                        <div class="field">
+                          <label for="schedCourse">课程名称</label>
+                          <input id="schedCourse" maxlength="80" placeholder="例如：药理学">
+                        </div>
+                        <div class="field">
+                          <label for="schedTemplate">默认模板（可选）</label>
+                          <select id="schedTemplate"></select>
+                        </div>
+                      </div>
+                      <div class="inline-bar mt-8">
+                        <button type="button" class="btn-secondary btn-sm" id="addSchedRuleBtn">添加课表规则</button>
+                      </div>
                     </details>
 
                     <div class="inline-bar mt-14">

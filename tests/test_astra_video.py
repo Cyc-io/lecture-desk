@@ -842,7 +842,13 @@ class AstraDirectVideoTests(unittest.TestCase):
                     self.assertEqual(task_after["status"], "cancelled")
 
                     # Verify session.json recordingState was reset to stopped (not stuck in processing)
-                    s_meta = json.loads((srv_home2 / "notes" / cancel_sid / "session.json").read_text("utf-8"))
+                    s_meta = {}
+                    meta_deadline = time.monotonic() + 2.0
+                    while time.monotonic() < meta_deadline:
+                        s_meta = json.loads((srv_home2 / "notes" / cancel_sid / "session.json").read_text("utf-8"))
+                        if s_meta.get("recordingState") == "stopped":
+                            break
+                        time.sleep(0.05)
                     self.assertEqual(s_meta.get("recordingState"), "stopped")
 
                     # Bare retry without fresh per-task confirmation MUST be rejected (HTTP 400)

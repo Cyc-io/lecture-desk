@@ -2,7 +2,7 @@
 ; Upgrades preserve user data stored in %LOCALAPPDATA%\LectureDesk\data.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0-rc.1"
+  #define AppVersion "1.0.0"
 #endif
 
 [Setup]

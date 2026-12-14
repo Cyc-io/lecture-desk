@@ -60,10 +60,12 @@ from .intelligence import (
     save_chapters,
     validate_manual_chapters,
 )
+from .cloud_catalog import read_cloud_catalog
 from .library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
 from .multicam import analyze_cloud_tracks, analyze_local_cameras
 from .offline_video import resolve_tracks as resolve_cloud_tracks, tracks as probe_cloud_tracks
 from .presets import PRESETS
+from .schedule import match_schedule_entry
 from .provider import (
     APP_VERSION,
     DEFAULTS,
@@ -1223,6 +1225,67 @@ def make_server(home, port):
                 "multicam": mc,
                 "recommendation": rec,
             }
+
+        if action == "schedule-match":
+            rules = engine.settings.get("weeklySchedule") or []
+            return match_schedule_entry(
+                rules,
+                text=str(data.get("text") or ""),
+                weekday=data.get("weekday"),
+                section=str(data.get("section") or ""),
+                time_hhmm=str(data.get("time") or ""),
+                timestamp_ms=data.get("timestampMs"),
+            )
+
+        if action == "cloud-catalog":
+            tab_id = str(data.get("tabId") or "").strip() or None
+            course_filter = str(data.get("course") or "").strip() or None
+            return read_cloud_catalog(browser, tab_id=tab_id, course_name=course_filter)
+
+        if action == "cloud-batch-enqueue":
+            tab_id = str(data.get("tabId") or "").strip()
+            batch_course = str(data.get("course") or "").strip()
+            lessons = data.get("lessons")
+            if not batch_course:
+                raise Problem("请先在「课堂实录」课程列表选择一门课程")
+            if not isinstance(lessons, list) or not lessons or len(lessons) > 20:
+                raise Problem("请勾选 1 到 20 节需要下载并生成笔记的课次")
+            mode = str(data.get("mode") or "fast_text")
+            if mode in ("fast_text", "full_multimedia") and data.get("skipNote") is not True and data.get("baseURL"):
+                check_destination(data)
+            preset = str(data.get("preset") or "general")
+            template_id = str(data.get("templateId") or "").strip() or None
+            if template_id:
+                templates.get(template_id)
+            semester = str(data.get("semester") or "").strip()
+            enqueued = []
+            for entry in lessons:
+                if not isinstance(entry, dict):
+                    raise Problem("课次参数格式无效")
+                l_title = str(entry.get("title") or "").strip()
+                if not l_title:
+                    raise Problem("选中课次缺少标题")
+                enqueued.append(coordinator.enqueue_offline_task({
+                    "course": batch_course,
+                    "mode": mode,
+                    "preset": preset,
+                    "templateId": template_id,
+                    "sourceKind": "cloud_lesson",
+                    "tabId": tab_id,
+                    "lessonTitle": l_title,
+                    "lessonRoom": str(entry.get("room") or "").strip(),
+                    "semester": semester,
+                    "week": str(entry.get("week") or "").strip(),
+                    "section": str(entry.get("section") or "").strip(),
+                    "keepVideo": bool(data.get("keepVideo", False)),
+                    "enableOcr": bool(data.get("enableOcr", True)),
+                    "enableFilter": bool(data.get("enableFilter", True)),
+                    "vision": bool(data.get("vision", False)),
+                    "assets": data.get("assets") or {},
+                    "coursewarePath": data.get("coursewarePath"),
+                    "coursewareScope": data.get("coursewareScope", "matched_only"),
+                }))
+            return {"count": len(enqueued), "tasks": enqueued}
 
         if action == "offline-probe-local":
             raw_paths = data.get("paths") or ([] if not data.get("path") else [data.get("path")])

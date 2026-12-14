@@ -16,6 +16,7 @@ import uuid
 from .asr import ASR_MODEL_VERSION, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
 from .astra_video import validate_astra_request
 from .benchmarks import SpeedHistory
+from .cloud_catalog import resolve_lesson_tracks
 from .content_filter import run_content_filter
 from .courseware import build_courseware_pipeline_matcher
 from .engine import Engine, course_name, read, save
@@ -37,6 +38,9 @@ from .offline_video import download as download_cloud_track, make_range_fetcher,
 from .presets import PRESETS
 from .provider import Problem
 from .stage_cache import FingerprintIndex, StageCache, compute_media_fingerprint, stage_key
+
+
+_CLOUD_LESSON_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -245,13 +249,36 @@ def run_offline_pipeline(
     # ------------------------------------------------------------------
     on_stage("probe", "running", 10, "正在检测媒体信息…")
     try:
-        if source_kind == "cloud":
+        if source_kind in ("cloud", "cloud_lesson"):
             tab_id = str(params.get("tabId") or "").strip()
-            if browser is None or (not tab_id and not browser.tabs().get("tabs")):
-                raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
-            tab_id, found = resolve_cloud_tracks(browser, tab_id)
-            if not found:
-                raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
+            if source_kind == "cloud_lesson":
+                lesson_title = str(params.get("lessonTitle") or "").strip()
+                lesson_room = str(params.get("lessonRoom") or "").strip()
+                if not lesson_title:
+                    raise Problem("缺少云课堂课次信息，请重新选择课次")
+                if browser is None:
+                    raise Problem("请先打开云课堂并在专用浏览器中完成登录")
+                on_stage("probe", "running", 15, f"正在专用浏览器依次定位「{lesson_title}」…")
+                with _CLOUD_LESSON_LOCK:
+                    check_control()
+                    tab_id, found = resolve_lesson_tracks(
+                        browser,
+                        tab_id or None,
+                        course,
+                        lesson_title,
+                        lesson_room,
+                        cancelled=is_cancelled,
+                    )
+                    deadline_wait = time.monotonic() + 1.0
+                    while time.monotonic() < deadline_wait:
+                        check_control()
+                        time.sleep(0.1)
+            else:
+                if browser is None or (not tab_id and not browser.tabs().get("tabs")):
+                    raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
+                tab_id, found = resolve_cloud_tracks(browser, tab_id)
+                if not found:
+                    raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
             audio_sel = str(params.get("audioTrackKey") or "auto")
             slide_sel = str(params.get("slideTrackKey") or "auto")
 
@@ -409,7 +436,7 @@ def run_offline_pipeline(
         if session_json_path.is_file():
             session_meta = read(session_json_path)
         else:
-            default_source = "offline_cloud" if source_kind == "cloud" else ("audio" if media_type == "audio" else "mp4")
+            default_source = "offline_cloud" if source_kind in ("cloud", "cloud_lesson") else ("audio" if media_type == "audio" else "mp4")
             session_meta = {
                 "course": course,
                 "sessionId": sid,
@@ -436,6 +463,10 @@ def run_offline_pipeline(
             "slideOffsetSec": slide_offset_sec,
             "recordingState": "processing",
         })
+        for meta_key in ("semester", "week", "section"):
+            val = str(params.get(meta_key) or "").strip()
+            if val:
+                session_meta[meta_key] = val[:80]
         if params.get("referenceCourseware") or params.get("coursewarePath"):
             session_meta["referenceCourseware"] = {
                 "status": "reserved_phase2",
