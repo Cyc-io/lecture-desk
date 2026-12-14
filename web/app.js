@@ -18,8 +18,8 @@ const PORTAL_MESSAGES = {
   loading: '正在登录云课堂。若回调页停留超过 60 秒，将在原标签页尝试打开学生首页一次。',
   recovering: '正在原窗口重新打开学生首页，请等待学校完成跳转。',
   stalled: '已尝试恢复一次。若仍卡住，请关闭卡住的标签页后重新打开云课堂。',
-  home: '请在云课堂首页点击「课堂实录」，打开要录制的课程。',
-  library: '已进入课堂实录列表，请选好周次和节次并点开视频后再挂课。',
+  home: '请在云课堂首页点击「课堂实录」，并点开具体视频播放页面后再开始处理。',
+  library: '当前停留在课程列表页，必须点进具体视频播放页面后才能解析或录制视频。',
 }
 
 const NOTE_STATUS_LABELS = {
@@ -99,8 +99,6 @@ const state = {
   readerVideoOpen: false,
   readerVideoSplit: false,
   lastSavedPosAt: 0,
-  cloudCatalog: null,
-  selectedCatalogIndexes: new Set(),
   matchedLessonMeta: null,
   updateInfo: null,
   updatePollTimer: null,
@@ -911,8 +909,8 @@ function setDashboardEntry(entry) {
   $('offCloudSourceBar').hidden = entry !== 'cloud_offline'
   $('offLocalSourceBar').hidden = entry !== 'local_mp4'
   $('offBrowserOpenBtn').hidden = entry !== 'cloud_offline'
-  if ($('offLoadCatalogBtn')) $('offLoadCatalogBtn').hidden = entry !== 'cloud_offline'
-  if ($('offCloudCatalogBox')) $('offCloudCatalogBox').hidden = entry !== 'cloud_offline' || !state.cloudCatalog
+  if ($('offCloudPageGuide')) $('offCloudPageGuide').hidden = entry !== 'cloud_offline'
+  if ($('offPortalHint')) $('offPortalHint').hidden = entry !== 'cloud_offline' || !$('offPortalHint').textContent.trim()
   $('offDetectTracksBtn').hidden = entry !== 'cloud_offline'
   $('offFallbackBanner').hidden = true
   $('offDuplicateBanner').hidden = true
@@ -1183,24 +1181,10 @@ function prefill(prefix, value) {
 function syncCourseNameFromTab(tabId) {
   const tab = state.tabMap.get(tabId)
   const key = JSON.stringify([tabId, tab?.title])
-  const catalogCourse = state.cloudCatalog?.selectedCourse || $('offCatalogCourse')?.value?.trim() || ''
   function apply() {
     const name = state.pageTitle || cleanCourseName(tab?.title)
     for (const prefix of ['dash', 'task']) prefill(prefix, name)
-    if (state.dashEntry === 'cloud_offline') {
-      const offInput = $('offCourse')
-      const catalogActive = Boolean(state.cloudCatalog || catalogCourse)
-      if (catalogActive) {
-        // Prevent empty portal titles ("教学中心") from wiping out the selected cloud catalog course.
-        if (name && state.cloudCatalog?.tabId && tabId !== state.cloudCatalog.tabId) {
-          prefill('off', name)
-        } else if (catalogCourse && !offInput?.value.trim() && !offInput?.dataset.manual) {
-          prefill('off', catalogCourse)
-        }
-      } else {
-        prefill('off', name)
-      }
-    }
+    if (state.dashEntry === 'cloud_offline') prefill('off', name)
   }
   if (state.titleKey !== key) {
     state.titleKey = key
@@ -1334,13 +1318,22 @@ function renderTabs({tabs, portal, proxyHint}) {
     $(id).hidden = !msg
     $(id).textContent = msg
   }
+  const selTab = state.tabMap.get(state.selectedTab)
+  const offHintMsg = selTab?.rank === 1
+    ? '当前选中的是课程列表页，必须在专用浏览器中点进具体视频播放页面，才能检测机位或下载处理。'
+    : msg
+  const offHintEl = $('offPortalHint')
+  if (offHintEl) {
+    offHintEl.textContent = offHintMsg
+    offHintEl.hidden = state.dashEntry !== 'cloud_offline' || !offHintMsg
+  }
   for (const selId of ['dashBrowserTab', 'taskBrowserTab', 'offCloudTab']) {
     const sel = $(selId)
     if (!sel) continue
     if (document.activeElement === sel && state.tabMap.has(sel.value)) continue
-    sel.replaceChildren(new Option(list.length ? '请选择录播课程标签页…' : '等待在专用浏览器中打开录播课…', ''))
+    sel.replaceChildren(new Option(list.length ? '请选择已打开的视频播放页…' : '等待在专用浏览器中打开具体视频播放页…', ''))
     for (const t of list) {
-      const suffix = t.rank === 1 ? '（课程列表 · 请选播放页）' : (list.length > 1 && t.rank >= 2 ? '（录播播放页）' : '')
+      const suffix = t.rank === 1 ? '（课程列表 · 需点进视频页）' : (list.length > 1 && t.rank >= 2 ? '（录播播放页）' : '')
       sel.add(new Option(t.title + suffix, t.id))
     }
     sel.value = state.selectedTab
@@ -2630,12 +2623,12 @@ async function saveWeeklySchedule(nextRules) {
   } catch (err) { toast(err, 'error') }
 }
 
-async function applyScheduleMatch(text, timestampMs = null, {preserveCourse = false} = {}) {
+async function applyScheduleMatch(text, timestampMs = null) {
   try {
     const res = await api('schedule-match', {text: String(text || ''), timestampMs})
     state.matchedLessonMeta = res
     if (res.matched && res.course) {
-      if (!preserveCourse) prefill('off', res.course)
+      prefill('off', res.course)
       if (res.templateId && !$('offTemplate').dataset.manual) {
         $('offTemplate').value = res.templateId
       }
@@ -2647,114 +2640,6 @@ async function applyScheduleMatch(text, timestampMs = null, {preserveCourse = fa
     return res
   } catch {
     return null
-  }
-}
-
-async function syncCatalogScheduleMatch(lessons, resolvedCourse = '') {
-  const pickedIdx = [...state.selectedCatalogIndexes].sort((a, b) => a - b)[0]
-  const sample = (pickedIdx !== undefined ? lessons?.[pickedIdx] : null) || lessons?.[0] || null
-  if (!sample) {
-    state.matchedLessonMeta = null
-    updateCourseTemplate('off')
-    return null
-  }
-  state.matchedLessonMeta = {
-    week: sample.week || '',
-    weekMeta: sample.weekMeta || '',
-    date: sample.date || '',
-    weekday: sample.weekday || null,
-    weekdayLabel: sample.weekdayLabel || '',
-    section: sample.section || '',
-  }
-  const matchRes = await applyScheduleMatch(sample.title, null, {preserveCourse: Boolean(resolvedCourse)})
-  if (!matchRes?.matched) {
-    updateCourseTemplate('off')
-    const weekInfo = [sample.weekMeta, sample.section].filter(Boolean).join(' ')
-    if ($('offMatch') && weekInfo) {
-      const cur = $('offMatch').textContent.trim()
-      $('offMatch').textContent = cur ? `${cur} · ${weekInfo}` : `已识别课次：${weekInfo}`
-    }
-  }
-  return matchRes
-}
-
-function updateCatalogCount() {
-  const lbl = $('offCatalogCount')
-  if (lbl) lbl.textContent = `已选 ${state.selectedCatalogIndexes.size} 节课`
-}
-
-function renderCloudCatalog() {
-  const box = $('offCloudCatalogBox')
-  const list = $('offCatalogLessons')
-  const courseSel = $('offCatalogCourse')
-  const sem = $('offCatalogSemester')
-  const cat = state.cloudCatalog
-  if (!box || !list || !courseSel) return
-  if (!cat) {
-    box.hidden = true
-    return
-  }
-  box.hidden = state.dashEntry !== 'cloud_offline'
-  if (sem) sem.textContent = cat.semester || '云课堂'
-  courseSel.replaceChildren()
-  const courses = cat.courses?.length ? cat.courses : (cat.selectedCourse ? [cat.selectedCourse] : [])
-  for (const c of courses) courseSel.add(new Option(c, c))
-  if (cat.selectedCourse) courseSel.value = cat.selectedCourse
-  list.replaceChildren()
-  const lessons = cat.lessons || []
-  if (!lessons.length) {
-    list.append(el('p', {className: 'muted-empty', text: '该课程下暂未读取到课堂实录回放卡片'}))
-    updateCatalogCount()
-    return
-  }
-  lessons.forEach((item, idx) => {
-    const chk = el('input', {type: 'checkbox'})
-    chk.checked = state.selectedCatalogIndexes.has(idx)
-    chk.addEventListener('change', () => {
-      if (chk.checked) state.selectedCatalogIndexes.add(idx)
-      else state.selectedCatalogIndexes.delete(idx)
-      updateCatalogCount()
-      const resolvedCourse = $('offCourse')?.value.trim() || cat.selectedCourse || ''
-      syncCatalogScheduleMatch(lessons, resolvedCourse).catch(() => {})
-    })
-    const meta = [item.room ? `教室 ${item.room}` : '', item.classes].filter(Boolean).join(' · ')
-    list.append(el('label', {className: 'catalog-lesson-item'}, [
-      chk,
-      el('div', {}, [
-        el('div', {text: item.title}),
-        meta ? el('div', {className: 'catalog-lesson-meta', text: meta}) : null,
-      ]),
-    ]))
-  })
-  updateCatalogCount()
-}
-
-async function loadCloudCatalog(courseName = '') {
-  const tabId = $('offCloudTab')?.value || state.cloudCatalog?.tabId || ''
-  $('offTrackSummary').textContent = '正在从专用浏览器读取课程目录与课次…'
-  try {
-    const res = await api('cloud-catalog', {tabId, course: courseName})
-    state.cloudCatalog = res
-    state.selectedCatalogIndexes = new Set()
-    if (res.tabId) {
-      state.selectedTab = res.tabId
-      if ($('offCloudTab')) $('offCloudTab').value = res.tabId
-    }
-    const resolvedCourse = res.selectedCourse || courseName || res.courses?.[0] || ''
-    if (resolvedCourse) {
-      const courseInput = $('offCourse')
-      if (courseInput) {
-        courseInput.dataset.manual = ''
-        prefill('off', resolvedCourse)
-      }
-    }
-    renderCloudCatalog()
-    await syncCatalogScheduleMatch(res.lessons || [], resolvedCourse)
-    $('offTrackSummary').textContent = `已同步《${resolvedCourse || '云课堂'}》共 ${res.lessons?.length || 0} 节课次`
-    toast(`已读取 ${res.courses?.length || 0} 门课程 · 当前课程共 ${res.lessons?.length || 0} 节课`, 'success')
-  } catch (err) {
-    $('offTrackSummary').textContent = err.message
-    toast(err, 'error')
   }
 }
 
@@ -3417,74 +3302,6 @@ function bindEvents() {
     $('dashBrowserTab').value = $('taskBrowserTab').value = state.selectedTab
     syncCourseNameFromTab(state.selectedTab)
   })
-  $('offLoadCatalogBtn')?.addEventListener('click', () => loadCloudCatalog(''))
-  $('offCatalogCourse')?.addEventListener('change', e => {
-    const pickedCourse = e.target.value.trim()
-    if (pickedCourse && $('offCourse')) {
-      $('offCourse').dataset.manual = ''
-      prefill('off', pickedCourse)
-    }
-    loadCloudCatalog(pickedCourse)
-  })
-  $('offCatalogAllBtn')?.addEventListener('click', () => {
-    const len = state.cloudCatalog?.lessons?.length || 0
-    state.selectedCatalogIndexes = new Set(Array.from({length: len}, (_, i) => i))
-    renderCloudCatalog()
-    syncCatalogScheduleMatch(state.cloudCatalog?.lessons || [], $('offCourse')?.value.trim() || '').catch(() => {})
-  })
-  $('offCatalogRecentBtn')?.addEventListener('click', () => {
-    const len = Math.min(3, state.cloudCatalog?.lessons?.length || 0)
-    state.selectedCatalogIndexes = new Set(Array.from({length: len}, (_, i) => i))
-    renderCloudCatalog()
-    syncCatalogScheduleMatch(state.cloudCatalog?.lessons || [], $('offCourse')?.value.trim() || '').catch(() => {})
-  })
-  $('offCatalogClearBtn')?.addEventListener('click', () => {
-    state.selectedCatalogIndexes = new Set()
-    renderCloudCatalog()
-    syncCatalogScheduleMatch(state.cloudCatalog?.lessons || [], $('offCourse')?.value.trim() || '').catch(() => {})
-  })
-  $('offBatchCatalogBtn')?.addEventListener('click', async () => {
-    const cat = state.cloudCatalog
-    if (!cat) return toast('请先点击「读取课程与课次」', 'warning')
-    const picked = [...state.selectedCatalogIndexes]
-      .sort((a, b) => a - b)
-      .map(i => cat.lessons?.[i])
-      .filter(Boolean)
-    if (!picked.length) return toast('请至少勾选 1 节需要下载并生成笔记的课次', 'warning')
-    const mode = $('offMode').value
-    const batchCourse = $('offCourse').value.trim() || cat.selectedCourse || $('offCatalogCourse')?.value || '课堂实录'
-    try {
-      await api('cloud-batch-enqueue', {
-        tabId: cat.tabId || $('offCloudTab').value || '',
-        course: batchCourse,
-        semester: cat.semester || '',
-        lessons: picked,
-        mode,
-        preset: $('offPreset').value || 'general',
-        templateId: $('offTemplate').value || state.config?.noteTemplate || 'standard',
-        keepVideo: $('offKeepVideo').checked,
-        enableOcr: $('offEnableOcr').checked,
-        enableFilter: $('offEnableFilter').checked,
-        vision: $('offVision').checked,
-        assets: {
-          audio: $('offAssetAudio').checked,
-          transcript: $('offAssetTranscript').checked,
-          slides: $('offAssetSlides').checked,
-          ocr: $('offAssetOcr').checked,
-        },
-        ...(state.stagedCourseware ? {
-          coursewarePath: state.stagedCourseware.filePath,
-          coursewareName: state.stagedCourseware.fileName,
-          coursewareScope: $('offCoursewareScope')?.value || 'matched_only',
-        } : {}),
-        ...(mode !== 'assets_only' ? destinationPayload() : {}),
-      })
-      clearStagedCoursewareUI()
-      toast(`已批量加入 ${picked.length} 节《${batchCourse}》课次到离线队列`, 'success')
-      navigate('tasks')
-      await pollNow()
-    } catch (err) { toast(err, 'error') }
-  })
   $('addSchedRuleBtn')?.addEventListener('click', async () => {
     const course = $('schedCourse').value.trim()
     const section = $('schedSection').value.trim()
@@ -3507,7 +3324,11 @@ function bindEvents() {
 
   $('offDetectTracksBtn').addEventListener('click', async () => {
     const tabId = $('offCloudTab').value
-    if (!tabId) return toast('请先打开云课堂并选中录播课标签页', 'warning')
+    if (!tabId) return toast('请先点击「打开云课堂」，并在专用浏览器中点开具体视频播放页面', 'warning')
+    if (state.tabMap.get(tabId)?.rank === 1) {
+      $('offTrackSummary').textContent = '当前仍停留在课程列表页，请先点开具体视频播放页面'
+      return toast('当前停留在课程列表页，必须先点进具体视频播放页面才能检测机位', 'warning')
+    }
     $('offTrackSummary').textContent = '正在只读检测云课堂 MP4 机位…'
     $('offFallbackBanner').hidden = true
     try {
@@ -3691,7 +3512,10 @@ function bindEvents() {
       try {
         if (state.dashEntry === 'cloud_offline') {
           const tabId = $('offCloudTab').value
-          if (!tabId) return toast('请先打开云课堂并选择录播课标签页', 'warning')
+          if (!tabId) return toast('请先点击「打开云课堂」，并在专用浏览器中点开具体视频播放页面', 'warning')
+          if (state.tabMap.get(tabId)?.rank === 1) {
+            return toast('当前停留在课程列表页，必须先在专用浏览器中点进具体视频播放页面才能开始处理', 'warning')
+          }
           await api('offline-enqueue', {
             ...common,
             sourceKind: 'cloud',

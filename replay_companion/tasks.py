@@ -839,7 +839,7 @@ class TaskCoordinator:
         pub["templateId"] = params.get("templateId")
         pub["timeRanges"] = params.get("timeRanges")
         pub["keepVideo"] = params.get("keepVideo", True)
-        for meta_key in ("week", "section", "lessonTitle"):
+        for meta_key in ("week", "section"):
             if params.get(meta_key):
                 pub[meta_key] = params[meta_key]
         return pub
@@ -877,7 +877,7 @@ class TaskCoordinator:
                 raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
             if params.get("requireConsentBinding") and not isinstance(params.get("directVideoConsent"), dict):
                 raise Problem("缺少与实际文件和目标地址绑定的逐任务上传授权凭据，已拒绝上传（本地视频未离开本机）。")
-            if source_kind in ("cloud", "cloud_lesson"):
+            if source_kind == "cloud":
                 raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM）。")
             if mode == "assets_only":
                 raise Problem("「仅保存素材模式」不会调用外部模型；如需直接视频理解请切换非纯素材模式。")
@@ -917,7 +917,7 @@ class TaskCoordinator:
             "progress": 0.0,
             "stages": initial_stages(
                 mode,
-                need_download=(source_kind in ("cloud", "cloud_lesson")),
+                need_download=(source_kind == "cloud"),
                 need_slides=want_slides,
                 need_ocr=want_ocr,
                 need_note=want_note,
