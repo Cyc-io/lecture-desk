@@ -15,7 +15,7 @@ _TOAST = r"""
 $ErrorActionPreference = 'Stop'
 [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime]
-$manager = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Lecture Desk')
+$manager = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('拾课')
 $setting = $manager.Setting
 if ($null -ne $setting -and $setting.ToString() -ne 'Enabled') { exit 1 }
 $inputBytes = [Convert]::FromBase64String([Console]::ReadLine())

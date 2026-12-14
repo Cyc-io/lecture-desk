@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
-title Lecture Desk - 课堂实录
+title 拾课 - 课堂实录与 AI 笔记工作台
 cd /d "%~dp0"
 
 set "PY=.venv\Scripts\python.exe"
@@ -74,7 +74,7 @@ if /i "%~1"=="--smoke" (
   exit /b 0
 )
 echo.
-echo 正在启动 Lecture Desk 课堂实录控制台，稍后将自动打开浏览器...
+echo 正在启动「拾课」控制台，稍后将自动打开浏览器...
 echo 提示：退出前请先在页面点击「停止录制」，再按 Ctrl+C 结束服务。
 echo.
 "%PY%" -X utf8 -m replay_companion %*

@@ -1,4 +1,4 @@
-; Lecture Desk Windows Inno Setup 6 Installer Script
+; 拾课 (Lecture Desk) Windows Inno Setup 6 Installer Script
 ; Upgrades preserve user data stored in %LOCALAPPDATA%\LectureDesk\data.
 
 #ifndef AppVersion
@@ -7,15 +7,15 @@
 
 [Setup]
 AppId={{7B6F1F18-935B-4B73-9C4A-8D1A735E4F01}
-AppName=课堂实录
+AppName=拾课
 AppVersion={#AppVersion}
-AppVerName=课堂实录 {#AppVersion}
-AppPublisher=课堂实录贡献者
+AppVerName=拾课 {#AppVersion}
+AppPublisher=拾课贡献者
 AppPublisherURL=https://github.com/Cyc-io/lecture-desk
 AppSupportURL=https://github.com/Cyc-io/lecture-desk/issues
 AppUpdatesURL=https://github.com/Cyc-io/lecture-desk/releases
 DefaultDirName={localappdata}\Programs\LectureDesk
-DefaultGroupName=课堂实录
+DefaultGroupName=拾课
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE
 InfoBeforeFile=..\THIRD_PARTY_NOTICES.md
@@ -35,7 +35,7 @@ WizardStyle=modern
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式（课堂实录）"; GroupDescription: "附加快捷方式:"
+Name: "desktopicon"; Description: "创建桌面快捷方式（拾课）"; GroupDescription: "附加快捷方式:"
 
 [Files]
 Source: "..\dist\LectureDesk\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "portable.marker,data\*,THIRD_PARTY_LICENSES\*"
@@ -43,8 +43,8 @@ Source: "..\dist\LectureDesk\THIRD_PARTY_LICENSES\*"; DestDir: "{app}\THIRD_PART
 Source: "installed.marker"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\课堂实录"; Filename: "{app}\LectureDesk.exe"
-Name: "{autodesktop}\课堂实录"; Filename: "{app}\LectureDesk.exe"; Tasks: desktopicon
+Name: "{autoprograms}\拾课"; Filename: "{app}\LectureDesk.exe"
+Name: "{autodesktop}\拾课"; Filename: "{app}\LectureDesk.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\LectureDesk.exe"; Description: "启动 课堂实录"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\LectureDesk.exe"; Description: "启动 拾课"; Flags: nowait postinstall skipifsilent

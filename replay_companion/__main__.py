@@ -1801,11 +1801,21 @@ def make_server(home, port):
             self.reply(200, content, mime)
 
         def do_POST(self):
+            raw_rfile = self.rfile
+            try:
+                header_size = int(self.headers.get("Content-Length", "0"))
+            except (TypeError, ValueError):
+                header_size = 0
             if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
                     or self.headers.get("X-Lecture") != "1" or not self.path.startswith("/api/")):
+                # Drain small unread request bodies before 403 so Windows TCP does not RST the client.
+                if 0 < header_size <= 65536:
+                    try:
+                        raw_rfile.read(header_size)
+                    except OSError:
+                        pass
                 return self.reply(403, {"error": "请从本机控制台操作"})
             bytes_read = 0
-            raw_rfile = self.rfile
 
             class _CountingReader:
                 def read(self, n: int = -1) -> bytes:

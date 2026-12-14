@@ -269,7 +269,7 @@ def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
     # Mark portable distribution and include quick-start text
     (bundle_dir / "portable.marker").write_text("portable\n", encoding="utf-8")
     (bundle_dir / "README-便携版说明.txt").write_text(
-        f"Lecture Desk v{APP_VERSION} Windows x64 便携版（未代码签名）\n\n"
+        f"拾课（Lecture Desk） v{APP_VERSION} Windows x64 便携版（未代码签名）\n\n"
         "1. 直接双击 LectureDesk.exe 即可运行，无需安装 Python 或 Node.js。\n"
         "2. 便携版默认将笔记、配置与模型保存在本目录下的 data\\ 文件夹中。\n"
         "3. 升级新版本时，请勿删除或覆盖已有 data\\ 文件夹。\n"

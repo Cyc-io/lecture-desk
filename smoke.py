@@ -106,7 +106,7 @@ class Smoke(unittest.TestCase):
         base = self.serve(server)
         client = httpx.Client(base_url=base, trust_env=False)
         self.addCleanup(client.close)
-        self.assertIn("课堂实录", client.get("/").text)
+        self.assertIn("拾课", client.get("/").text)
         self.assertIn("/math-fonts/", client.get("/math.css").text)
         font = client.get("/math-fonts/KaTeX_Main-Regular.woff2")
         self.assertTrue(font.content.startswith(b"wOF2"))

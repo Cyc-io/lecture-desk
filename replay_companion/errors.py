@@ -33,7 +33,7 @@ def friendly_port_error(port: int, exc: BaseException | None = None) -> str:
     """Translate bind/port-in-use errors into clear Chinese instructions."""
     port_text = f"端口 {port}" if port else "本地服务端口"
     return (
-        f"启动失败：{port_text}已被其他程序占用（可能已打开另一个「课堂实录」窗口）。"
+        f"启动失败：{port_text}已被其他程序占用（可能已打开另一个「拾课」窗口）。"
         f"请关闭已有程序，或使用 --port 0 自动分配空闲端口后重试。"
     )
 

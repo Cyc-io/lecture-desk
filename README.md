@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/assets/logo.svg" alt="课堂实录 Logo" width="88" height="88">
+  <img src="docs/assets/logo.svg" alt="拾课 Logo" width="88" height="88">
 </p>
 
-<h1 align="center">课堂实录</h1>
+<h1 align="center">拾课</h1>
 
 <p align="center">
   <strong>主要面向中国药科大学（CPU）同学的 Windows 本地优先（Local-First）智教云课堂录播整理、离线中文语音识别、课件提取与可追溯 AI 笔记工作台</strong>
@@ -144,7 +144,7 @@ py -3.12 -m venv .build-venv
 **云课堂打不开或视频获取超时怎么办？** 先确认已连接校园网或学校 VPN，再刷新录播播放页并重新检测视频。
 
 - **Q：端口被占用怎么办？**
-  程序默认自动分配随机空闲端口（`--port 0`）。若手动指定端口冲突，会给出清晰中文提示；关闭已运行的 课堂实录 窗口或改用 `--port 0` 即可。
+  程序默认自动分配随机空闲端口（`--port 0`）。若手动指定端口冲突，会给出清晰中文提示；关闭已运行的 拾课 窗口或改用 `--port 0` 即可。
 - **Q：没有大模型 API Key 能用吗？**
   完全可以。本地离线语音转写、稀疏 PPT 抽帧与本地 OCR、自动规则章节划分、提取课件 PDF、SRT/WebVTT/TXT/MD 导出与纯本地期末复习汇编均无需 API Key。
 - **Q：「提取课件」导出的 PDF 可以像原 PPT 一样直接编辑文字吗？**

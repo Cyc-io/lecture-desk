@@ -102,7 +102,7 @@ jobs:
         run: |
           $sums = Get-Content dist\SHA256SUMS.txt -Raw
           @"
-          ## Lecture Desk ${{ steps.ver.outputs.tag }}
+          ## 拾课 ${{ steps.ver.outputs.tag }}
 
           - **Commit SHA**: ``${{ steps.ver.outputs.sha }}``
           - **Platform**: Windows 10/11 x64（无需安装 Python 或 Node.js）
@@ -137,6 +137,6 @@ jobs:
           gh release create "${{ steps.ver.outputs.tag }}" $assets `
             --draft --verify-tag `
             --target "${{ steps.ver.outputs.sha }}" `
-            --title "Lecture Desk ${{ steps.ver.outputs.tag }}" `
+            --title "拾课 ${{ steps.ver.outputs.tag }}" `
             --notes-file dist\RELEASE_NOTES.md `
             $preFlag

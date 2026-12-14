@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -47,6 +48,22 @@ class UnsafeSessionPath(LibraryError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def _atomic_replace(temporary: Path, target: Path) -> None:
+    """Replace target atomically, retrying transient Windows sharing/antivirus locks."""
+    _retry_windows_lock(lambda: temporary.replace(target))
+
+
+def _retry_windows_lock(action):
+    """Retry transient Windows sharing/antivirus PermissionError locks."""
+    for attempt in range(10):
+        try:
+            return action()
+        except PermissionError:
+            if os.name != "nt" or attempt >= 9:
+                raise
+            time.sleep(0.01 * (attempt + 1))
 
 
 def _revision(text: str) -> str:
@@ -324,7 +341,7 @@ class Library:
         Library._check_file(path)
         if not path.exists():
             return default
-        return json.loads(path.read_text(encoding="utf-8-sig"))
+        return json.loads(_retry_windows_lock(lambda: path.read_text(encoding="utf-8-sig")))
 
     @staticmethod
     def _signature(directory: Path) -> str:
@@ -334,9 +351,7 @@ class Library:
             Library._check_file(path)
             digest.update(name.encode("utf-8"))
             if path.is_file():
-                with path.open("rb") as stream:
-                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                        digest.update(chunk)
+                digest.update(_retry_windows_lock(path.read_bytes))
             else:
                 digest.update(b"<missing>")
         digest.update(bytes([any(directory.glob("audio-*.wav"))]))
@@ -826,7 +841,7 @@ class Library:
                         stream.write(text)
                         stream.flush()
                         os.fsync(stream.fileno())
-                    temporary.replace(path)
+                    _atomic_replace(temporary, path)
                 except Exception:
                     if temporary:
                         temporary.unlink(missing_ok=True)
@@ -886,7 +901,7 @@ class Library:
                 json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
                 stream.flush()
                 os.fsync(stream.fileno())
-            temporary.replace(path)
+            _atomic_replace(temporary, path)
         except Exception:
             if temporary:
                 temporary.unlink(missing_ok=True)

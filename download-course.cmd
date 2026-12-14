@@ -14,6 +14,6 @@ set "RESULT=%ERRORLEVEL%"
 pause
 exit /b %RESULT%
 :missing
-echo 请先启动 Lecture Desk 安装依赖并打开专用浏览器。
+echo 请先启动「拾课」安装依赖并打开专用浏览器。
 pause
 exit /b 1

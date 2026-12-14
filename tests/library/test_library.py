@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from replay_companion.library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
-from replay_companion.library.core import SCHEMA_VERSION
+from replay_companion.library.core import SCHEMA_VERSION, _atomic_replace
 
 SID = "1" * 32
 OTHER = "2" * 32
@@ -300,3 +300,23 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.lib.note_state(SID), winner)
         self.assertTrue(second.search(winner["markdown"]))
         self.assertEqual(len(second.list_versions(SID)), 2)
+
+    def test_atomic_replace_retries_transient_windows_permission_error(self):
+        src = self.root / "src.tmp"
+        dst = self.root / "dst.json"
+        src.write_text('{"ok":true}', encoding="utf-8")
+        attempts = {"count": 0}
+        real_replace = Path.replace
+
+        def flaky_replace(path_self, target):
+            if path_self == src and attempts["count"] < 2:
+                attempts["count"] += 1
+                raise PermissionError(5, "Access is denied", str(target))
+            return real_replace(path_self, target)
+
+        with patch("replay_companion.library.core.os.name", "nt"), \
+             patch("replay_companion.library.core.time.sleep"), \
+             patch.object(Path, "replace", flaky_replace):
+            _atomic_replace(src, dst)
+        self.assertEqual(attempts["count"], 2)
+        self.assertEqual(dst.read_text(encoding="utf-8"), '{"ok":true}')

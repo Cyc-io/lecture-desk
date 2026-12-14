@@ -359,7 +359,7 @@ def main():
     args = parser.parse_args()
     browser = BrowserManager(args.profile)
     if not browser._alive():
-        raise Problem("请先使用「课堂实录」打开专用浏览器，选好已授权的录播课")
+        raise Problem("请先使用「拾课」打开专用浏览器，选好已授权的录播课")
     choices = {}
     for page in browser._pages():
         if urlsplit(page["url"]).hostname not in ("ylb.cpu.edu.cn", "skt.cpu.edu.cn"):
@@ -395,7 +395,7 @@ def main():
 
     tab_id, _ = choices[args.key]
     path = fetch_selected(browser, tab_id, args.key, args.output, progress=report)
-    print(f"已保存 {path}\n在「课堂实录」点击「选择本地 MP4」即可离线解析。")
+    print(f"已保存 {path}\n在「拾课」点击「选择本地 MP4」即可离线解析。")
 
 
 if __name__ == "__main__":
