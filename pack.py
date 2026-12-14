@@ -68,7 +68,6 @@ FILES = (
     "replay_companion/benchmarks.py",
     "replay_companion/browser.py",
     "replay_companion/capture.py",
-    "replay_companion/cloud_catalog.py",
     "replay_companion/content_filter.py",
     "replay_companion/courseware.py",
     "replay_companion/engine.py",

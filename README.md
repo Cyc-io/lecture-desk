@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <code>v1.0.0</code> · <code>Windows 10/11 x64</code> · <code>AGPL-3.0-or-later</code> · <code>100% 本地优先 / 无 Key 离线可用</code>
+  <code>v1.0.1</code> · <code>Windows 10/11 x64</code> · <code>AGPL-3.0-or-later</code> · <code>100% 本地优先 / 无 Key 离线可用</code>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.0-windows-x64-setup.exe"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E5%AE%89%E8%A3%85%E7%89%88_(setup.exe)-0f766e?style=for-the-badge" alt="一键下载 Windows 安装版"></a>
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.0-windows-x64-portable.zip"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E4%BE%BF%E6%90%BA%E7%89%88_(portable.zip)-1e293b?style=for-the-badge" alt="一键下载 Windows 便携版"></a>
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest"><img src="https://img.shields.io/badge/%E6%9F%A5%E7%9C%8B%E5%85%A8%E9%83%A8%E9%99%84%E4%BB%B6-v1.0.0_Releases-475569?style=for-the-badge" alt="查看 v1.0.0 Releases"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.1-windows-x64-setup.exe"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E5%AE%89%E8%A3%85%E7%89%88_(setup.exe)-0f766e?style=for-the-badge" alt="一键下载 Windows 安装版"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.1-windows-x64-portable.zip"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E4%BE%BF%E6%90%BA%E7%89%88_(portable.zip)-1e293b?style=for-the-badge" alt="一键下载 Windows 便携版"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest"><img src="https://img.shields.io/badge/%E6%9F%A5%E7%9C%8B%E5%85%A8%E9%83%A8%E9%99%84%E4%BB%B6-v1.0.1_Releases-475569?style=for-the-badge" alt="查看 v1.0.1 Releases"></a>
 </p>
 
 ---
@@ -44,7 +44,7 @@
 
 1. **离线高速解析优先 + 统一音视频导入 + 实时挂课兼容**
    - 主要适配**中国药科大学（CPU）智教云（`ylb.cpu.edu.cn`）**，同时兼容常见高校网课与本地音视频文件。
-   - 三大入口：「云课堂一键读取课程/课次并勾选多节批量下载生成笔记（含个人每周课表按星期与节次自动匹配课程名）」「导入音视频（支持拖拽与批量导入 `MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG`，纯音频自动跳过抽帧与 OCR）」「实时后台挂课（单课 WASAPI + 实验性多课独立音轨隔离）」。
+   - 三大入口：「云课堂快速生成笔记（授权 MP4 离线高速解析，含个人每周课表按星期与节次自动匹配课程名）」「导入音视频（支持拖拽与批量导入 `MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG`，纯音频自动跳过抽帧与 OCR）」「实时后台挂课（单课 WASAPI + 实验性多课独立音轨隔离）」。
    - 三种模式：极速文字模式（音频优先）、完整图文模式（并行 ASR + 稀疏 PPT 采样 + 本地 WinRT OCR）、仅保存素材模式（绝不调用付费模型）。
    - **无 Key 纯本地离线可用**：未配置大模型 API Key 时仍可完整离线完成转写、自动章节划分、提取课件 PDF、字幕导出与本地期末复习汇编。
 
@@ -78,9 +78,9 @@
 
 > **无需安装 Python 或 Node.js**，下载后直接运行即可（内置 LGPL-2.1+ FFmpeg 8.1.3 与 PyAV 18.1.1 源码编译解码库；同页提供对应源码与哈希校验）。
 
-- **[一键下载 Windows 安装版 (`LectureDesk-1.0.0-windows-x64-setup.exe`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.0-windows-x64-setup.exe)**（推荐 · 免管理员权限安装，自动创建桌面快捷方式，用户数据位于 `%LOCALAPPDATA%\LectureDesk\data`，覆盖升级保留原有笔记与模型）。
-- **[一键下载 Windows 便携版 (`LectureDesk-1.0.0-windows-x64-portable.zip`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.0-windows-x64-portable.zip)**（解压至任意目录后双击 `LectureDesk.exe` 即可运行，数据保存在程序目录 `data\`）。
-- **[源码与合规附件 (`Releases v1.0.0`)](https://github.com/Cyc-io/lecture-desk/releases/latest)**：同页提供纯源码归档 `lecture-desk-source.zip`、`LectureDesk-1.0.0-third-party-corresponding-source.zip`（FFmpeg/PyAV 对应源码与构建脚本）以及 `SHA256SUMS.txt`。
+- **[一键下载 Windows 安装版 (`LectureDesk-1.0.1-windows-x64-setup.exe`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.1-windows-x64-setup.exe)**（推荐 · 免管理员权限安装，自动创建桌面快捷方式，用户数据位于 `%LOCALAPPDATA%\LectureDesk\data`，覆盖升级保留原有笔记与模型）。
+- **[一键下载 Windows 便携版 (`LectureDesk-1.0.1-windows-x64-portable.zip`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.0.1-windows-x64-portable.zip)**（解压至任意目录后双击 `LectureDesk.exe` 即可运行，数据保存在程序目录 `data\`）。
+- **[源码与合规附件 (`Releases v1.0.1`)](https://github.com/Cyc-io/lecture-desk/releases/latest)**：同页提供纯源码归档 `lecture-desk-source.zip`、`LectureDesk-1.0.1-third-party-corresponding-source.zip`（FFmpeg/PyAV 对应源码与构建脚本）以及 `SHA256SUMS.txt`。
 
 > **关于未签名提示**：开源版本目前未购买商业代码签名证书。Windows SmartScreen 首次提示时，请点击 **「更多信息 → 仍要运行」**，并确认下载自官方 GitHub Releases 且通过 `Get-FileHash <文件> -Algorithm SHA256` 核对 `SHA256SUMS.txt` 一致。
 
