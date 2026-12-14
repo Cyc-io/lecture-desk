@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/assets/logo.svg" alt="Lecture Desk Logo" width="88" height="88">
+  <img src="docs/assets/logo.svg" alt="课堂实录 Logo" width="88" height="88">
 </p>
 
-<h1 align="center">Lecture Desk · 课堂实录</h1>
+<h1 align="center">课堂实录</h1>
 
 <p align="center">
-  <strong>面向大学生的 Windows 本地优先（Local-First）课堂录播整理、离线中文语音识别、课件提取与可追溯 AI 笔记工作台</strong>
+  <strong>主要面向中国药科大学（CPU）同学的 Windows 本地优先（Local-First）智教云课堂录播整理、离线中文语音识别、课件提取与可追溯 AI 笔记工作台</strong>
 </p>
 
 <p align="center">
@@ -43,6 +43,7 @@
 ## 核心特性
 
 1. **离线高速解析优先 + 统一音视频导入 + 实时挂课兼容**
+   - 主要适配**中国药科大学（CPU）智教云（`ylb.cpu.edu.cn`）**，同时兼容常见高校网课与本地音视频文件。
    - 三大入口：「云课堂一键读取课程/课次并勾选多节批量下载生成笔记（含个人每周课表按星期与节次自动匹配课程名）」「导入音视频（支持拖拽与批量导入 `MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG`，纯音频自动跳过抽帧与 OCR）」「实时后台挂课（单课 WASAPI + 实验性多课独立音轨隔离）」。
    - 三种模式：极速文字模式（音频优先）、完整图文模式（并行 ASR + 稀疏 PPT 采样 + 本地 WinRT OCR）、仅保存素材模式（绝不调用付费模型）。
    - **无 Key 纯本地离线可用**：未配置大模型 API Key 时仍可完整离线完成转写、自动章节划分、提取课件 PDF、字幕导出与本地期末复习汇编。
@@ -143,7 +144,7 @@ py -3.12 -m venv .build-venv
 **云课堂打不开或视频获取超时怎么办？** 先确认已连接校园网或学校 VPN，再刷新录播播放页并重新检测视频。
 
 - **Q：端口被占用怎么办？**
-  程序默认自动分配随机空闲端口（`--port 0`）。若手动指定端口冲突，会给出清晰中文提示；关闭已运行的 Lecture Desk 窗口或改用 `--port 0` 即可。
+  程序默认自动分配随机空闲端口（`--port 0`）。若手动指定端口冲突，会给出清晰中文提示；关闭已运行的 课堂实录 窗口或改用 `--port 0` 即可。
 - **Q：没有大模型 API Key 能用吗？**
   完全可以。本地离线语音转写、稀疏 PPT 抽帧与本地 OCR、自动规则章节划分、提取课件 PDF、SRT/WebVTT/TXT/MD 导出与纯本地期末复习汇编均无需 API Key。
 - **Q：「提取课件」导出的 PDF 可以像原 PPT 一样直接编辑文字吗？**

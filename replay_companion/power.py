@@ -28,7 +28,7 @@ class _WindowsPowerBackend:
             context = _ReasonContext()
             context.version = 0
             context.flags = 0x1
-            context.simple_reason = "Lecture Desk 正在录制"
+            context.simple_reason = "「课堂实录」正在录制"
             create = api.PowerCreateRequest
             create.argtypes = [ctypes.POINTER(_ReasonContext)]
             create.restype = ctypes.c_void_p
