@@ -21,6 +21,7 @@ from .health import HealthMonitor
 from .intelligence import CancellationToken
 from .media_registry import MediaRegistry
 from .ocr import close_shared_ocr
+from .offline_video import _parse_vod
 from .offline_pipeline import (
     ResourcePolicy,
     build_resource_policies,
@@ -889,6 +890,14 @@ class TaskCoordinator:
             raw_ranges = params.get("timeRanges")
             if (isinstance(raw_ranges, str) and raw_ranges.strip()) or (isinstance(raw_ranges, list) and len(raw_ranges) > 0):
                 raise Problem("GPT-6.3 Astra 直接视频理解会上传完整本地视频文件，暂不支持「自定义处理时间段」裁剪；请清空时间段后再确认，或改用原有本地离线解析模式。")
+        if source_kind == "cloud" and "directCloudTracks" in params:
+            direct_tracks = params.get("directCloudTracks")
+            if not isinstance(direct_tracks, list) or not direct_tracks:
+                raise Problem("缺少有效的云课堂回放视频轨道")
+            for item in direct_tracks:
+                if not isinstance(item, dict) or not item.get("url"):
+                    raise Problem("云课堂回放视频轨道缺少地址")
+                _parse_vod(str(item["url"]))
         course = course_name(params.get("course") or "离线课程")
         task_id = uuid.uuid4().hex
         sid = params.get("sessionId") if (isinstance(params.get("sessionId"), str) and len(params.get("sessionId")) == 32) else uuid.uuid4().hex
@@ -1084,6 +1093,30 @@ class TaskCoordinator:
                 record["error"] = "用户已取消任务"
                 record["updatedAt"] = datetime.now().astimezone().isoformat()
             return self._public_offline_task(record)
+
+    def delete_offline_task(self, task_id: str) -> dict[str, Any]:
+        with self._lock:
+            record = self._offline_tasks.get(task_id)
+            if not record:
+                raise Problem("未找到指定的离线任务")
+            if record["status"] in ("queued", "running", "paused"):
+                raise Problem("任务正在进行中，请先取消后再删除")
+            self._offline_tasks.pop(task_id, None)
+            self._offline_controls.pop(task_id, None)
+        self._persist_queue()
+        return {"deleted": task_id}
+
+    def clear_completed_offline_tasks(self) -> dict[str, Any]:
+        with self._lock:
+            removed_ids = [
+                tid for tid, rec in self._offline_tasks.items()
+                if rec.get("status") == "completed"
+            ]
+            for tid in removed_ids:
+                self._offline_tasks.pop(tid, None)
+                self._offline_controls.pop(tid, None)
+        self._persist_queue()
+        return {"removed": len(removed_ids)}
 
     def is_offline_task_direct_video(self, task_id: str) -> bool:
         with self._lock:

@@ -1316,3 +1316,32 @@ button, summary { touch-action: manipulation; }
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+.eval-task-list { display: grid; gap: 8px; max-height: 360px; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
+.eval-task-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.eval-task-row label { display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer; flex: 1; }
+.eval-task-row input[type=checkbox] {
+  flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent);
+  cursor: pointer; scroll-margin-block: 0;
+}
+.eval-task-list :where(input, button), .session-table :where(input, button) { scroll-margin-block: 0; }
+.eval-task-meta { font-size: 12px; color: var(--ink-muted); white-space: nowrap; }
+.eval-auto-logs {
+  max-height: 140px; overflow: auto; padding: 8px 12px; font-size: 12px;
+  color: var(--ink-secondary); background: var(--surface-subtle);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  display: grid; gap: 4px;
+}
+.wx-video-list { max-height: 270px; }
+.wrap-bar { flex-wrap: wrap; gap: 8px; }
+.seg-compact .seg-btn { padding: 3px 10px; font-size: 12px; }
+.badge-pill {
+  display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 500; background: var(--surface-subtle);
+  border: 1px solid var(--border); color: var(--ink-secondary);
+}
+.badge-pill.is-ok { background: var(--accent-soft); color: var(--accent); border-color: transparent; }

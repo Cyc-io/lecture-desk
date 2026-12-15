@@ -3,6 +3,7 @@ Audio-first extraction -> Bounded-queue streaming ASR -> Parallel sparse PPT + O
 Non-destructive content filtering -> Multi-stage caching -> Incremental AI note generation."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 import os
@@ -13,7 +14,7 @@ import time
 from typing import Any, Callable, Optional
 import uuid
 
-from .asr import ASR_MODEL_VERSION, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
+from .asr import ASR_MODEL_VERSION, borrow_recognizer, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
 from .astra_video import AstraVideoError, validate_astra_request
 from .benchmarks import SpeedHistory
 from .content_filter import run_content_filter
@@ -33,10 +34,18 @@ from .intelligence.chapters import generate_rule_chapters, load_chapters, save_c
 from .intelligence.generator import CancellationToken
 from .media_registry import MediaRegistry
 from .ocr import shared_ocr
-from .offline_video import download as download_cloud_track, make_range_fetcher, resolve_tracks as resolve_cloud_tracks
+from .offline_video import (
+    Track,
+    _parse_vod,
+    download as download_cloud_track,
+    make_range_fetcher,
+    resolve_tracks as resolve_cloud_tracks,
+)
 from .presets import PRESETS
 from .provider import Problem
 from .stage_cache import FingerprintIndex, StageCache, compute_media_fingerprint, stage_key
+
+_ORIG_GET_SHARED_RECOGNIZER = get_shared_recognizer
 
 
 @dataclass(frozen=True)
@@ -253,12 +262,36 @@ def run_offline_pipeline(
     on_stage("probe", "running", 10, "正在检测媒体信息…")
     try:
         if source_kind == "cloud":
-            tab_id = str(params.get("tabId") or "").strip()
-            if browser is None or (not tab_id and not browser.tabs().get("tabs")):
-                raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
-            tab_id, found = resolve_cloud_tracks(browser, tab_id)
-            if not found:
-                raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
+            direct_tracks = params.get("directCloudTracks")
+            if isinstance(direct_tracks, list) and direct_tracks:
+                found = []
+                for idx, item in enumerate(direct_tracks):
+                    if not isinstance(item, dict) or not item.get("url"):
+                        continue
+                    url = str(item["url"])
+                    _parse_vod(url)
+                    has_audio = item.get("hasAudio")
+                    found.append(Track(
+                        index=idx,
+                        width=int(item.get("width") or 0),
+                        height=int(item.get("height") or 0),
+                        duration=float(item.get("duration") or 0),
+                        primary=bool(item.get("primary")),
+                        _src=url,
+                        muted=(has_audio is False),
+                        paused=False,
+                        has_audio_hint=has_audio if isinstance(has_audio, bool) else None,
+                        ready_state=4,
+                    ))
+                if not found:
+                    raise Problem("未找到有效的已验证云课堂 MP4 视频源")
+            else:
+                tab_id = str(params.get("tabId") or "").strip()
+                if browser is None or (not tab_id and not browser.tabs().get("tabs")):
+                    raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
+                tab_id, found = resolve_cloud_tracks(browser, tab_id)
+                if not found:
+                    raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
             audio_sel = str(params.get("audioTrackKey") or "auto")
             slide_sel = str(params.get("slideTrackKey") or "auto")
 
@@ -662,36 +695,45 @@ def run_offline_pipeline(
                         return
                     try:
                         recognizer = None
+                        worker_threads = (
+                            policy.asr_threads
+                            if policy.cpu_concurrency <= 1
+                            else max(1, min(policy.asr_threads, max(2, (os.cpu_count() or 2) // max(1, policy.cpu_concurrency))))
+                        )
                         asr_started_at[0] = time.monotonic()
-                        while True:
-                            item = asr_q.get()
-                            if item is None:
-                                break
-                            if any_cancelled():
-                                continue
-                            wav_p, seg_s, seg_e = item
-                            if quiet_pcm(wav_p):
-                                quiet_files.add(wav_p)
-                                continue
-                            if asr_fn is None and recognizer is None:
-                                on_stage("asr", "running", 2, "正在校验/复用本地 SenseVoice 模型…")
-                                prepare_asr(models_dir, lambda m: on_stage("asr", "running", 5, m))
-                                recognizer = get_shared_recognizer(models_dir, num_threads=policy.asr_threads)
-                            if asr_fn is not None:
-                                seg_lines = asr_fn(wav_p, seg_s, seg_e)
-                            else:
-                                seg_lines = transcribe_chunk(
-                                    wav_p,
-                                    models_dir,
-                                    recognizer=recognizer,
-                                    cancel_check=any_cancelled,
-                                    pause_event=pause_event,
-                                    offset_sec=seg_s,
-                                )
-                            asr_lines_out.extend(seg_lines)
-                            asr_done_chunks += 1
-                            pct = min(99.0, (seg_e / max(duration, 1.0)) * 100.0) if duration > 0 else min(95.0, asr_done_chunks * 20.0)
-                            on_stage("asr", "running", pct, f"已完成第 {asr_done_chunks} 段 · {len(asr_lines_out)} 条")
+                        with ExitStack() as rec_stack:
+                            while True:
+                                item = asr_q.get()
+                                if item is None:
+                                    break
+                                if any_cancelled():
+                                    continue
+                                wav_p, seg_s, seg_e = item
+                                if quiet_pcm(wav_p):
+                                    quiet_files.add(wav_p)
+                                    continue
+                                if asr_fn is None and recognizer is None:
+                                    on_stage("asr", "running", 2, "正在校验/复用本地 SenseVoice 模型…")
+                                    prepare_asr(models_dir, lambda m: on_stage("asr", "running", 5, m))
+                                    if get_shared_recognizer is _ORIG_GET_SHARED_RECOGNIZER:
+                                        recognizer = rec_stack.enter_context(borrow_recognizer(models_dir, num_threads=worker_threads))
+                                    else:
+                                        recognizer = get_shared_recognizer(models_dir, num_threads=policy.asr_threads)
+                                if asr_fn is not None:
+                                    seg_lines = asr_fn(wav_p, seg_s, seg_e)
+                                else:
+                                    seg_lines = transcribe_chunk(
+                                        wav_p,
+                                        models_dir,
+                                        recognizer=recognizer,
+                                        cancel_check=any_cancelled,
+                                        pause_event=pause_event,
+                                        offset_sec=seg_s,
+                                    )
+                                asr_lines_out.extend(seg_lines)
+                                asr_done_chunks += 1
+                                pct = min(99.0, (seg_e / max(duration, 1.0)) * 100.0) if duration > 0 else min(95.0, asr_done_chunks * 20.0)
+                                on_stage("asr", "running", pct, f"已完成第 {asr_done_chunks} 段 · {len(asr_lines_out)} 条")
                         asr_wall = max(0.01, time.monotonic() - (asr_started_at[0] or time.monotonic()))
                         perf_metrics["asrWallSec"] = round(asr_wall, 3)
                         if duration > 0 and asr_done_chunks > 0:

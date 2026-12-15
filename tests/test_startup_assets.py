@@ -13,8 +13,8 @@ class StartupAssetTests(unittest.TestCase):
         static = assets()
         html = static["/"][1].decode()
         script = static["/app.js"][1].decode()
-        self.assertEqual(re.findall(r'data-view="(\w+)"', html), ["dashboard", "library", "tasks", "settings"])
-        self.assertEqual(re.findall(r'data-entry="(\w+)"', html), ["cloud_offline", "local_mp4", "realtime"])
+        self.assertEqual(re.findall(r'data-view="(\w+)"', html), ["dashboard", "library", "tasks", "evaluation", "settings"])
+        self.assertEqual(re.findall(r'data-entry="(\w+)"', html), ["cloud_offline", "local_mp4"])
         self.assertEqual(re.findall(r'data-course-mode="(\w+)"', html), ["read", "edit", "export"] * 2)
         for removed in ("dashMetrics", "dashLocalMp4Btn", "readerGoEditorBtn", "editorBackReaderBtn"):
             self.assertNotIn(removed, html + script)

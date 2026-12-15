@@ -151,6 +151,10 @@
               <span>任务中心</span>
               <span class="nav-badge" id="navTaskBadge" hidden></span>
             </button>
+            <button class="nav-item" data-view="evaluation">
+              <svg class="icon"><use href="#ic-check"/></svg>
+              <span>自动评教</span>
+            </button>
 
             <button class="nav-item" data-view="settings">
               <svg class="icon"><use href="#ic-settings"/></svg>
@@ -229,7 +233,6 @@
             <div class="segmented" id="dashEntryHero" role="group" aria-label="课程来源">
               <button class="seg-btn active" data-entry="cloud_offline" id="entryCloudOfflineBtn"><svg class="icon" aria-hidden="true"><use href="#ic-cloud"/></svg>云课堂</button>
               <button class="seg-btn" data-entry="local_mp4" id="entryLocalMp4Btn"><svg class="icon" aria-hidden="true"><use href="#ic-video"/></svg>本地音视频</button>
-              <button class="seg-btn" data-entry="realtime" id="entryRealtimeBtn"><svg class="icon" aria-hidden="true"><use href="#ic-record"/></svg>实时录制</button>
             </div>
 
             <div id="dashVoiceWarning" class="notice-yellow" role="status" hidden>
@@ -239,7 +242,7 @@
               </button>
             </div>
             <div class="network-guide">
-              <p id="campusNotice">推荐在校园网环境下使用云课堂，校外可连接学校 VPN。<span id="offCloudPageGuide">请在专用浏览器中打开课程视频。</span></p>
+              <p id="campusNotice">推荐在校园网环境下使用云课堂，校外可连接学校 VPN。</p>
               <details id="campusProxy" hidden>
                 <summary>检测到网络代理，查看连接建议</summary>
                 <p class="hint-text" id="campusProxyText"></p>
@@ -248,26 +251,45 @@
             <!-- Streamlined Offline Processing Composer (Default View) -->
             <div class="panel mt-16" id="offlineComposerPanel">
               <div class="panel-head">
-                <div>
-                  <h2 id="offComposerTitle">课程播放页</h2>
-                </div>
                 <div class="inline-gap">
-                  <button class="btn-secondary btn-sm" id="offBrowserOpenBtn">
-                    <svg class="icon"><use href="#ic-browser"/></svg>
-                    <span>打开云课堂</span>
-                  </button>
-                  <button class="btn-secondary btn-sm" id="offDetectTracksBtn">检测机位</button>
+                  <h2 id="offComposerTitle">微信小程序课程回放</h2>
                 </div>
               </div>
 
-              <!-- Cloud Tab Picker (shown in cloud_offline entry) -->
-              <div class="inline-bar mt-12" id="offCloudSourceBar">
-                <select id="offCloudTab" class="flex-1" aria-label="选择云课堂课程标签页">
-                  <option value="">等待打开课程播放页</option>
-                </select>
-                <span class="hint-inline" id="offTrackSummary" role="status"></span>
+              <!-- Mini Program Direct Course & Video Picker (default in cloud_offline) -->
+              <div class="mt-12" id="offWxSourcePanel">
+                <div class="inline-bar wrap-bar">
+                  <span class="badge-pill" id="offWxAuthBadge">未登录</span>
+                  <button class="btn-primary btn-sm" type="button" id="offWxLoginBtn">微信打开即登录</button>
+                  <button class="btn-secondary btn-sm" type="button" id="offWxStopLoginBtn" hidden>取消等待</button>
+                  <button class="btn-secondary btn-sm" type="button" id="offWxRefreshCoursesBtn">同步我的课程</button>
+                  <button class="btn-ghost btn-sm" type="button" id="offWxLoadCaptureBtn">从抓包记录载入</button>
+                </div>
+                <p class="hint-text mt-6" id="offWxStatusLine">点击「微信打开即登录」后，在 PC 微信打开学校小程序即可自动获取全部已选课程与回放列表。</p>
+                <div class="form-grid mt-8" id="offWxCourseSelectors">
+                  <div class="field">
+                    <label for="offWxTerm">学期</label>
+                    <select id="offWxTerm"><option value="">登录后自动获取学期</option></select>
+                  </div>
+                  <div class="field">
+                    <label for="offWxCourse">选择课程</label>
+                    <select id="offWxCourse"><option value="">请先同步课程列表</option></select>
+                  </div>
+                </div>
+                <div class="inline-bar mt-10 wrap-bar" id="offWxVideoToolbar">
+                  <span class="hint-inline flex-1" id="offWxVideoCount">选择课程后将列出本学期所有课节回放</span>
+                  <select id="offWxCameraMode" class="input-sm" aria-label="回放机位选择">
+                    <option value="auto" selected>机位：自动（教师声音 + 课件PPT）</option>
+                    <option value="teacher">机位：仅教师画面</option>
+                    <option value="vga">机位：课件 PPT 画面（教师声音）</option>
+                    <option value="student">机位：学生画面</option>
+                  </select>
+                  <button type="button" class="btn-ghost btn-sm" id="offWxSelectAllBtn">全选 / 反选</button>
+                </div>
+                <div id="offWxVideoList" class="eval-task-list wx-video-list mt-8">
+                  <p class="muted-empty">暂无回放列表。请先登录并选择上方课程。</p>
+                </div>
               </div>
-              <div class="warning-callout mt-8" id="offPortalHint" hidden></div>
 
               <!-- Local Audio/Video Picker & Drag-and-Drop (shown in local_mp4 entry) -->
               <div class="mt-12" id="offLocalSourceBar" hidden>
@@ -291,14 +313,6 @@
                 </div>
                 </details>
                 <p class="hint-text" id="offLocalSummary"></p>
-              </div>
-
-              <!-- Explicit Incompatibility Banner (never silent fallback) -->
-              <div class="warning-callout mt-12" id="offFallbackBanner" hidden>
-                <div class="inline-bar">
-                  <span id="offFallbackText" class="flex-1"></span>
-                  <button class="btn-secondary btn-sm" id="offSwitchRealtimeBtn">切换至实时后台挂课</button>
-                </div>
               </div>
 
               <!-- Duplicate Fingerprint Notice -->
@@ -416,70 +430,6 @@
               </div>
             </div>
 
-            <div class="mt-16" id="dashRealtimeGrid" hidden>
-              <div class="panel">
-                <div class="panel-head">
-                  <div>
-                    <h2>实时录制</h2>
-                    <p class="panel-desc">通过本机专用浏览器后台录制授权录播课，音频与登录态均保存在本地。</p>
-                  </div>
-                  <button class="btn-secondary btn-sm" id="dashGoTasks">
-                    <svg class="icon"><use href="#ic-sliders"/></svg>
-                    <span>进入任务中心</span>
-                  </button>
-                </div>
-                <div class="form-grid">
-                  <div class="field span-2">
-                    <label for="dashCourse">课程名称</label>
-                    <input id="dashCourse" maxlength="100" placeholder="打开课程页后自动识别，或手动填写">
-                    <label for="dashTemplate">笔记模板</label>
-                    <select id="dashTemplate"></select>
-                    <small id="dashMatch" class="hint-text"></small>
-                  </div>
-                </div>
-                <details class="adv-details mt-12">
-                  <summary>处理方式、课件与采样</summary>
-                  <div class="form-grid mt-12">
-                  <div class="field">
-                    <label for="dashPreset">学科预设</label>
-                    <select id="dashPreset"></select>
-                  </div>
-                  <div class="field">
-                    <label for="dashSpeed">目标倍速</label>
-                    <select id="dashSpeed">
-                      <option value="0">跟随播放器</option>
-                      <option value="2" selected>目标 2×</option>
-                      <option value="1.5">目标 1.5×</option>
-                      <option value="1">目标 1×</option>
-                    </select>
-                  </div>
-                  </div>
-                </details>
-                <div class="inline-bar mt-12">
-                  <button class="btn-secondary" id="dashBrowserOpen">
-                    <svg class="icon"><use href="#ic-browser"/></svg>
-                    <span>打开云课堂</span>
-                  </button>
-                  <select id="dashBrowserTab" class="flex-1" aria-label="课程播放页">
-                    <option value="">等待在专用浏览器中打开录播课…</option>
-                  </select>
-                  <button class="btn-primary" id="dashBrowserStart" disabled>
-                    <svg class="icon"><use href="#ic-record"/></svg>
-                    <span>开始录制</span>
-                  </button>
-                </div>
-                <div class="check-row mt-12">
-                  <label class="checkbox-label">
-                    <input id="dashAutoGen" type="checkbox" checked>
-                    <span>播完自动生成复习笔记</span>
-                  </label>
-                </div>
-                <p class="hint-text" id="dashPortalHint" hidden></p>
-                <p class="hint-text" id="dashPrivacyHint"></p>
-              </div>
-
-            </div>
-
           </div>
           <div class="recent-courses">
             <div class="panel-head">
@@ -530,7 +480,10 @@
               <div>
                 <h2>离线解析任务队列</h2>
               </div>
-              <span class="hint-inline" id="offlineQueueSummary">当前无离线解析任务</span>
+              <div class="inline-gap">
+                <span class="hint-inline" id="offlineQueueSummary">当前无离线解析任务</span>
+                <button type="button" class="btn-ghost btn-sm" id="clearCompletedTasksBtn" hidden>一键清除已完成</button>
+              </div>
             </div>
             <div id="offlineTaskList" class="task-list">
               <p class="muted-empty">暂无离线解析任务。在工作台点击“快速生成笔记”或“导入本地视频”即可加入队列。</p>
@@ -769,6 +722,7 @@
               <strong id="libReviewCountText">已勾选 0 节课次</strong>
               <button type="button" class="btn-ghost btn-sm" id="libSelectSameCourseBtn">勾选同课全部</button>
               <button type="button" class="btn-ghost btn-sm" id="libClearSelectBtn">清空勾选</button>
+              <button type="button" class="btn-danger-ghost btn-sm" id="libBatchDeleteBtn">批量移入回收站</button>
               <button type="button" class="btn-primary btn-sm ml-auto" id="libGenReviewBtn">
                 <svg class="icon"><use href="#ic-edit"/></svg>
                 <span>生成复习总结</span>
@@ -1149,6 +1103,100 @@
                 <div class="subhead">本次导出记录</div>
                 <div id="exportHistoryList" class="export-result-list mt-8"></div>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 6B: TERMINAL & IN-CLASS TEACHING EVALUATION -->
+        <section class="view" id="view-evaluation" data-title="自动评教">
+          <h2 class="view-title">自动评教（期末 + 随堂）</h2>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>1. 微信登录</h2>
+                <p class="panel-desc">点击下方按钮后，在 PC 微信打开一次学校小程序即可自动登录并同步待评课程（期末与随堂共用登录态）。</p>
+              </div>
+              <span class="badge" id="evalAuthBadge">未登录</span>
+            </div>
+
+            <div class="inline-gap mt-12" style="flex-wrap:wrap">
+              <button type="button" class="btn-primary" id="evalWechatStartBtn">微信打开即登录</button>
+              <button type="button" class="btn-ghost" id="evalWechatStopBtn" hidden>取消等待</button>
+            </div>
+
+            <div class="info-callout mt-12" id="evalStatusBox">尚未登录。点击「微信打开即登录」并在 PC 微信打开学校小程序即可开始。</div>
+          </div>
+
+          <div class="panel mt-16">
+            <div class="panel-head">
+              <div>
+                <h2>2. 期末自动评教</h2>
+                <p class="panel-desc">支持按课程勾选，默认给予 100 分并自动附带 20 字以上正面评语；也可切换为 97 分档。</p>
+              </div>
+              <div class="inline-gap">
+                <button type="button" class="btn-secondary btn-sm" id="evalFetchBtn">刷新待评列表</button>
+                <button type="button" class="btn-ghost btn-sm" id="evalSelectAllBtn">全选 / 取消</button>
+              </div>
+            </div>
+
+            <div class="inline-bar mt-12" style="flex-wrap:wrap">
+              <select id="evalModeSelect" aria-label="默认打分档位">
+                <option value="full" selected>默认 100 分（附 20+ 字评语）</option>
+                <option value="mid">97 分档（90~97 免强制评语）</option>
+              </select>
+              <input id="evalCommentInput" class="flex-1" maxlength="300" value="教师备课充分，重点突出，讲解清晰耐心，课堂氛围良好，收获非常大！" placeholder="评语内容（>=98 或 <90 分时至少 20 字）" aria-label="评教评语">
+              <button type="button" class="btn-primary" id="evalSubmitBtn" disabled>一键提交选中评教</button>
+            </div>
+
+            <div id="evalTaskList" class="eval-task-list mt-12">
+              <p class="muted-empty">完成微信登录后，这里会自动列出待评教课程。</p>
+            </div>
+          </div>
+
+          <div class="panel mt-16">
+            <div class="panel-head">
+              <div>
+                <h2>3. 随堂自动评教</h2>
+                <p class="panel-desc">支持直接拉取当前开放中的随堂评教，或输入老师课堂发布的动态码自动完成星级评价。</p>
+              </div>
+              <div class="inline-gap">
+                <button type="button" class="btn-secondary btn-sm" id="inclassFetchBtn">刷新随堂列表</button>
+                <button type="button" class="btn-ghost btn-sm" id="inclassSelectAllBtn">全选 / 取消</button>
+              </div>
+            </div>
+
+            <div class="inline-bar mt-12" style="flex-wrap:wrap">
+              <select id="inclassStarsSelect" aria-label="随堂评教星级">
+                <option value="5" selected>默认 5 星满分</option>
+                <option value="4">4 星良好</option>
+              </select>
+              <label class="checkbox-label compact"><input type="checkbox" id="inclassGoodTagsCheck" checked> 附带好评标签</label>
+              <input id="inclassCommentInput" class="flex-1" maxlength="300" placeholder="随堂评语（选填）" aria-label="随堂评语">
+              <button type="button" class="btn-primary" id="inclassSubmitBtn" disabled>一键提交随堂评教</button>
+            </div>
+
+            <div class="inline-bar mt-12" style="flex-wrap:wrap">
+              <input id="inclassDynamicCodeInput" maxlength="32" placeholder="输入课堂随堂评教动态码（如有）" aria-label="随堂评教动态码" style="max-width:260px">
+              <button type="button" class="btn-secondary" id="inclassCodeSubmitBtn">动态码自动评教</button>
+            </div>
+
+            <div class="inline-bar mt-12" style="flex-wrap:wrap">
+              <select id="inclassAutoIntervalSelect" aria-label="自动检查间隔">
+                <option value="30">每 30 秒检查</option>
+                <option value="60" selected>每 1 分钟检查</option>
+                <option value="180">每 3 分钟检查</option>
+                <option value="300">每 5 分钟检查</option>
+              </select>
+              <button type="button" class="btn-secondary" id="inclassAutoStartBtn">开启定时自动评教</button>
+              <button type="button" class="btn-ghost" id="inclassAutoStopBtn" hidden>停止监控</button>
+              <span class="badge" id="inclassAutoBadge">未开启</span>
+            </div>
+
+            <div class="info-callout mt-12" id="inclassStatusBox" hidden></div>
+            <div id="inclassAutoLogs" class="eval-auto-logs mt-8" hidden></div>
+            <div id="inclassTaskList" class="eval-task-list mt-12">
+              <p class="muted-empty">点击「刷新随堂列表」查看当前开放中的随堂评教，或直接输入课堂动态码提交。</p>
             </div>
           </div>
         </section>

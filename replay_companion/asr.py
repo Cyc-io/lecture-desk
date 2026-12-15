@@ -1,6 +1,7 @@
 """Local-only Chinese ASR powered by SenseVoice and resumable verified downloads."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import os
 import threading
@@ -43,11 +44,16 @@ ASR_MODEL_VERSION = "sensevoice-int8-2024-07-17"
 _HASH_CACHE_LOCK = threading.Lock()
 _HASH_CACHE: dict[tuple[str, int, int], bool] = {}
 
+_PREPARE_LOCK = threading.Lock()
 _RECOGNIZER_LOCK = threading.Lock()
 _SHARED_RECOGNIZER: dict[str, object] = {
     "key": None,
     "instance": None,
 }
+MAX_POOLED_RECOGNIZERS = 4
+_IDLE_RECOGNIZERS: dict[tuple[str, int], list[object]] = {}
+_DECODE_LOCKS_GUARD = threading.Lock()
+_DECODE_LOCKS: dict[int, threading.Lock] = {}
 _DECODE_LOCK = threading.Lock()
 
 
@@ -168,33 +174,34 @@ def prepare(
     folder.mkdir(parents=True, exist_ok=True)
     runner = downloader or ModelDownloader(retries=2)
     results = []
-    for spec in sensevoice_specs(folder, replace_existing=replace_existing):
-        def _on_progress(event: DownloadProgress, file_name: str = spec.name) -> None:
-            if detailed_progress is not None:
-                detailed_progress(event)
-            if progress is not None:
-                if event.total_bytes:
-                    pct = event.percent if event.percent is not None else 0.0
-                    progress(
-                        f"下载中文语音模型 · {file_name} · {pct:.0f}% "
-                        f"({event.bytes_received / 1e6:.1f}/{event.total_bytes / 1e6:.1f} MB · {event.source_host})"
-                    )
-                else:
-                    progress(f"下载中文语音模型 · {file_name} · {event.bytes_received / 1e6:.1f} MB")
+    with _PREPARE_LOCK:
+        for spec in sensevoice_specs(folder, replace_existing=replace_existing):
+            def _on_progress(event: DownloadProgress, file_name: str = spec.name) -> None:
+                if detailed_progress is not None:
+                    detailed_progress(event)
+                if progress is not None:
+                    if event.total_bytes:
+                        pct = event.percent if event.percent is not None else 0.0
+                        progress(
+                            f"下载中文语音模型 · {file_name} · {pct:.0f}% "
+                            f"({event.bytes_received / 1e6:.1f}/{event.total_bytes / 1e6:.1f} MB · {event.source_host})"
+                        )
+                    else:
+                        progress(f"下载中文语音模型 · {file_name} · {event.bytes_received / 1e6:.1f} MB")
 
-        try:
-            res = runner.download(spec, progress=_on_progress, control=control)
-            results.append({
-                "name": spec.name,
-                "size": res.size,
-                "sha256": res.sha256,
-                "sourceHost": res.source_host,
-                "elapsedSeconds": round(res.elapsed_seconds, 2),
-            })
-        except DownloadCancelled:
-            raise Problem("中文语音模型下载已取消，已完成断点已保留以便续传") from None
-        except DownloadError as exc:
-            raise Problem(str(exc)) from None
+            try:
+                res = runner.download(spec, progress=_on_progress, control=control)
+                results.append({
+                    "name": spec.name,
+                    "size": res.size,
+                    "sha256": res.sha256,
+                    "sourceHost": res.source_host,
+                    "elapsedSeconds": round(res.elapsed_seconds, 2),
+                })
+            except DownloadCancelled:
+                raise Problem("中文语音模型下载已取消，已完成断点已保留以便续传") from None
+            except DownloadError as exc:
+                raise Problem(str(exc)) from None
     return results
 
 
@@ -222,35 +229,81 @@ def import_model_file(
         raise Problem(str(exc)) from None
 
 
-def get_shared_recognizer(folder: Path, *, num_threads: int | None = None):
-    """Reuse a single SenseVoice recognizer across tasks to avoid reloading the 239 MB model."""
+def _create_recognizer(resolved: Path, threads: int):
     try:
         import sherpa_onnx
     except (ImportError, OSError):
         raise Problem("本地语音依赖未就绪，请使用 64 位 Python 3.12 重新运行 start.bat") from None
+    return sherpa_onnx.OfflineRecognizer.from_sense_voice(
+        model=str(resolved / "model.int8.onnx"),
+        tokens=str(resolved / "tokens.txt"),
+        language="zh",
+        use_itn=True,
+        num_threads=threads,
+    )
+
+
+def _get_decode_lock(recognizer) -> threading.Lock:
+    if recognizer is None:
+        return _DECODE_LOCK
+    rid = id(recognizer)
+    with _DECODE_LOCKS_GUARD:
+        lock = _DECODE_LOCKS.get(rid)
+        if lock is None:
+            lock = threading.Lock()
+            _DECODE_LOCKS[rid] = lock
+        return lock
+
+
+@contextmanager
+def borrow_recognizer(folder: Path, *, num_threads: int | None = None):
+    """Borrow an exclusive SenseVoice recognizer from a bounded pool for true parallel ASR."""
+    resolved = Path(folder).resolve()
+    threads = max(1, min(int(num_threads or min(os.cpu_count() or 1, 4)), os.cpu_count() or 1))
+    key = (str(resolved), threads)
+    recognizer = None
+    with _RECOGNIZER_LOCK:
+        bucket = _IDLE_RECOGNIZERS.get(key)
+        if bucket:
+            recognizer = bucket.pop()
+    if recognizer is None:
+        recognizer = _create_recognizer(resolved, threads)
+    try:
+        yield recognizer
+    finally:
+        kept = False
+        with _RECOGNIZER_LOCK:
+            total_pooled = sum(len(v) for v in _IDLE_RECOGNIZERS.values())
+            if total_pooled < MAX_POOLED_RECOGNIZERS:
+                _IDLE_RECOGNIZERS.setdefault(key, []).append(recognizer)
+                kept = True
+        if not kept:
+            with _DECODE_LOCKS_GUARD:
+                _DECODE_LOCKS.pop(id(recognizer), None)
+
+
+def get_shared_recognizer(folder: Path, *, num_threads: int | None = None):
+    """Reuse a single SenseVoice recognizer across tasks to avoid reloading the 239 MB model."""
     resolved = Path(folder).resolve()
     threads = max(1, min(int(num_threads or min(os.cpu_count() or 1, 4)), os.cpu_count() or 1))
     key = (str(resolved), threads)
     with _RECOGNIZER_LOCK:
         if _SHARED_RECOGNIZER["key"] == key and _SHARED_RECOGNIZER["instance"] is not None:
             return _SHARED_RECOGNIZER["instance"]
-        recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            model=str(resolved / "model.int8.onnx"),
-            tokens=str(resolved / "tokens.txt"),
-            language="zh",
-            use_itn=True,
-            num_threads=threads,
-        )
+        recognizer = _create_recognizer(resolved, threads)
         _SHARED_RECOGNIZER["key"] = key
         _SHARED_RECOGNIZER["instance"] = recognizer
         return recognizer
 
 
 def release_shared_recognizer() -> None:
-    """Explicitly release cached ASR model instance to reclaim RAM if requested."""
+    """Explicitly release cached ASR model instances to reclaim RAM if requested."""
     with _RECOGNIZER_LOCK:
         _SHARED_RECOGNIZER["key"] = None
         _SHARED_RECOGNIZER["instance"] = None
+        _IDLE_RECOGNIZERS.clear()
+    with _DECODE_LOCKS_GUARD:
+        _DECODE_LOCKS.clear()
 
 
 def _split_samples_by_pauses(
@@ -372,7 +425,7 @@ def transcribe_chunk(
                 if samples.size < rate / 10 or np.max(np.abs(samples.astype(float))) < 20:
                     continue
                 stamp = offset + (base_frame + seg_start) / rate
-                with _DECODE_LOCK:
+                with _get_decode_lock(recognizer):
                     stream = recognizer.create_stream()
                     stream.accept_waveform(rate, samples.astype(np.float32) / 32768.0)
                     recognizer.decode_stream(stream)

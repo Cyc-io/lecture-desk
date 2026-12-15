@@ -37,6 +37,18 @@ from .diagnostics.report import ReportExportError
 from .engine import Engine, NoteConflictProblem, course_name, read, save
 from .errors import CAMPUS_HINT
 from .errors import friendly_error, friendly_port_error
+from .evaluation import (
+    EvaluationSessionManager,
+    fetch_inclass_evaluations,
+    fetch_pending_tasks,
+    fetch_wx_course_videos,
+    fetch_wx_terms_and_courses,
+    fetch_wx_video_detail,
+    pick_wx_tracks,
+    submit_evaluations,
+    submit_inclass_by_dynamic_code,
+    submit_inclass_evaluations,
+)
 from .exporters import (
     export_docx,
     export_markdown_course,
@@ -290,6 +302,7 @@ def make_server(home, port):
             pass
     browser = BrowserManager(home / "browser_profile")
     coordinator = TaskCoordinator(engine, browser, home)
+    eval_manager = EvaluationSessionManager(home / "eval_capture")
     if preferences.get("resourcePolicy") in ("eco", "balanced", "performance"):
         try:
             coordinator.set_resource_policy(preferences["resourcePolicy"])
@@ -297,6 +310,7 @@ def make_server(home, port):
             pass
 
     busy = threading.Lock()
+    eval_busy = threading.Lock()
     picking = threading.Lock()
     prefs_lock = threading.Lock()
     export_lock = threading.Lock()
@@ -359,6 +373,13 @@ def make_server(home, port):
                 return run(action, data)
             finally:
                 busy.release()
+        if action in ("eval-submit", "eval-inclass-submit", "eval-inclass-code"):
+            if not eval_busy.acquire(False):
+                raise Problem("正在提交评教，请稍候")
+            try:
+                return run(action, data)
+            finally:
+                eval_busy.release()
         return run(action, data)
 
     def run(action, data):
@@ -1393,6 +1414,12 @@ def make_server(home, port):
                 )
             return coordinator.retry_offline_task(tid)
 
+        if action == "offline-task-delete":
+            return coordinator.delete_offline_task(str(data.get("taskId") or ""))
+
+        if action == "offline-task-clear-completed":
+            return coordinator.clear_completed_offline_tasks()
+
         if action == "offline-reprocess":
             sid = str(data.get("sessionId") or "")
             if not re.fullmatch(r"[a-f0-9]{32}", sid):
@@ -1624,6 +1651,158 @@ def make_server(home, port):
                 "sizeBytes": archive.stat().st_size,
                 "downloadUrl": register_download(archive, "application/zip"),
             }
+
+        # --------------------------------------------------------------
+        # Terminal Teaching Evaluation (WeChat Mini Program Integration)
+        # --------------------------------------------------------------
+        if action == "eval-state":
+            return eval_manager.public_state()
+
+        if action == "eval-capture-start":
+            return eval_manager.start_wechat_capture()
+
+        if action == "eval-capture-stop":
+            return eval_manager.stop_wechat_capture()
+
+        if action == "eval-preview":
+            return eval_manager.load_from_capture_file()
+
+        if action == "eval-tasks":
+            token, user_id, _ = eval_manager.resolve_credentials(
+                data.get("token", ""), data.get("userId", ""), ""
+            )
+            res = fetch_pending_tasks(token, user_id)
+            with eval_manager.lock:
+                eval_manager.activity_id = res.get("activityId", "")
+                eval_manager.tasks = res.get("tasks", [])
+                eval_manager.source = res.get("source", "live")
+            return eval_manager.public_state()
+
+        if action == "eval-submit":
+            token, user_id, user_name = eval_manager.resolve_credentials(
+                data.get("token", ""), data.get("userId", ""), data.get("userName", "")
+            )
+            activity_id = str(data.get("activityId") or eval_manager.activity_id or "").strip()
+            return submit_evaluations(
+                token,
+                user_id,
+                user_name,
+                activity_id,
+                data.get("taskIds", []),
+                comment=data.get("comment", ""),
+                prefer_mid_score=data.get("midScore") is True,
+            )
+
+        if action == "eval-inclass-tasks":
+            token, profile = eval_manager.resolve_profile()
+            res = fetch_inclass_evaluations(token, profile["userId"])
+            with eval_manager.lock:
+                eval_manager.inclass_open = res["open"]
+                eval_manager.inclass_total = res["total"]
+            return eval_manager.public_state()
+
+        if action == "eval-inclass-submit":
+            token, profile = eval_manager.resolve_profile()
+            selected_ids = set(str(x) for x in (data.get("eventIds") or []))
+            with eval_manager.lock:
+                events = [ev for ev in eval_manager.inclass_open if ev.get("id") in selected_ids]
+            return submit_inclass_evaluations(
+                token,
+                profile,
+                events,
+                stars=int(data.get("stars") or 5),
+                comment=data.get("comment", ""),
+                select_good_tags=data.get("selectGoodTags", True) is not False,
+            )
+
+        if action == "eval-inclass-code":
+            token, profile = eval_manager.resolve_profile()
+            return submit_inclass_by_dynamic_code(
+                token,
+                profile,
+                str(data.get("dynamicCode") or ""),
+                stars=int(data.get("stars") or 5),
+                comment=data.get("comment", ""),
+                select_good_tags=data.get("selectGoodTags", True) is not False,
+            )
+
+        if action == "eval-inclass-auto-start":
+            return eval_manager.start_inclass_auto(
+                interval_sec=int(data.get("intervalSec") or 60),
+                stars=int(data.get("stars") or 5),
+                comment=data.get("comment", ""),
+                select_good_tags=data.get("selectGoodTags", True) is not False,
+            )
+
+        if action == "eval-inclass-auto-stop":
+            return eval_manager.stop_inclass_auto()
+
+        if action == "wx-courses":
+            token, profile = eval_manager.resolve_profile()
+            return fetch_wx_terms_and_courses(
+                token,
+                profile["userId"],
+                open_id=profile.get("openId", ""),
+                school_year=str(data.get("schoolYear") or ""),
+                term=str(data.get("term") or ""),
+            )
+
+        if action == "wx-videos":
+            token, profile = eval_manager.resolve_profile()
+            weeks = data.get("weeks") if isinstance(data.get("weeks"), list) else []
+            videos = fetch_wx_course_videos(
+                token,
+                profile["userId"],
+                str(data.get("classId") or ""),
+                str(data.get("schoolYear") or ""),
+                str(data.get("term") or ""),
+                weeks=[str(w) for w in weeks],
+            )
+            return {"videos": videos}
+
+        if action == "wx-video-tracks":
+            token, profile = eval_manager.resolve_profile()
+            return fetch_wx_video_detail(
+                token,
+                profile["userId"],
+                str(data.get("videoId") or ""),
+            )
+
+        if action == "wx-videos-enqueue":
+            items = data.get("videos")
+            if not isinstance(items, list) or not items or len(items) > 20:
+                raise Problem("请选择 1 到 20 节课程回放视频")
+            mode = str(data.get("mode") or "fast_text")
+            will_call_ai = mode in ("fast_text", "full_multimedia") and data.get("skipNote") is not True
+            if will_call_ai and data.get("baseURL"):
+                check_destination(data)
+            token, profile = eval_manager.resolve_profile()
+            camera_mode = str(data.get("cameraMode") or "auto")
+            custom_name = str(data.get("course") or "").strip()
+            common_opts = {
+                k: v for k, v in data.items()
+                if k not in {"videos", "cameraMode", "course", "tabId"}
+            }
+            created = []
+            for entry in items:
+                vid = str(entry.get("videoId") or entry.get("id") or "") if isinstance(entry, dict) else str(entry or "")
+                detail = fetch_wx_video_detail(token, profile["userId"], vid)
+                audio_key, slide_key = pick_wx_tracks(detail["tracks"], camera_mode)
+                week_tag = f"第{detail['week']}周 " if detail.get("week") else ""
+                lesson_title = f"{detail['courseName']} · {week_tag}{detail['videoInfoName']}".strip(" ·")
+                if len(items) == 1 and custom_name:
+                    course_title = custom_name
+                else:
+                    course_title = lesson_title
+                created.append(coordinator.enqueue_offline_task({
+                    **common_opts,
+                    "course": course_name(course_title[:90] or "云课堂回放"),
+                    "sourceKind": "cloud",
+                    "directCloudTracks": detail["tracks"],
+                    "audioTrackKey": audio_key,
+                    "slideTrackKey": slide_key,
+                }))
+            return {"tasks": created, "count": len(created)}
 
         raise Problem("未知操作")
 
@@ -2064,6 +2243,10 @@ def make_server(home, port):
                 warmup.join()
             try:
                 update_manager.cancel()
+            except Exception:
+                pass
+            try:
+                eval_manager.close()
             except Exception:
                 pass
             try:
