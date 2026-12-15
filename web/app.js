@@ -18,7 +18,7 @@ const PORTAL_MESSAGES = {
   loading: '正在登录云课堂。若回调页停留超过 60 秒，将在原标签页尝试打开学生首页一次。',
   recovering: '正在原窗口重新打开学生首页，请等待学校完成跳转。',
   stalled: '已尝试恢复一次。若仍卡住，请关闭卡住的标签页后重新打开云课堂。',
-  home: '请在云课堂首页点击「课堂实录」，并点开具体视频播放页面后再开始处理。',
+  home: '请在云课堂首页点击“课堂实录”，并点开具体视频播放页面后再开始处理。',
   library: '当前停留在课程列表页，必须点进具体视频播放页面后才能解析或录制视频。',
 }
 
@@ -300,22 +300,29 @@ if (window.matchMedia) {
   })
 }
 
-function navigate(view) {
+function navigate(view, readerOptions = {}) {
   if (state.view === 'editor' && state.editorDirty && view !== 'editor') {
     if (!window.confirm('当前编辑器有未保存的笔记更改，确定离开吗？')) return
     state.editorDirty = false
   }
   state.view = view
   for (const v of qsa('.view')) v.classList.toggle('active', v.id === 'view-' + view)
-  for (const b of qsa('#mainNav .nav-item')) b.classList.toggle('active', b.dataset.view === (['reader', 'editor'].includes(view) ? 'library' : view))
+  for (const b of qsa('#mainNav .nav-item')) {
+    const selected = b.dataset.view === (['reader', 'editor'].includes(view) ? 'library' : view)
+    b.classList.toggle('active', selected)
+    if (selected) b.setAttribute('aria-current', 'page')
+    else b.removeAttribute('aria-current')
+  }
   const activeEl = $('view-' + view)
   $('pageHeading').textContent = activeEl?.dataset.title || '工作台'
-  $('appShell').classList.remove('sidebar-open')
+  setNavigation(false)
+  window.scrollTo(0, 0)
+  $('workspace').focus({preventScroll: true})
 
   if (view === 'library') refreshLibrary().catch(err => toast(err, 'error'))
   if (view === 'tasks') refreshWindows().catch(() => {})
   if (view === 'settings') renderSettingsView()
-  if (view === 'reader' && state.currentSession) renderReader()
+  if (view === 'reader' && state.currentSession) renderReader(readerOptions)
   if (view === 'editor' && state.currentSession) {
     renderEditor()
     selectEditorTab('markdown')
@@ -364,7 +371,7 @@ function updatePrivacyHints() {
   const buildMsg = autoChecked => {
     if (state.config.offlineOnly) return '仅本地离线 · 不调用模型，录音和逐字稿保存在本机。'
     if (ks.needsMigration && !ks.protected) {
-      return '检测到旧版明文密钥，请前往「设置与诊断」一键迁移至 Windows DPAPI 保护存储后再调用模型。'
+      return '检测到旧版明文密钥，请前往“设置与诊断”一键迁移至 Windows DPAPI 保护存储后再调用模型。'
     }
     if (!state.config.hasKey && state.config.baseURL === defaultUrl && autoChecked) {
       return '尚未配置 API Key。播完将保留本地录音与逐字稿，生成笔记前请先完成模型设置。'
@@ -384,7 +391,7 @@ function profileById(id) {
 function profileStatus(p) {
   if (!p) return ['offline', '纯离线']
   return p.hasKey || ['localhost', '127.0.0.1', '[::1]'].includes(new URL(p.baseURL).hostname)
-    ? ['ready', '已就绪'] : ['missing', '未配 Key']
+    ? ['ready', '已就绪'] : ['missing', '未配密钥']
 }
 
 function showProfiles(open) {
@@ -409,7 +416,8 @@ function updateTopSecurityIndicators() {
   const active = cfg.offlineOnly ? null : profileById(cfg.activeProfileId)
   const [status, label] = profileStatus(active)
   const title = active ? active.name + ' · ' + active.model + ' · ' + label : '仅本地离线'
-  $('topKeyText').textContent = title
+  $('topKeyText').textContent = active ? active.name + ' · ' + active.model : title
+  $('topKeyPill').setAttribute('aria-label', '切换模型方案，' + title)
   $('topKeyPill').title = '切换模型方案 · ' + title
   $('topKeyPill').dataset.status = status
   $('navSettingsDot').hidden = !state.keyStatus?.needsMigration
@@ -442,6 +450,7 @@ function editProfile(p, copy = false) {
   $('setBaseUrl').value = p?.baseURL || ''
   $('setProviderPreset').value = Object.values(PROVIDER_TEMPLATES).includes(p?.baseURL) ? p.baseURL : ''
   $('setModel').value = p?.model || ''
+  $('mediaPermissions').open = Boolean(p?.vision || (id && p.astraDirectVideo))
   $('setVision').checked = Boolean(p?.vision)
   $('setAstraDirectVideoDetails').open = $('setAstraDirectVideo').checked = Boolean(id && p.astraDirectVideo)
   state.editPrices = p?.notePrices || {}
@@ -578,17 +587,18 @@ function renderStatus(s) {
 
   // Sidebar live status
   const dot = $('sidebarDot')
+  $('sidebarStatus').dataset.active = String(anyRec || genActive || Boolean(s.importing))
   dot.className = 'status-dot ' + (anyRec ? 'live' : genActive || s.importing ? 'busy' : 'idle')
   if (singleRec) {
     $('sidebarStateLabel').textContent = `录制中 · ${formatDuration(s.elapsed)}`
   } else if (isolated.length) {
-    $('sidebarStateLabel').textContent = `并行录课 (${isolated.length} 门)`
+    $('sidebarStateLabel').textContent = `并行录课（${isolated.length} 门）`
   } else if (s.importing) {
     $('sidebarStateLabel').textContent = s.importing
   } else if (s.progress) {
     $('sidebarStateLabel').textContent = s.progress
   } else {
-    $('sidebarStateLabel').textContent = '准备就绪'
+    $('sidebarStateLabel').textContent = genActive ? '正在生成笔记' : '准备就绪'
   }
   const freeBytes = s.storage?.freeBytes
   $('sidebarDiskLabel').textContent = freeBytes != null ? `可用磁盘 ${formatBytes(freeBytes)}` : '磁盘状态未知'
@@ -601,8 +611,8 @@ function renderStatus(s) {
     navBadge.textContent = String(liveCount)
     $('topLivePill').hidden = false
     $('topLivePill').textContent = singleRec
-      ? `● 录制中 ${formatDuration(s.elapsed)}`
-      : `● 并行录课 ${isolated.length} 门`
+      ? `录制中 ${formatDuration(s.elapsed)}`
+      : `并行录课 ${isolated.length} 门`
   } else {
     navBadge.hidden = true
     $('topLivePill').hidden = true
@@ -926,9 +936,9 @@ function renderOfflineTasks(s) {
       el('div', {className: 'stage-checklist'}, stageRows),
       t.result?.voiceWarning ? el('div', {className: 'notice-yellow', text: t.result.voiceWarning}) : null,
       t.directVideo ? directSummary(t.result) : null,
-      dlLine ? el('p', {className: 'hint-text mt-6', text: dlLine}) : null,
-      activeDetail ? el('p', {className: 'hint-text mt-6', text: activeDetail}) : null,
-      t.error ? el('p', {className: 'hint-text mt-6', text: t.error}) : null,
+      dlLine ? el('p', {className: 'hint-text mt-8', text: dlLine}) : null,
+      activeDetail ? el('p', {className: 'hint-text mt-8', text: activeDetail}) : null,
+      t.error ? el('p', {className: 'hint-text mt-8', text: t.error}) : null,
     ]))
   }
 }
@@ -953,6 +963,7 @@ function setDashboardEntry(entry) {
     card.setAttribute('aria-pressed', String(card.dataset.entry === entry))
   }
   const isRealtime = entry === 'realtime'
+  $('entryTitle').textContent = isRealtime ? '实时录制课程' : '开始处理课程'
   $('campusNotice').hidden = entry === 'local_mp4'
   if (entry === 'local_mp4') {
     prefill('off', cleanCourseName(state.offlineLocalFiles[0]?.name || $('offLocalPathInput').value.split(/[;；\n]/)[0], true))
@@ -967,7 +978,7 @@ function setDashboardEntry(entry) {
   $('offDetectTracksBtn').hidden = entry !== 'cloud_offline'
   $('offFallbackBanner').hidden = true
   $('offDuplicateBanner').hidden = true
-  $('offComposerTitle').textContent = entry === 'cloud_offline' ? '选择课程标签页' : '选择音视频'
+  $('offComposerTitle').textContent = entry === 'cloud_offline' ? '课程播放页' : '本地文件'
   updateOfflineModeUI()
   refreshModeRecommendation().catch(() => {})
 }
@@ -985,11 +996,11 @@ function updateOfflineModeUI() {
     if (!canShowAstra) astraChk.checked = false
   }
   const useAstra = Boolean(canShowAstra && astraChk?.checked)
-  $('offPrivacyNote').textContent = state.config?.offlineOnly ? '仅本地离线 · 不调用模型。' : mode === 'assets_only'
-    ? '仅保存素材模式：全程本机运行，绝不调用任何付费 AI 模型，稍后可随时生成笔记。'
+  $('offPrivacyNote').textContent = state.config?.offlineOnly ? '仅在本机处理，不调用模型。' : mode === 'assets_only'
+    ? '仅在本机保存素材，稍后可生成笔记。'
     : useAstra
       ? `完整视频将发送至 ${state.config.baseURL}，提交前需授权。`
-      : state.config?.hasKey ? `本机转写 · 生成笔记时发送至 ${state.config.baseURL}` : '未配置密钥，仅在本机处理。'
+      : state.config?.hasKey ? `本机转写 · 生成笔记时发送至 ${state.config.baseURL}` : '未配置密钥，课程仅在本机处理。'
   renderRecommendHint()
 }
 
@@ -1286,7 +1297,7 @@ function renderNoteTimeline(entries) {
       type: 'button', className: 'timeline-link', title: entry.text.slice(0, 180),
       onClick: () => {
         if (state.currentSession?.media?.available) seekReaderVideo(entry.seconds)
-        entry.block?.scrollIntoView({behavior: 'smooth', block: 'center'})
+        entry.block?.scrollIntoView({behavior: scrollBehavior(), block: 'center'})
       },
     }, [
       el('span', {className: 'chapter-time', text: entry.clock}),
@@ -1356,6 +1367,7 @@ function syncModelSelection() {
   }
 }
 function renderTabs({tabs, portal, proxyHint}) {
+  const previousTab = state.selectedTab
   const list = tabs || []
   state.tabMap = new Map(list.map(t => [t.id, t]))
   if (!state.tabMap.has(state.selectedTab)) {
@@ -1364,17 +1376,21 @@ function renderTabs({tabs, portal, proxyHint}) {
   } else if (!state.userPickedTab && (state.tabMap.get(state.selectedTab)?.rank || 0) < 2 && (list[0]?.rank || 0) >= 2) {
     state.selectedTab = list[0].id
   }
+  if (previousTab !== state.selectedTab) $('offTrackSummary').textContent = ''
   const hasPlayback = list.some(t => t.rank >= 2)
   const portalMsg = (!hasPlayback && PORTAL_MESSAGES[portal]) || ''
+  $('campusProxy').hidden = !proxyHint
+  $('campusProxyText').textContent = proxyHint || ''
   const msg = [proxyHint, portalMsg].filter(Boolean).join(' ')
   for (const id of ['dashPortalHint', 'taskPortalHint']) {
-    $(id).hidden = !msg
-    $(id).textContent = msg
+    const hint = id === 'dashPortalHint' ? portalMsg : msg
+    $(id).hidden = !hint
+    $(id).textContent = hint
   }
   const selTab = state.tabMap.get(state.selectedTab)
   const offHintMsg = selTab?.rank === 1
-    ? '当前选中的是课程列表页，必须在专用浏览器中点进具体视频播放页面，才能检测机位或下载处理。'
-    : msg
+    ? '当前是课程列表。打开一节课的播放页后再检测机位。'
+    : portalMsg
   const offHintEl = $('offPortalHint')
   if (offHintEl) {
     offHintEl.textContent = offHintMsg
@@ -1384,7 +1400,7 @@ function renderTabs({tabs, portal, proxyHint}) {
     const sel = $(selId)
     if (!sel) continue
     if (document.activeElement === sel && state.tabMap.has(sel.value)) continue
-    sel.replaceChildren(new Option(list.length ? '请选择已打开的视频播放页…' : '等待在专用浏览器中打开具体视频播放页…', ''))
+    sel.replaceChildren(new Option(list.length ? '选择已打开的播放页' : '等待打开课程播放页', ''))
     for (const t of list) {
       const suffix = t.rank === 1 ? '（课程列表 · 需点进视频页）' : (list.length > 1 && t.rank >= 2 ? '（录播播放页）' : '')
       sel.add(new Option(t.title + suffix, t.id))
@@ -1458,6 +1474,7 @@ async function refreshLibrary(startup = false) {
   state.sessions = sessRes.sessions || []
   state.trash = trashRes.sessions || []
 
+  $('navLibCount').hidden = !state.sessions.length
   $('navLibCount').textContent = String(state.sessions.length)
   $('libTrashCount').textContent = String(state.trash.length)
 
@@ -1470,24 +1487,24 @@ function renderDashboardRecent() {
   container.replaceChildren()
   const recent = state.sessions.slice(0, 6)
   if (!recent.length) {
-    container.append(el('p', {className: 'muted-empty', text: '暂无录制或导入记录。打开云课堂挂课或导入本地 MP4 即可开始。'}))
+    container.append($('emptyCourses').content.cloneNode(true))
     return
   }
   for (const item of recent) {
     const [stLabel, stCls] = NOTE_STATUS_LABELS[item.note_status] || ['未知', '']
-    container.append(el('div', {
-      className: 'recent-row',
+    container.append(el('button', {
+      type: 'button', className: 'recent-row',
       onClick: () => openSessionInReader(item.session_id),
     }, [
-      el('div', {className: 'recent-row-main'}, [
+      el('span', {className: 'recent-row-main'}, [
         el('strong', {text: item.course}),
         el('small', {
           text: [formatDateTime(item.recorded_at), formatDuration(item.duration), item.teacher].filter(Boolean).join(' · '),
         }),
       ]),
-      el('div', {className: 'inline-gap'}, [
+      el('span', {className: 'recent-meta'}, [
         ...(item.tags || []).slice(0, 3).map(t => el('span', {className: 'tag-subtle', text: t})),
-        el('span', {className: `badge ${stCls}`, text: stLabel}),
+        el('span', {className: 'badge ' + stCls, text: stLabel}),
       ]),
     ]))
   }
@@ -1497,11 +1514,12 @@ function renderLibraryList() {
   const container = $('libSessionList')
   container.replaceChildren()
   const isTrash = state.showingTrash
-  $('libListHeading').textContent = isTrash ? '回收站（已软删除课程）' : '全部课程资料'
+  $('libListHeading').textContent = isTrash ? '回收站' : '全部课程'
   $('libListDesc').textContent = isTrash
     ? '回收站中的课程尚未删除原始文件，可随时还原；永久删除将不可恢复地清除整节课目录。'
-    : '本地 SQLite FTS5 索引管理，原始录音与 JSON 资料始终保留在 data/notes/。'
-  $('libTrashToggle').classList.toggle('btn-secondary', isTrash)
+    : '勾选同一门课的多个课次，可合并生成复习总结。'
+  $('libTrashToggle').setAttribute('aria-pressed', String(isTrash))
+  $('libTrashToggle').querySelector('span').textContent = isTrash ? '返回课程' : '回收站'
 
   let items = isTrash ? [...state.trash] : [...state.sessions]
   const courseFilter = $('libFilterCourse').value.trim().toLowerCase()
@@ -1522,9 +1540,13 @@ function renderLibraryList() {
     return true
   })
 
+  const filtering = Boolean(courseFilter || tagFilter.length || startFilter || endFilter || favOnly)
+  $('toggleFilters').classList.toggle('filtered', filtering)
   $('libTotalLabel').textContent = `${items.length} 节课程`
   if (!items.length) {
-    container.append(el('p', {className: 'muted-empty', text: isTrash ? '回收站为空。' : '未找到匹配的课程记录。'}))
+    updateLibraryReviewBar()
+    const message = filtering ? '没有匹配的课程，请调整筛选条件。' : isTrash ? '回收站为空。' : '从工作台处理第一节课后，就能在这里查找笔记。'
+    container.append(el('p', {className: 'muted-empty', text: message}))
     return
   }
 
@@ -1543,18 +1565,18 @@ function renderLibraryList() {
     const actions = []
     if (!isTrash) {
       actions.push(el('button', {
-        className: 'btn-primary btn-sm',
+        className: 'text-btn btn-sm',
         text: '阅读',
         onClick: () => openSessionInReader(item.session_id),
       }))
       actions.push(el('button', {
-        className: 'btn-secondary btn-sm',
-        text: '编辑/导出',
+        className: 'btn-ghost btn-sm',
+        text: '编辑与导出',
         onClick: () => openSessionInEditor(item.session_id),
       }))
       actions.push(el('button', {
         className: 'btn-ghost btn-sm',
-        text: '改名 / 课程信息',
+        text: '课程信息',
         onClick: () => openMetadataModal(item),
       }))
       actions.push(el('button', {
@@ -1599,6 +1621,8 @@ function renderLibraryList() {
 
     const starBtn = !isTrash ? el('button', {
       className: `icon-btn star-btn ${item.favorite ? 'starred' : ''}`,
+      'aria-pressed': String(Boolean(item.favorite)),
+      'aria-label': '收藏' + item.course,
       title: item.favorite ? '取消收藏' : '收藏',
       onClick: async () => {
         try {
@@ -1612,6 +1636,7 @@ function renderLibraryList() {
     const selectCb = canSelectForReview ? el('input', {
       type: 'checkbox',
       className: 'lib-select-cb',
+      'aria-label': '合并复习，' + item.course,
       title: '勾选以合并生成期末复习总结',
       checked: state.selectedSessionIds.has(item.session_id),
       onChange: e => {
@@ -1622,11 +1647,10 @@ function renderLibraryList() {
     }) : null
 
     container.append(el('div', {className: 'session-row'}, [
-      el('div', {}, [
+      el('div', {className: 'session-select'}, [selectCb, starBtn]),
+      el('div', {className: 'session-info'}, [
         el('div', {className: 'inline-gap'}, [
-          selectCb,
-          starBtn,
-          el('button', {
+          el(isTrash ? 'strong' : 'button', {
             className: 'session-title-link',
             text: item.course,
             onClick: () => !isTrash && openSessionInReader(item.session_id),
@@ -1638,7 +1662,7 @@ function renderLibraryList() {
         el('div', {className: 'session-sub'}, metaParts.map(p => el('span', {text: p}))),
       ]),
       el('div', {className: 'tag-list'}, (item.tags || []).map(t => el('span', {className: 'tag-subtle', text: t}))),
-      el('div', {className: 'inline-gap'}, actions),
+      el('div', {className: 'session-actions'}, actions),
     ]))
   }
   updateLibraryReviewBar()
@@ -1689,13 +1713,13 @@ async function runFullTextSearch() {
       return
     }
     for (const hit of res.hits) {
-      const snippetEl = el('p', {className: 'hit-snippet'})
+      const snippetEl = el('span', {className: 'hit-snippet'})
       appendHighlightedText(snippetEl, hit.snippet || '', query)
-      box.append(el('div', {
+      box.append(el('button', {
         className: 'hit-card',
         onClick: () => openSessionInReader(hit.sessionId, {highlightTime: hit.timestamp, highlightField: hit.field}),
       }, [
-        el('div', {className: 'inline-gap'}, [
+        el('span', {className: 'inline-gap'}, [
           el('strong', {text: hit.course}),
           el('span', {className: 'badge accent', text: FIELD_LABELS[hit.field] || hit.field}),
           hit.timestamp != null ? el('span', {className: 'tag-subtle', text: formatDuration(hit.timestamp)}) : null,
@@ -1740,8 +1764,7 @@ async function openSessionData(sessionId) {
 async function openSessionInReader(sessionId, options = {}) {
   try {
     await openSessionData(sessionId)
-    navigate('reader')
-    renderReader(options)
+    navigate('reader', options)
   } catch (err) { toast(err, 'error') }
 }
 
@@ -1753,6 +1776,12 @@ async function openSessionInEditor(sessionId) {
 }
 
 function setReaderLayout(toc, inspector, persist = true) {
+  if (state.view === 'reader' && (toc || inspector)) {
+    const controls = qs('.reader-layout-controls')
+    if (controls.getBoundingClientRect().bottom > window.innerHeight * 0.4) {
+      window.scrollBy(0, controls.getBoundingClientRect().top - qs('.topbar').offsetHeight)
+    }
+  }
   $('readerTocPanel').hidden = !toc
   $('readerInspector').hidden = !inspector
   for (const [id, visible, label] of [
@@ -1829,10 +1858,11 @@ function setFloating(value) {
   const before = slot.getBoundingClientRect()
   state.readerFloating = value
   dock.classList.toggle('floating', value)
+  $('readerSplitToggleBtn').setAttribute('aria-pressed', String(value))
   $('readerSplitToggleBtn').textContent = value ? '回到原位' : '悬浮小窗'
   $('readerSplitToggleBtn').title = value ? '回到顶部停靠' : '切换为悬浮小窗'
   minimizeReader(false)
-  if (value && before.bottom <= 54 && before.height) {
+  if (value && before.bottom <= qs('.topbar').offsetHeight && before.height) {
     window.scrollBy(0, slot.getBoundingClientRect().top - before.bottom)
   }
   scheduleReaderUpdate()
@@ -1842,6 +1872,7 @@ function closeReaderVideo() {
   state.readerVideoOpen = false
   $('readerVideo').pause()
   $('readerVideoDock').hidden = true
+  $('readerToggleVideoBtn').setAttribute('aria-expanded', 'false')
   setFloating(false)
 }
 
@@ -1855,10 +1886,17 @@ function placePlayer() {
   const floating = state.readerFloating && !dock.hidden
   const height = floating ? dock.offsetHeight : 0
   shell.style.setProperty('--mini-height', height + 'px')
+  // Reserve the default docking area. Explicit dragging still allows free placement.
+  const tocWidth = window.innerWidth > 1180 && !$('readerTocPanel').hidden ? 272 : 0
+  const room = Math.min(1440, document.documentElement.clientWidth) - inset - tocWidth - 64
+  const atHome = !playerOffset.x && !playerOffset.y
+  const beside = floating && atHome && room >= dock.offsetWidth + 420
+  shell.dataset.playerLayout = !floating || !atHome ? '' : beside ? 'side' : 'bottom'
+  shell.style.setProperty('--player-space', (beside ? dock.offsetWidth : 0) + 'px')
   if (!floating) return
   const maxX = document.documentElement.clientWidth - inset - dock.offsetWidth - 24
   const tocOverlay = window.matchMedia('(max-width: 1180px)').matches && !$('readerTocPanel').hidden
-  const maxY = (narrow && !drawer.hidden) || tocOverlay ? 0 : window.innerHeight - height - 174
+  const maxY = (narrow && !drawer.hidden) || tocOverlay ? 0 : window.innerHeight - height - 188
   dock.style.right = (12 + inset + Math.max(0, Math.min(maxX, playerOffset.x))) + 'px'
   dock.style.bottom = (60 + Math.max(0, Math.min(maxY, playerOffset.y))) + 'px'
 }
@@ -1870,17 +1908,22 @@ function scheduleReaderUpdate() {
     if (state.view !== 'reader' || $('readerShell').hidden) return
     const video = $('readerVideo')
     if (state.readerVideoOpen && !state.readerFloating && !video.paused &&
-        $('readerVideoSlot').getBoundingClientRect().bottom <= 54) setFloating(true)
+        $('readerVideoSlot').getBoundingClientRect().bottom <= qs('.topbar').offsetHeight) setFloating(true)
     $('readerTop').hidden = window.scrollY <= 320
+    // Keep the drawer below both navigation rows, including before they stick.
+    const controls = qs('.reader-layout-controls').getBoundingClientRect()
+    $('readerShell').style.setProperty('--drawer-top', Math.ceil(controls.bottom + 8) + 'px')
     placePlayer()
     const paper = $('readerPaper').getBoundingClientRect()
-    const distance = Math.max(1, paper.height - window.innerHeight + 110)
-    const progress = Math.max(0, Math.min(1, (110 - paper.top) / distance))
+    const start = controls.height + qs('.topbar').offsetHeight
+    const reserved = $('readerShell').dataset.playerLayout === 'bottom' ? $('readerVideoDock').offsetHeight + 68 : 0
+    const distance = Math.max(1, paper.height - window.innerHeight + start + reserved)
+    const progress = Math.max(0, Math.min(1, (start - paper.top) / distance))
     $('readerProgress').value = $('readerTocProgress').value = progress * 100
     let lo = 0, hi = readerHeadings.length
     while (lo < hi) {
       const mid = (lo + hi) >> 1
-      if (readerHeadings[mid].getBoundingClientRect().top <= 130 || progress === 1) lo = mid + 1
+      if (readerHeadings[mid].getBoundingClientRect().top <= start + 24 || progress === 1) lo = mid + 1
       else hi = mid
     }
     const index = readerHeadings.length ? Math.max(0, lo - 1) : -1
@@ -1899,6 +1942,10 @@ function scheduleReaderUpdate() {
   })
 }
 
+function scrollBehavior() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+}
+
 function bindReaderViewport() {
   const dock = $('readerVideoDock'), video = $('readerVideo')
   const more = $('readerMore')
@@ -1914,7 +1961,7 @@ function bindReaderViewport() {
   window.addEventListener('resize', scheduleReaderUpdate)
   const observer = new ResizeObserver(scheduleReaderUpdate)
   for (const id of ['readerVideoDock', 'readerPaper', 'readerInspector', 'readerTocPanel']) observer.observe($(id))
-  $('readerTop').onclick = () => window.scrollTo({top: 0, behavior: 'smooth'})
+  $('readerTop').onclick = () => window.scrollTo({top: 0, behavior: scrollBehavior()})
   $('readerPlay').onclick = () => video.paused ? video.play().catch(() => toast('无法播放当前媒体', 'warning')) : video.pause()
   for (const event of ['play', 'pause']) video.addEventListener(event, () => {
     $('readerPlay').textContent = video.paused ? '播放' : '暂停'
@@ -1938,6 +1985,11 @@ function bindReaderViewport() {
   } catch {}
   const grip = $('readerGrip')
   let drag
+  grip.ondblclick = () => {
+    playerOffset = {x: 0, y: 0}
+    try { localStorage.removeItem('ld_mini_offset') } catch {}
+    scheduleReaderUpdate()
+  }
   grip.onpointerdown = e => {
     if (e.button !== 0) return
     grip.setPointerCapture(e.pointerId)
@@ -1975,6 +2027,7 @@ function renderReader(options = {}) {
   showVoiceWarning($('readerVoiceWarning'), s.voiceWarning, s.processingMode)
   $('readerTitle').textContent = s.course
   $('readerFavBtn').classList.toggle('starred', Boolean(s.favorite))
+  $('readerFavBtn').setAttribute('aria-pressed', String(Boolean(s.favorite)))
 
   const meta = $('readerMeta')
   meta.replaceChildren()
@@ -1984,7 +2037,7 @@ function renderReader(options = {}) {
     s.semester, s.teacher, s.week, s.section,
     s.note_version ? `版本 v${s.note_version}` : null,
   ].filter(Boolean)
-  for (const b of bits) meta.append(el('span', {text: b}))
+  meta.append(el('span', {text: bits.join(' · ')}))
   for (const t of (s.tags || [])) meta.append(el('span', {className: 'tag-subtle', text: t}))
 
   const note = s.note
@@ -2079,18 +2132,18 @@ function renderReader(options = {}) {
         toc.append(el('button', {
           className: `toc-link lvl-${lvl}`,
           text: h.textContent,
-          onClick: () => h.scrollIntoView({behavior: 'smooth', block: 'start'}),
+          onClick: () => h.scrollIntoView({behavior: scrollBehavior(), block: 'start'}),
         }))
       })
     }
   } else {
     renderNoteTimeline([])
     prose.replaceChildren(
-      el('h2', {text: '尚未生成 AI 复习笔记'}),
+      el('h2', {text: '还没有课堂笔记'}),
       el('p', {
         text: s.transcriptAligned?.length
-          ? '本节课已完成本地语音转写与基础章节划分（见左侧章节与右侧逐字稿），可直接导出 SRT/WebVTT 字幕，或在配置 API Key 后点击右上角「生成笔记」。'
-          : '本节课已保留本地录音与板书截图。点击右上角「生成笔记」将先进行本机 CPU 中文转写，再整理为结构化笔记。',
+          ? '逐字稿可在资料栏查看，也可导出为 SRT 或 WebVTT 字幕。选择模型后即可生成笔记。'
+          : '本节课已保留本地录音与板书截图。点击右上角“生成笔记”将先进行本机 CPU 中文转写，再整理为结构化笔记。',
       }),
     )
   }
@@ -2103,7 +2156,7 @@ function renderReader(options = {}) {
   renderReaderEmphasis(s)
   // Right Inspector: Reference & Attached Courseware
   renderReaderCourseware(s)
-  $('readerReferenceBox').textContent = s.referenceText || '暂无课件/OCR 补充文字。可上传参考课件（PDF/PPTX/TXT/MD）或在「编辑 · 版本 · 导出 → 课件/OCR 补充文本」中维护。'
+  $('readerReferenceBox').textContent = s.referenceText || '暂无课件/OCR 补充文字。可上传参考课件（PDF/PPTX/TXT/MD）或在“编辑 · 版本 · 导出 → 课件/OCR 补充文本”中维护。'
   // Right Inspector: Filter report
   renderReaderFilterReport(s)
   // Local Video Player Dock
@@ -2137,7 +2190,7 @@ function renderReaderChapters(s) {
   const chapters = s.chapters || []
   const srcMap = {ai: 'AI 划分', rules: '本地规则', manual: '手动编辑', none: '暂无章节'}
   const src = s.chaptersMeta?.source || (chapters.length ? 'rules' : 'none')
-  if (metaEl) metaEl.textContent = chapters.length ? `${chapters.length} 个章节 · ${srcMap[src] || src}` : '暂无章节，可点击「重划」或「编辑」'
+  if (metaEl) metaEl.textContent = chapters.length ? `${chapters.length} 个章节 · ${srcMap[src] || src}` : '暂无章节，可点击“重划”或“编辑”'
   editor.hidden = !state.editingChapters
   list.hidden = Boolean(state.editingChapters)
   if (state.editingChapters) {
@@ -2210,7 +2263,7 @@ function jumpToChapter(ch) {
   if (bestLine) {
     lines.forEach(l => l.classList.remove('playing-now'))
     bestLine.classList.add('playing-now')
-    bestLine.scrollIntoView({behavior: 'smooth', block: 'nearest'})
+    bestLine.scrollIntoView({behavior: scrollBehavior(), block: 'nearest'})
   }
   // 3. Scroll matching heading in note reader
   const prose = $('readerProse')
@@ -2222,7 +2275,7 @@ function jumpToChapter(ch) {
     if (matchedHeading) break
   }
   if (matchedHeading) {
-    matchedHeading.scrollIntoView({behavior: 'smooth', block: 'start'})
+    matchedHeading.scrollIntoView({behavior: scrollBehavior(), block: 'start'})
   }
   // Mark active chapter button
   for (const item of qsa('.chapter-item', $('readerChaptersList'))) {
@@ -2239,6 +2292,7 @@ function renderReaderVideoPlayer(s) {
   const wrap = $('readerVideoPlayerWrap')
   const missingBox = $('readerVideoMissingBox')
   toggleBtn.hidden = false
+  toggleBtn.setAttribute('aria-expanded', String(Boolean(state.readerVideoOpen)))
   toggleBtn.querySelector('span').textContent = media.available ? (isAudio ? '音频联动' : '视频联动') : '关联本地媒体'
   wrap.classList.toggle('audio-only', Boolean(isAudio))
   const playable = Boolean(media.available && media.streamUrl)
@@ -2291,7 +2345,7 @@ function seekReaderVideo(seconds) {
   const media = s.media || {}
   if (!media.available || !media.streamUrl) return
   state.readerVideoOpen = true
-  if (!state.readerFloating && $('readerVideoSlot').getBoundingClientRect().top < 54) setFloating(true)
+  if (!state.readerFloating && $('readerVideoSlot').getBoundingClientRect().top < qs('.topbar').offsetHeight) setFloating(true)
   $('readerVideoDock').hidden = false
   minimizeReader(false)
   scheduleReaderUpdate()
@@ -2411,7 +2465,7 @@ function renderReaderTranscript(s, highlightTime = null) {
     const orig = seg.original_video_time
     const isMatch = highlightTime != null && rec != null && Math.abs(rec - highlightTime) < 2.5
     const jumpSec = orig != null ? orig : rec
-    const row = el('div', {
+    const row = el('button', {
       className: `tr-line ${isMatch ? 'highlight' : ''}`,
       dataset: {
         sourceId: seg.id || '',
@@ -2420,16 +2474,16 @@ function renderReaderTranscript(s, highlightTime = null) {
       },
       onClick: () => { if (jumpSec != null) seekReaderVideo(jumpSec) },
     }, [
-      el('div', {className: 'tr-stamps'}, [
+      el('span', {className: 'tr-stamps'}, [
         rec != null ? el('span', {text: `录制 ${formatDuration(rec)}`}) : null,
         orig != null && orig !== rec ? el('span', {className: 'tr-orig', text: `原视频 ${formatDuration(orig)}`}) : null,
       ]),
-      el('div', {text: seg.text}),
+      el('span', {text: seg.text}),
     ])
     if (isMatch && !targetEl) targetEl = row
     list.append(row)
   }
-  if (targetEl) targetEl.scrollIntoView({behavior: 'smooth', block: 'center'})
+  if (targetEl) targetEl.scrollIntoView({behavior: scrollBehavior(), block: 'center'})
 }
 
 function renderReaderSlides(s) {
@@ -2439,7 +2493,7 @@ function renderReaderSlides(s) {
   const rawBoards = s.rawBoards || []
   const frames = noteFrames.length ? noteFrames : rawBoards
   if (!frames.length) {
-    list.append(el('p', {className: 'muted-empty', text: '暂无 PPT 关键帧（使用「完整图文模式」或录制模式后将在此展示）。'}))
+    list.append(el('p', {className: 'muted-empty', text: '暂无 PPT 关键帧（使用“完整图文模式”或录制模式后将在此展示）。'}))
     return
   }
   frames.forEach((frame, idx) => {
@@ -2878,7 +2932,7 @@ function renderDpapiBanner(profile) {
     banner.append(
       el('div', {}, [
         el('strong', {text: '发现旧版明文 API Key 配置'}),
-        el('div', {className: 'hint-inline', text: '点击右侧按钮原子迁移至 Windows 当前用户 DPAPI 加密保护并移除明文字段。'}),
+        el('div', {className: 'hint-inline', text: '迁移将使用当前 Windows 账户加密密钥，并移除明文。'}),
       ]),
       el('button', {
         type: 'button',
@@ -2900,10 +2954,10 @@ function renderDpapiBanner(profile) {
     banner.append(el('span', {text: ks.reason || 'API 地址已变化，为保护安全未复用旧密钥，请输入新地址对应的 API Key 后保存。'}))
   } else if (ks.protected && ks.hasKey) {
     banner.className = 'security-banner ok'
-    banner.append(el('span', {text: '✓ 当前 API Key 已由 Windows DPAPI（当前用户作用域）加密保护，且严格绑定至当前 Base URL。'}))
+    banner.append(el('span', {text: '密钥已由 Windows DPAPI 加密，仅用于当前地址。'}))
   } else {
     banner.className = 'security-banner'
-    banner.append(el('span', {text: '尚未保存加密 API Key。输入密钥并保存后将自动启用 Windows DPAPI 保护。'}))
+    banner.append(el('span', {text: '尚未保存密钥。保存时由 Windows DPAPI 加密。'}))
   }
 }
 
@@ -2930,7 +2984,7 @@ function renderTemplatesManager() {
                 state.templates = res.templates
                 populateTemplateSelects()
                 renderTemplatesManager()
-                toast(`已删除模板「${tpl.name}」`)
+                toast(`已删除模板“${tpl.name}”`)
               } catch (err) { toast(err, 'error') }
             },
           }),
@@ -2942,7 +2996,7 @@ function renderTemplatesManager() {
       ]),
       el('p', {className: 'panel-desc', text: tpl.description || '自定义笔记整理模板'}),
       el('div', {className: 'tag-list'}, (tpl.required_sections || []).slice(0, 5).map(sec => el('span', {className: 'tag-subtle', text: sec}))),
-      el('div', {className: 'inline-gap mt-6'}, actions),
+      el('div', {className: 'inline-gap mt-8'}, actions),
     ]))
   }
 }
@@ -3421,14 +3475,41 @@ async function pollLoop() {
   setTimeout(pollLoop, 1000)
 }
 
+function setNavigation(open) {
+  $('appShell').classList.toggle('sidebar-open', open)
+  $('openSidebar').setAttribute('aria-expanded', String(open))
+  if (open) $('closeSidebar').focus()
+  else if ($('sidebar').contains(document.activeElement) && $('openSidebar').offsetWidth) $('openSidebar').focus()
+}
+
+function setPopover(buttonId, panelId, open) {
+  $(panelId).hidden = !open
+  $(buttonId).setAttribute('aria-expanded', String(open))
+}
+
 function bindEvents() {
   // Navigation & mobile sidebar
   for (const btn of qsa('#mainNav .nav-item')) {
     btn.addEventListener('click', () => navigate(btn.dataset.view))
   }
-  $('openSidebar').addEventListener('click', () => $('appShell').classList.add('sidebar-open'))
-  $('closeSidebar').addEventListener('click', () => $('appShell').classList.remove('sidebar-open'))
-  $('sidebarBackdrop').addEventListener('click', () => $('appShell').classList.remove('sidebar-open'))
+  $('openSidebar').addEventListener('click', () => setNavigation(true))
+  $('closeSidebar').addEventListener('click', () => setNavigation(false))
+  $('sidebarBackdrop').addEventListener('click', () => setNavigation(false))
+  window.matchMedia('(max-width: 1080px)').addEventListener('change', () => setNavigation(false))
+  document.addEventListener('focusin', e => {
+    if (!$('sidebar').contains(e.target) && $('appShell').classList.contains('sidebar-open')) setNavigation(false)
+  })
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || qs('dialog[open]')) return
+    if ($('appShell').classList.contains('sidebar-open')) setNavigation(false)
+    for (const [button, panel] of [['notifBellBtn', 'notifPopover'], ['topMoreBtn', 'topMorePopover']]) {
+      if (!$(panel).hidden) {
+        setPopover(button, panel, false)
+        $(button).focus()
+      }
+    }
+    if (document.activeElement === $('globalSearchInput') && !$('globalSearchInput').value) $('globalSearchInput').blur()
+  })
   $('topLivePill').addEventListener('click', () => navigate('tasks'))
   $('topKeyPill').addEventListener('click', () => showProfiles($('profileMenu').hidden))
   document.addEventListener('click', e => {
@@ -3463,7 +3544,7 @@ function bindEvents() {
   $('profileActivate').onclick = () => changeProfile(editing().id)
   $('profileDelete').onclick = () => {
     const p = editing()
-    openConfirmModal('删除模型方案', '删除「' + p.name + '」？该地址的密钥会保留。删除当前方案将进入纯离线模式。', () => changeProfile(p.id, true))
+    openConfirmModal('删除模型方案', '删除“' + p.name + '”？该地址的密钥会保留。删除当前方案将进入纯离线模式。', () => changeProfile(p.id, true))
   }
   $('genProfile').onchange = resetGenerateProfile
   $('onbBaseUrl').oninput = () => { $('onbApiKey').value = '' }
@@ -3479,33 +3560,19 @@ function bindEvents() {
   })
 
   // Notification popover
-  $('notifBellBtn').addEventListener('click', e => {
-    e.stopPropagation()
-    const pop = $('notifPopover')
-    pop.hidden = !pop.hidden
-    if (!pop.hidden) $('bellDot').hidden = true
+  $('notifBellBtn').addEventListener('click', () => {
+    setPopover('notifBellBtn', 'notifPopover', $('notifPopover').hidden)
+    if (!$('notifPopover').hidden) $('bellDot').hidden = true
   })
   $('clearNotifBtn').addEventListener('click', () => {
     state.notifications = []
     renderNotificationPopover()
   })
   document.addEventListener('click', e => {
-    if (!$('notifPopover').hidden && !e.target.closest('.notif-wrap')) $('notifPopover').hidden = true
-    const morePop = $('topMorePopover')
-    if (morePop && !morePop.hidden && !e.target.closest('.more-wrap')) {
-      morePop.hidden = true
-      $('topMoreBtn')?.setAttribute('aria-expanded', 'false')
-    }
+    if (!e.target.closest('.notif-wrap')) setPopover('notifBellBtn', 'notifPopover', false)
+    if (!e.target.closest('.more-wrap') || e.target.closest('.more-menu-item')) setPopover('topMoreBtn', 'topMorePopover', false)
   })
-
-  // Topbar "More" Menu (一键导出诊断日志 / 清理缓存 / 存储 / 体检)
-  $('topMoreBtn')?.addEventListener('click', e => {
-    e.stopPropagation()
-    const pop = $('topMorePopover')
-    if (!pop) return
-    pop.hidden = !pop.hidden
-    $('topMoreBtn').setAttribute('aria-expanded', String(!pop.hidden))
-  })
+  $('topMoreBtn').addEventListener('click', () => setPopover('topMoreBtn', 'topMorePopover', $('topMorePopover').hidden))
   $('moreExportDiagBtn')?.addEventListener('click', async () => {
     $('topMorePopover').hidden = true
     try {
@@ -3532,7 +3599,7 @@ function bindEvents() {
 
   // Global Search (Ctrl+K)
   $('globalSearchInput').addEventListener('keydown', e => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing) {
       $('libSearchInput').value = $('globalSearchInput').value
       navigate('library')
       runFullTextSearch()
@@ -3541,6 +3608,10 @@ function bindEvents() {
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault()
+      setNavigation(false)
+      showProfiles(false)
+      setPopover('notifBellBtn', 'notifPopover', false)
+      setPopover('topMoreBtn', 'topMorePopover', false)
       $('globalSearchInput').focus()
       $('globalSearchInput').select()
     }
@@ -3579,6 +3650,7 @@ function bindEvents() {
   $('offBrowserOpenBtn').addEventListener('click', () => openBrowserFn())
   $('offSwitchRealtimeBtn').addEventListener('click', () => setDashboardEntry('realtime'))
   $('offCloudTab').addEventListener('change', e => {
+    $('offTrackSummary').textContent = ''
     state.selectedTab = e.target.value
     state.userPickedTab = Boolean(state.selectedTab)
     $('dashBrowserTab').value = $('taskBrowserTab').value = state.selectedTab
@@ -3606,7 +3678,7 @@ function bindEvents() {
 
   $('offDetectTracksBtn').addEventListener('click', async () => {
     const tabId = $('offCloudTab').value
-    if (!tabId) return toast('请先点击「打开云课堂」，并在专用浏览器中点开具体视频播放页面', 'warning')
+    if (!tabId) return toast('请先点击“打开云课堂”，并在专用浏览器中点开具体视频播放页面', 'warning')
     if (state.tabMap.get(tabId)?.rank === 1) {
       $('offTrackSummary').textContent = '当前仍停留在课程列表页，请先点开具体视频播放页面'
       return toast('当前停留在课程列表页，必须先点进具体视频播放页面才能检测机位', 'warning')
@@ -3794,7 +3866,7 @@ function bindEvents() {
       try {
         if (state.dashEntry === 'cloud_offline') {
           const tabId = $('offCloudTab').value
-          if (!tabId) return toast('请先点击「打开云课堂」，并在专用浏览器中点开具体视频播放页面', 'warning')
+          if (!tabId) return toast('请先点击“打开云课堂”，并在专用浏览器中点开具体视频播放页面', 'warning')
           if (state.tabMap.get(tabId)?.rank === 1) {
             return toast('当前停留在课程列表页，必须先在专用浏览器中点进具体视频播放页面才能开始处理', 'warning')
           }
@@ -3887,7 +3959,7 @@ function bindEvents() {
         }
         openConfirmModal(
           '确认上传本地视频至 GPT-6.3 Astra',
-          `本次任务将把已授权的本地视频「${f.name}」（${formatBytes(f.size)}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
+          `本次任务将把已授权的本地视频“${f.name}”（${formatBytes(f.size)}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
           () => runStart(true, consent),
         )
         return
@@ -3920,7 +3992,7 @@ function bindEvents() {
         }
         openConfirmModal(
           '确认上传本地视频至 GPT-6.3 Astra',
-          `本次任务将把已授权的本地视频「${fInfo.fileName}」（${fmt.toUpperCase()} · ${formatBytes(fInfo.sizeBytes)} · 时长 ${formatDuration(fInfo.duration)}，包含${fInfo.hasAudio ? '画面与音频' : '视频画面（无音轨）'}）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
+          `本次任务将把已授权的本地视频“${fInfo.fileName}”（${fmt.toUpperCase()} · ${formatBytes(fInfo.sizeBytes)} · 时长 ${formatDuration(fInfo.duration)}，包含${fInfo.hasAudio ? '画面与音频' : '视频画面（无音轨）'}）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
           () => runStart(true, consent),
         )
       } catch (err) { toast(err, 'error') }
@@ -4295,15 +4367,23 @@ function bindEvents() {
 
   // Library events
   $('libSearchBtn').addEventListener('click', runFullTextSearch)
-  $('libSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') runFullTextSearch() })
+  $('libSearchInput').addEventListener('keydown', e => { if (!e.isComposing && e.key === 'Enter') runFullTextSearch() })
   $('libClearSearchBtn').addEventListener('click', () => {
     $('libSearchInput').value = ''
     runFullTextSearch()
   })
+  $('toggleFilters').addEventListener('click', () => {
+    const filters = $('libraryFilters')
+    filters.hidden = !filters.hidden
+    $('toggleFilters').setAttribute('aria-expanded', String(!filters.hidden))
+  })
   for (const chip of qsa('#libFieldChips .chip')) {
+    chip.setAttribute('aria-pressed', String(chip.classList.contains('active')))
     chip.addEventListener('click', () => {
-      for (const c of qsa('#libFieldChips .chip')) c.classList.remove('active')
-      chip.classList.add('active')
+      for (const c of qsa('#libFieldChips .chip')) {
+        c.classList.toggle('active', chip === c)
+        c.setAttribute('aria-pressed', String(chip === c))
+      }
       state.searchField = chip.dataset.field
       if ($('libSearchInput').value.trim()) runFullTextSearch()
     })
@@ -4603,7 +4683,7 @@ function bindEvents() {
       box.append(
         el('strong', {text: `可清理 ${preview.files.length} 个缓存文件（共 ${formatBytes(preview.totalBytes)}）`}),
         el('div', {className: 'mt-8'}, preview.files.map(f => el('div', {className: 'hint-text', text: `• ${f.name} (${formatBytes(f.sizeBytes)})`}))),
-        el('div', {className: 'inline-bar mt-10'}, [
+        el('div', {className: 'inline-bar mt-12'}, [
           el('button', {
             className: 'btn-danger btn-sm',
             text: '确认清理上述缓存',
@@ -4868,7 +4948,10 @@ function bindEvents() {
 }
 
 function activateSettingsTab(name) {
-  for (const b of qsa('#settingsSubNav .snav-item')) b.classList.toggle('active', b.dataset.stab === name)
+  for (const b of qsa('#settingsSubNav .snav-item')) {
+    b.classList.toggle('active', b.dataset.stab === name)
+    b.setAttribute('aria-pressed', String(b.dataset.stab === name))
+  }
   for (const p of qsa('.stab-pane')) p.classList.toggle('active', p.id === 'stab-' + name)
   if (name === 'storage') loadStorageDetail().catch(() => {})
 }
@@ -4947,7 +5030,7 @@ function renderReaderCourseware(s) {
     el('div', {className: 'hint-text mt-4', text: `${modeLabel} · ${scopeLabel}`}),
   )
   if (corr.correctedCount > 0 && Array.isArray(corr.corrections)) {
-    const details = el('details', {className: 'mt-6'}, [
+    const details = el('details', {className: 'mt-8'}, [
       el('summary', {text: `术语辅助纠错建议（${corr.correctedCount} 处，原始逐字稿已单独保留）`}),
       ...corr.corrections.slice(0, 8).map(c => el('div', {className: 'cw-diff-item'}, [
         el('div', {className: 'cw-diff-raw', text: `原始：${c.rawText}`}),
@@ -5003,7 +5086,7 @@ function renderSlideDeckModal(deck) {
   $('deckStatsLabel').textContent = `共保留 ${deck.activeCount}/${deck.keptCount} 页（原帧 ${st.sourceFrames || 0} 张 · 去重 ${st.skippedDuplicate || 0} · 动画合并 ${st.progressiveMerged || 0} · 过滤黑屏/摄像头 ${(st.skippedBlank || 0) + (st.skippedWebcam || 0)}）`
   const slides = deck.slides || []
   if (!slides.length) {
-    grid.append(el('p', {className: 'muted-empty', text: '该课程暂无可用 PPT 关键帧（请使用「完整图文模式」或录制模式提取关键帧）。'}))
+    grid.append(el('p', {className: 'muted-empty', text: '该课程暂无可用 PPT 关键帧（请使用“完整图文模式”或录制模式提取关键帧）。'}))
     return
   }
   slides.forEach((slide, idx) => {
@@ -5343,7 +5426,7 @@ async function runUpdateCheck(silent = false) {
       box.hidden = false
       box.replaceChildren(el('span', {text: res.message || '检查完成'}))
       if (res.hasUpdate && res.selfUpdateHint) {
-        box.append(el('div', {className: 'hint-text mt-6', text: res.selfUpdateHint}))
+        box.append(el('div', {className: 'hint-text mt-8', text: res.selfUpdateHint}))
       }
       if (res.hasUpdate && res.releasesUrl) {
         box.append(
