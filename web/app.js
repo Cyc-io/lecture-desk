@@ -800,11 +800,12 @@ function renderActiveRecordingList(s) {
 function directSummary(result) {
   if (!result) return null
   const usage = result.usage
-  const cleanup = result.remoteDeleted === true ? '已清理云端临时文件' : '云端清理未确认'
+  const cleanup = result.remoteDeleted === true ? '已清理云端临时文件'
+    : result.remoteDeleted === false ? '云端文件删除未确认，请核对服务商的 Files 存储' : ''
+  if (!usage && !cleanup) return null
   const cost = usage?.cost == null ? '费用未知' : `${usage.cost_is_estimate ? '预估' : ''}${usage.cost.toFixed(4)} ${usage.currency || 'USD'}`
-  return el('p', {className: 'hint-text', text: usage
-    ? `${cleanup} · Token 输入 ${usage.input_tokens} / 输出 ${usage.output_tokens} · ${cost}`
-    : cleanup})
+  const tokens = usage ? `Token 输入 ${usage.input_tokens} / 输出 ${usage.output_tokens} · ${cost}` : ''
+  return el('p', {className: 'hint-text', text: [cleanup, tokens].filter(Boolean).join(' · ')})
 }
 
 const ignoredVoiceTasks = new Set()
@@ -1131,6 +1132,7 @@ function renderGenerationTasks(s) {
       t.status === 'running' ? el('div', {className: 'progress-track mt-8'}, [barFill]) : null,
       t.status === 'running' ? el('p', {className: 'hint-text', text: t.detail || state.status?.progress || `${t.event || '处理中'} (${t.current || 0}/${t.total || 0})`}) : null,
       t.directVideo && t.status !== 'running' ? directSummary(t) : usageLine ? el('p', {className: 'hint-text', text: usageLine}) : null,
+      t.directVideo && t.status === 'cancelled' && t.warning ? el('p', {className: 'hint-text', text: t.warning}) : null,
       t.error ? el('p', {className: 'hint-text', text: t.error}) : null,
     ]))
   }
@@ -3234,6 +3236,12 @@ function renderNotificationPopover() {
 // ------------------------------------------------------------------
 // Modals: Generate, Metadata, Conflict, Onboarding, Confirm
 // ------------------------------------------------------------------
+function astraBackgroundNotice(baseURL) {
+  return /^https:\/\/api\.openai\.com(?::443)?\/v1\/?$/i.test(String(baseURL || '').trim())
+    ? 'OpenAI 将在后台分析并临时保存响应数据，拾课按原任务编号查询结果。'
+    : ''
+}
+
 function isAstraModelId(model) {
   return /^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/i.test(String(model || '').trim())
 }
@@ -3261,7 +3269,7 @@ function updateGenerateModalPrivacy() {
     const priceNote = state.astraVideo?.referencePriceNote || '按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M tokens、输出 $40 / 1M tokens；实际费用以服务商账单为准）。'
     const modelWarn = isAstraModelId(cfg.model) ? '' : ` 注意：当前模型为 ${cfg.model || '未配置'}，需改为 gpt-6.3-astra 方可执行，系统不会自动切换服务商。`
     $('genPrivacyBox').textContent =
-      `【上传范围与费用提示】经您本次确认后，将把本课已授权的本地视频原文件 ${fileLabel}（包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${cfg.baseURL}（模型：${cfg.model}）直接分析，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充视频理解，不会自动切换服务商。${priceNote}${modelWarn}`
+      `【上传范围与费用提示】经您本次确认后，将把本课已授权的本地视频原文件 ${fileLabel}（包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${cfg.baseURL}（模型：${cfg.model}）直接分析，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充视频理解，不会自动切换服务商。${astraBackgroundNotice(cfg.baseURL)}${priceNote}${modelWarn}`
     return
   }
   const scope = cfg.vision ? '逐字稿、打点、课件文字及最多 8 张压缩 PPT 关键帧' : '逐字稿、打点及课件文字（音频与图片留在本机）'
@@ -3959,7 +3967,7 @@ function bindEvents() {
         }
         openConfirmModal(
           '确认上传本地视频至 GPT-6.3 Astra',
-          `本次任务将把已授权的本地视频“${f.name}”（${formatBytes(f.size)}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
+          `本次任务将把已授权的本地视频“${f.name}”（${formatBytes(f.size)}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${astraBackgroundNotice(state.config.baseURL)}${priceNote} 确认继续并承担相应费用？`,
           () => runStart(true, consent),
         )
         return
@@ -3992,7 +4000,7 @@ function bindEvents() {
         }
         openConfirmModal(
           '确认上传本地视频至 GPT-6.3 Astra',
-          `本次任务将把已授权的本地视频“${fInfo.fileName}”（${fmt.toUpperCase()} · ${formatBytes(fInfo.sizeBytes)} · 时长 ${formatDuration(fInfo.duration)}，包含${fInfo.hasAudio ? '画面与音频' : '视频画面（无音轨）'}）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${priceNote} 确认继续并承担相应费用？`,
+          `本次任务将把已授权的本地视频“${fInfo.fileName}”（${fmt.toUpperCase()} · ${formatBytes(fInfo.sizeBytes)} · 时长 ${formatDuration(fInfo.duration)}，包含${fInfo.hasAudio ? '画面与音频' : '视频画面（无音轨）'}）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${astraBackgroundNotice(state.config.baseURL)}${priceNote} 确认继续并承担相应费用？`,
           () => runStart(true, consent),
         )
       } catch (err) { toast(err, 'error') }

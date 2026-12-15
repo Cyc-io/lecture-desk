@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 import uuid
 
 from .asr import ASR_MODEL_VERSION, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
-from .astra_video import validate_astra_request
+from .astra_video import AstraVideoError, validate_astra_request
 from .benchmarks import SpeedHistory
 from .content_filter import run_content_filter
 from .courseware import build_courseware_pipeline_matcher
@@ -545,7 +545,10 @@ def run_offline_pipeline(
 
                 if isinstance(note_result, dict) and note_result.get("cancelled"):
                     _reset_session_stopped()
-                    raise Problem("任务已取消")
+                    error = AstraVideoError(note_result.get("warning") or "任务已取消")
+                    intel = note_result.get("intelligence") or {}
+                    error.remote_file_deleted = intel.get("direct_video", {}).get("remote_file_deleted")
+                    raise error
             except BaseException:
                 _reset_session_stopped()
                 raise

@@ -4,7 +4,8 @@ Implements native visual + audio video analysis using:
   1. POST /files (purpose="user_data") for authorized local MP4/WebM upload (<= 512 MB)
   2. POST /responses with model="gpt-6.3-astra", tools=[{"type": "video_read", "execution": "server"}],
      and input_video_reference(execution="server", file_id=...)
-  3. Best-effort DELETE /files/{file_id} cleanup after completion, failure, or cancellation
+  3. Poll the accepted task on the official endpoint, without resubmitting the video
+  4. Best-effort DELETE /files/{file_id} cleanup after completion, failure, or cancellation
 
 Never fakes direct video understanding with transcripts or extracted frames, and never
 auto-switches providers or models.
@@ -16,6 +17,7 @@ import io
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote, urlsplit
@@ -52,6 +54,8 @@ _VIDEO_CITATION_RE = re.compile(
 
 class AstraVideoError(Problem):
     """Explicit failure during GPT-6.3 Astra direct video analysis."""
+
+    remote_file_deleted: bool | None = None
 
 
 def is_astra_video_model(model: str) -> bool:
@@ -328,6 +332,8 @@ def extract_responses_text(data: Mapping[str, Any]) -> str:
         detail = _extract_error_detail(str(data.get("error")))
         raise AstraVideoError(f"GPT-6.3 Astra 视频理解接口返回错误：{detail}")
     status = str(data.get("status") or "").strip().lower()
+    if status in {"incomplete", "in_progress", "queued"}:
+        raise AstraVideoError("视频分析未完整返回，未将部分内容写入笔记。")
     if status == "failed":
         raise AstraVideoError("GPT-6.3 Astra 视频理解任务执行失败，请稍后重试。")
     if status == "cancelled":
@@ -513,6 +519,109 @@ class AstraVideoNoteResult:
         }
 
 
+_POLL_SECONDS = 3.0
+_BACKGROUND_LIMIT = 30 * 60.0
+_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+def _use_background(base_url: str) -> bool:
+    # Compatible endpoints may only implement synchronous POST /responses.
+    return base_url.rstrip("/").lower() in {"https://api.openai.com/v1", "https://api.openai.com:443/v1"}
+
+
+def _network_error(stage: str, exc: Exception) -> AstraVideoError:
+    if isinstance(exc, httpx.RemoteProtocolError):
+        reason = "连接中断或响应不完整，请检查网络、代理或网关的长连接限制"
+    elif isinstance(exc, httpx.ConnectTimeout):
+        reason = "建立连接超时，请检查网络与 API 地址"
+    elif isinstance(exc, httpx.ReadTimeout):
+        reason = "等待服务端响应超时"
+    elif isinstance(exc, httpx.WriteTimeout):
+        reason = "发送数据超时，请检查上行网络"
+    else:
+        reason = "通信失败，请检查网络与 API 地址"
+    return AstraVideoError(f"{stage}时{reason}（{type(exc).__name__}）。")
+
+
+def _cancel_background(base_url: str, api_key: str, response_id: str) -> bool:
+    # Local cancellation closes the original client.
+    try:
+        with httpx.Client(
+            base_url=base_url + "/", headers={"Authorization": "Bearer " + api_key},
+            timeout=5.0, trust_env=False, follow_redirects=False,
+        ) as client:
+            res = client.post(f"responses/{response_id}/cancel")
+            data = res.json()
+            return (res.is_success and isinstance(data, dict) and data.get("id") == response_id
+                    and data.get("status") in ("cancelled", "completed", "failed", "incomplete"))
+    except (httpx.HTTPError, OSError, ValueError):
+        return False
+
+
+def _poll_response(
+    client: httpx.Client, initial: dict[str, Any], *, base_url: str, api_key: str,
+    token: CancellationToken, emit: Callable, warnings: list[str],
+) -> dict[str, Any]:
+    """Retry reads of a known job only. Never replay the upload or the billable POST."""
+    rid = initial.get("id")
+    if not isinstance(rid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", rid):
+        raise AstraVideoError("后台任务编号无效，无法查询或取消。请先核对服务商记录，避免重复提交。")
+    start = time.monotonic()
+    deadline = start + _BACKGROUND_LIMIT
+    status = initial["status"]
+    failures = 0
+    stopped = threading.Event()
+    token.add_callback(stopped.set)
+    try:
+        while True:
+            token.raise_if_cancelled()
+            now = time.monotonic()
+            if now >= deadline:
+                raise AstraVideoError("等待视频分析结果超过 30 分钟，已停止查询。")
+            label = "等待云端排队" if status == "queued" else "云端正在分析视频"
+            if failures:
+                label = "查询中断，正在重新连接原任务"
+            emit("astra_analyzing", 1, 2, 0.52, f"{label} · 已等待 {int(now - start)} 秒")
+            stopped.wait(min(deadline - now, 15.0, _POLL_SECONDS * 2 ** failures))
+            token.raise_if_cancelled()
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                continue
+            try:
+                res = client.get(f"responses/{rid}", timeout=min(20.0, budget))
+            except (httpx.TransportError, RuntimeError, OSError) as exc:
+                token.raise_if_cancelled()
+                failures += 1
+                if failures > 4:
+                    raise _network_error("查询原视频任务", exc) from None
+                continue
+            token.raise_if_cancelled()
+            if res.status_code in _RETRYABLE_STATUS and failures < 4:
+                failures += 1
+                continue
+            if not res.is_success:
+                raise AstraVideoError(f"查询原视频任务失败（HTTP {res.status_code}），没有重新提交。")
+            try:
+                data = res.json()
+            except ValueError:
+                raise AstraVideoError("查询视频任务时收到无效响应。") from None
+            if not isinstance(data, dict) or data.get("id") != rid:
+                raise AstraVideoError("视频任务编号不匹配，未保存本次结果。")
+            status = data.get("status")
+            if status in ("completed", "failed", "cancelled", "incomplete"):
+                return data
+            if status not in ("queued", "in_progress"):
+                raise AstraVideoError("无法识别视频分析状态，未保存本次结果。")
+            failures = 0
+    except (GenerationCancelled, AstraVideoError) as exc:
+        if not _cancel_background(base_url, api_key, rid):
+            detail = "未能确认云端分析已停止，请先核对服务商用量，避免重复提交。"
+            if isinstance(exc, AstraVideoError):
+                raise AstraVideoError(f"{exc}{detail}") from None
+            warnings.append(detail)
+        raise
+
+
 def _cleanup_remote_file(base_url: str, api_key: str, file_id: str) -> bool:
     """Best-effort deletion of the temporary uploaded video file from OpenAI Files API."""
     if not is_valid_remote_file_id(file_id):
@@ -528,7 +637,12 @@ def _cleanup_remote_file(base_url: str, api_key: str, file_id: str) -> bool:
             follow_redirects=False,
         ) as cleanup_client:
             res = cleanup_client.delete(f"files/{safe_id}")
-            return bool(res.is_success or res.status_code == 404)
+            if res.status_code in (204, 404):
+                return True
+            if res.status_code != 200:
+                return False
+            data = res.json()
+            return isinstance(data, dict) and data.get("id") == file_id and data.get("deleted") is True
     except Exception:
         return False
 
@@ -633,6 +747,7 @@ def generate_note_from_video_astra(
         try:
             upload_res = client.post(
                 "files",
+                headers={"Connection": "close"},
                 data={"purpose": "user_data"},
                 files={"file": (resolved_path.name, reader, mime_type)},
             )
@@ -641,14 +756,13 @@ def generate_note_from_video_astra(
         except (httpx.HTTPError, RuntimeError, OSError, ValueError) as exc:
             if token.cancelled:
                 raise GenerationCancelled("生成已由用户取消") from None
-            raise AstraVideoError(
-                f"上传本地视频至 {base_url}/files 失败或超时（{type(exc).__name__}）。系统不会自动切换服务商。"
-            ) from None
+            raise _network_error("上传视频至 Files 接口", exc) from None
         finally:
             reader.close()
 
-        token.raise_if_cancelled()
+        # Read a successful file ID before processing cancellation so cleanup can run.
         if not upload_res.is_success:
+            token.raise_if_cancelled()
             raise _translate_astra_http_error(
                 upload_res.status_code,
                 stage="视频上传（Files API）",
@@ -693,6 +807,9 @@ def generate_note_from_video_astra(
                 }
             ],
         }
+        background = _use_background(base_url)
+        if background:
+            payload.update(background=True, store=False)
         started_req = tracker.start_request(image_count=0)
         try:
             resp = client.post("responses", json=payload)
@@ -700,12 +817,13 @@ def generate_note_from_video_astra(
             if token.cancelled:
                 raise GenerationCancelled("生成已由用户取消") from None
             tracker.record_failure(started_at=started_req, prompt=prompt)
+            cause = _network_error("提交视频分析请求（Responses）", exc)
             raise AstraVideoError(
-                f"调用 {base_url}/responses（GPT-6.3 Astra 视频理解）失败或超时（{type(exc).__name__}）。系统不会自动切换服务商。"
+                f"视频已上传。{cause}未收到任务结果，未自动重发。请先核对服务商用量，避免重复计费。"
             ) from None
 
-        token.raise_if_cancelled()
         if not resp.is_success:
+            token.raise_if_cancelled()
             tracker.record_failure(started_at=started_req, prompt=prompt)
             raise _translate_astra_http_error(
                 resp.status_code,
@@ -720,7 +838,16 @@ def generate_note_from_video_astra(
             tracker.record_failure(started_at=started_req, prompt=prompt)
             raise AstraVideoError("Responses API 返回非 JSON 响应，请检查当前服务商是否支持官方 OpenAI Responses API。") from None
 
-        raw_markdown = extract_responses_text(resp_data)
+        try:
+            if background and isinstance(resp_data, dict) and resp_data.get("status") in ("queued", "in_progress"):
+                resp_data = _poll_response(
+                    client, resp_data, base_url=base_url, api_key=api_key, token=token, emit=emit, warnings=warnings,
+                )
+            token.raise_if_cancelled()
+            raw_markdown = extract_responses_text(resp_data)
+        except AstraVideoError:
+            tracker.record_failure(started_at=started_req, prompt=prompt)
+            raise
         usage_payload = {
             "output_text": raw_markdown,
             "usage": resp_data.get("usage") if isinstance(resp_data, Mapping) else None,
@@ -764,7 +891,7 @@ def generate_note_from_video_astra(
             template_id=template.id,
             model=model,
             report="",
-            warnings=["GPT-6.3 Astra 直接视频理解任务已由用户取消。"],
+            warnings=[*warnings, "GPT-6.3 Astra 直接视频理解任务已取消。"],
             usage=tracker.snapshot().to_dict(),
             complete=False,
             cancelled=True,
@@ -777,9 +904,12 @@ def generate_note_from_video_astra(
             remote_deleted = _cleanup_remote_file(base_url, api_key, file_id)
             file_id = None
             if not remote_deleted:
-                raise AstraVideoError(
+                failure = AstraVideoError(
                     f"{exc}（另：云端临时视频文件自动清理未确认成功，请在服务商控制台核对 Files 存储。）"
-                ) from None
+                )
+                failure.remote_file_deleted = False
+                raise failure from None
+            exc.remote_file_deleted = True
         raise
     finally:
         try:

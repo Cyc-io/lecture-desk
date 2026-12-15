@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .asr import import_model_file, prepare as prepare_asr, sensevoice_status
+from .astra_video import AstraVideoError
 from .benchmarks import SpeedHistory
 from .browser import BrowserManager, PlayerAudioBrowserCapture
 from .downloads import DownloadControl, DownloadProgress
@@ -551,6 +552,8 @@ class TaskCoordinator:
                     })
             except Problem as exc:
                 with self._lock:
+                    if isinstance(exc, AstraVideoError):
+                        record["remoteDeleted"] = exc.remote_file_deleted
                     record.update({
                         "status": "failed",
                         "error": str(exc),
@@ -1024,6 +1027,8 @@ class TaskCoordinator:
                 suggest_rt = (not is_direct_video) and any(k in msg for k in ("实时后台挂课", "录制模式", "HTTP", "MP4", "未发现"))
                 with self._lock:
                     record["status"] = "cancelled" if cancelled else "failed"
+                    if isinstance(exc, AstraVideoError):
+                        record["result"] = {"remoteDeleted": exc.remote_file_deleted}
                     record["error"] = msg
                     record["fallbackRealtimeSuggested"] = bool(suggest_rt and not cancelled)
                     for st in record["stages"]:
@@ -1122,6 +1127,7 @@ class TaskCoordinator:
             self._offline_controls[task_id] = {"cancel": cancel_ev, "pause": pause_ev}
             record["status"] = "queued"
             record["error"] = None
+            record.pop("result", None)
             for st in record["stages"]:
                 if st["status"] == "failed":
                     st["status"] = "pending"

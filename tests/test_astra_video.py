@@ -40,6 +40,7 @@ from replay_companion.media_registry import MediaRegistry
 from replay_companion.offline_pipeline import build_resource_policies, run_offline_pipeline
 from replay_companion.provider import DEFAULTS, Problem, configure
 from replay_companion.stage_cache import FingerprintIndex
+from replay_companion.tasks import TaskCoordinator
 from tests.test_offline_pipeline import make_synthetic_mp4
 
 
@@ -67,6 +68,8 @@ class _MockAstraServer:
         responses_body: dict | None = None,
         responses_delay: float = 0.0,
         delete_status: int = 200,
+        polls: list[dict | int | None] | None = None,
+        disconnect_post: bool = False,
     ) -> None:
         self.expected_key = expected_key
         self.upload_status = upload_status
@@ -75,6 +78,8 @@ class _MockAstraServer:
         self.responses_body = responses_body
         self.responses_delay = responses_delay
         self.delete_status = delete_status
+        self.polls = list(polls or [])
+        self.disconnect_post = disconnect_post
 
         self.requests: list[dict] = []
         self.uploaded_files: dict[str, bytes] = {}
@@ -105,6 +110,20 @@ class _MockAstraServer:
                 except OSError:
                     pass
 
+            def do_GET(self):
+                with parent._lock:
+                    parent.requests.append({"method": "GET", "path": self.path})
+                if self.path != "/v1/responses/resp_test" or not parent.polls:
+                    return self._send_json(404, {})
+                item = parent.polls.pop(0)
+                if item is None:
+                    # Drop the connection before any HTTP status line (RemoteProtocolError).
+                    self.close_connection = True
+                    return
+                if isinstance(item, int):
+                    return self._send_json(item, {})
+                return self._send_json(200, {"id": "resp_test", **item})
+
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length > 0 else b""
@@ -134,8 +153,13 @@ class _MockAstraServer:
                         parent.uploaded_files[fid] = body
                     return self._send_json(200, parent.upload_body or {"id": fid, "purpose": "user_data", "bytes": len(body)})
 
+                if self.path == "/v1/responses/resp_test/cancel":
+                    return self._send_json(200, {"id": "resp_test", "status": "cancelled"})
                 if self.path == "/v1/responses":
                     parent.responses_started.set()
+                    if parent.disconnect_post:
+                        self.close_connection = True
+                        return
                     if parent.responses_delay > 0:
                         parent.release_responses.wait(timeout=parent.responses_delay)
                     if parent.responses_status != 200:
@@ -251,6 +275,115 @@ class AstraDirectVideoTests(unittest.TestCase):
         self.assertNotIn("木瓜", html)
         self.assertNotIn("木瓜", js)
 
+    def _background_video(self, mock, **kwargs):
+        with patch("replay_companion.astra_video._use_background", return_value=True), patch(
+            "replay_companion.astra_video._POLL_SECONDS", 0.01
+        ):
+            return generate_note_from_video_astra(
+                video_path=self.video_path, course_name="合成课",
+                settings={"baseURL": mock.base_url, "model": ASTRA_MODEL_ID, "astraDirectVideo": True},
+                api_key="sk-mock-astra-test", template=TemplateRegistry().get("standard"),
+                confirmed=True, **kwargs,
+            )
+
+    def test_background_poll_disconnect_recovers_without_second_submission(self):
+        from replay_companion.astra_video import _use_background
+        self.assertTrue(_use_background("https://api.openai.com/v1/"))
+        self.assertFalse(_use_background("https://api.openai.com.example/v1"))
+        self.assertFalse(_use_background("https://other.example/v1"))
+        progress = []
+        with _MockAstraServer(
+            responses_body={"status": "queued", "id": "resp_test"},
+            polls=[None, 503, {"status": "in_progress"}, {
+                "status": "completed", "output_text": "完整笔记 [视频 00:01]",
+                "usage": {"input_tokens": 124, "output_tokens": 18},
+            }],
+        ) as mock:
+            result = self._background_video(mock, progress=progress.append)
+            self.assertTrue(result.complete)
+            self.assertIn("完整笔记", result.report)
+            self.assertEqual(result.usage["request_count"], 1)
+            self.assertEqual(result.usage["input_tokens"], 124)
+            self.assertTrue(result.remote_file_deleted)
+            self.assertTrue(any("重新连接" in e["detail"] for e in progress))
+            self.assertEqual([r["path"] for r in mock.requests if r["method"] == "POST"],
+                             ["/v1/files", "/v1/responses"])
+            payload = json.loads(mock.requests[1]["body"])
+            self.assertIs(payload["background"], True)
+            self.assertIs(payload["store"], False)
+            self.assertEqual([r["path"] for r in mock.requests if r["method"] == "GET"],
+                             ["/v1/responses/resp_test"] * 4)
+            self.assertEqual(len(mock.deleted_file_ids), 1)
+
+    def test_submission_disconnect_is_not_replayed_and_cleanup_reaches_task(self):
+        with _MockAstraServer(disconnect_post=True) as mock:
+            settings = {**DEFAULTS, "baseURL": mock.base_url, "apiKey": "sk-mock-astra-test",
+                        "model": ASTRA_MODEL_ID, "astraDirectVideo": True}
+            engine = Engine(self.notes_root, settings)
+            coordinator = TaskCoordinator(engine, None, self.home)
+            sid = self._create_session(engine, course="合成课", existing_note="旧笔记")
+            coordinator.media_registry.register(sid, self.video_path, source_kind="imported")
+            with patch.object(coordinator, "_spawn_worker", side_effect=lambda worker: worker()):
+                coordinator.start_generation_task("合成课", sid, direct_video=True, direct_video_confirmed=True)
+            task = coordinator.list_generation_tasks()[0]
+            self.assertEqual(task["status"], "failed")
+            self.assertIs(task.get("remoteDeleted"), True, task["error"])
+            self.assertIn("RemoteProtocolError", task["error"])
+            self.assertIn("未自动重发", task["error"])
+            self.assertNotIn("超时", task["error"])
+            self.assertEqual(engine.library.note_state(sid)["markdown"], "旧笔记")
+            self.assertEqual([r["method"] for r in mock.requests], ["POST", "POST", "DELETE"])
+
+    def test_submission_timeout_is_not_replayed_and_pending_delete_is_unconfirmed(self):
+        with _MockAstraServer(responses_delay=0.5, delete_status=202) as mock:
+            with self.assertRaisesRegex(AstraVideoError, "等待服务端响应超时.*ReadTimeout") as caught:
+                self._background_video(mock, response_timeout=0.15)
+            self.assertIs(caught.exception.remote_file_deleted, False)
+            self.assertEqual([r["method"] for r in mock.requests], ["POST", "POST", "DELETE"])
+
+    def test_background_deadline_stops_job_before_cleanup(self):
+        with _MockAstraServer(responses_body={"id": "resp_test", "status": "in_progress"}) as mock:
+            with patch("replay_companion.astra_video._BACKGROUND_LIMIT", 0):
+                with self.assertRaisesRegex(AstraVideoError, "已停止查询"):
+                    self._background_video(mock)
+            self.assertEqual(mock.requests[2]["path"], "/v1/responses/resp_test/cancel")
+            self.assertEqual(mock.requests[3]["method"], "DELETE")
+
+    def test_background_cancel_stops_job_before_cleanup(self):
+        token = CancellationToken()
+        with _MockAstraServer(responses_body={"id": "resp_test", "status": "queued"}) as mock:
+            result = self._background_video(mock, cancellation=token, progress=lambda e:
+                token.cancel() if "等待云端排队" in e["detail"] else None)
+            self.assertTrue(result.cancelled)
+            self.assertTrue(result.remote_file_deleted)
+            self.assertEqual(mock.requests[2]["path"], "/v1/responses/resp_test/cancel")
+            self.assertEqual(mock.requests[3]["method"], "DELETE")
+
+    def test_background_rejects_mismatch_and_partial_answers(self):
+        for data in [
+            {"id": "resp_other", "status": "completed", "output_text": "别的结果"},
+            {"status": "incomplete", "output_text": "不完整的结果"},
+        ]:
+            with self.subTest(data=data), _MockAstraServer(
+                responses_body={"status": "in_progress", "id": "resp_test"}, polls=[data]
+            ) as mock:
+                with self.assertRaises(AstraVideoError) as caught:
+                    self._background_video(mock)
+                self.assertTrue(caught.exception.remote_file_deleted)
+                self.assertEqual(len(mock.deleted_file_ids), 1)
+
+    def test_background_retry_limit_and_unsafe_id(self):
+        with _MockAstraServer(responses_body={"status": "queued", "id": "resp_test"}, polls=[None]*6) as mock:
+            with self.assertRaisesRegex(AstraVideoError, "RemoteProtocolError"):
+                self._background_video(mock)
+            self.assertEqual(sum(r["method"] == "GET" for r in mock.requests), 5)
+            self.assertEqual(mock.requests[-2]["path"], "/v1/responses/resp_test/cancel")
+            self.assertEqual(mock.requests[-1]["method"], "DELETE")
+        with _MockAstraServer(responses_body={"status": "queued", "id": "../files/other"}) as mock:
+            with self.assertRaisesRegex(AstraVideoError, "任务编号无效"):
+                self._background_video(mock)
+            self.assertEqual([r["method"] for r in mock.requests], ["POST", "POST", "DELETE"])
+
     def test_direct_video_success_protocol_library_and_cleanup(self) -> None:
         with _MockAstraServer(expected_key="sk-mock-astra-test") as mock:
             settings = {
@@ -294,6 +427,7 @@ class AstraDirectVideoTests(unittest.TestCase):
             self.assertIn(self.video_path.read_bytes(), upload_req["body"])
 
             resp_payload = json.loads(mock.requests[1]["body"].decode("utf-8"))
+            self.assertNotIn("background", resp_payload)
             self.assertEqual(resp_payload["model"], ASTRA_MODEL_ID)
             self.assertEqual(resp_payload["tools"], [{"type": "video_read", "execution": "server"}])
             content_blocks = resp_payload["input"][0]["content"]
@@ -899,6 +1033,7 @@ class AstraDirectVideoTests(unittest.TestCase):
                 )
             self.assertNotIn("sk-secretkey1234567890abcd", str(ctx_leak.exception))
             self.assertIn("云端临时视频文件自动清理未确认成功", str(ctx_leak.exception))
+            self.assertIs(ctx_leak.exception.remote_file_deleted, False)
 
         # 3. Silent MP4 (video-only, no audio track) succeeds in direct_video mode even under fast_text
         silent_mp4 = make_synthetic_mp4(self.home / "silent_slides.mp4", duration=4.0, fps=4, include_audio=False)
