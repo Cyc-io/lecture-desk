@@ -3574,7 +3574,7 @@ function applyInitPayload(data) {
   state.runtimeMode = data.runtimeMode || 'source'
   state.releasesUrl = data.releasesUrl || 'https://github.com/Cyc-io/lecture-desk/releases'
   if ($('sidebarVersionLabel') && state.appVersion) {
-    $('sidebarVersionLabel').textContent = `中国药科大学 · v${state.appVersion}`
+    $('sidebarVersionLabel').textContent = `v${state.appVersion}`
   }
   if ($('updateCurrentLabel') && state.appVersion) {
     const modeMap = {portable: 'Windows 便携版', installed: 'Windows 安装版', source: '源码运行模式'}
