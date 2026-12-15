@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 
 APP_NAME = "Lecture Desk"
-APP_VERSION = "1.0.2"
-APP_VERSION_TUPLE = (1, 0, 2, 0)
+APP_VERSION = "1.1.0"
+APP_VERSION_TUPLE = (1, 1, 0, 0)
 GITHUB_OWNER = "Cyc-io"
 GITHUB_REPO = "lecture-desk"
 GITHUB_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
