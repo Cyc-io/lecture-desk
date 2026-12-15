@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <code>v1.1.0</code> · <code>Windows 10/11 x64</code> · <code>AGPL-3.0-or-later</code> · <code>100% 本地优先 / 无 Key 离线可用</code>
+  <code>v1.2.0</code> · <code>Windows 10/11 x64</code> · <code>AGPL-3.0-or-later</code> · <code>100% 本地优先 / 无 Key 离线可用</code>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.1.0-windows-x64-setup.exe"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E5%AE%89%E8%A3%85%E7%89%88_(setup.exe)-0f766e?style=for-the-badge" alt="一键下载 Windows 安装版"></a>
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.1.0-windows-x64-portable.zip"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E4%BE%BF%E6%90%BA%E7%89%88_(portable.zip)-1e293b?style=for-the-badge" alt="一键下载 Windows 便携版"></a>
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest"><img src="https://img.shields.io/badge/%E6%9F%A5%E7%9C%8B%E5%85%A8%E9%83%A8%E9%99%84%E4%BB%B6-v1.1.0_Releases-475569?style=for-the-badge" alt="查看 v1.1.0 Releases"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-setup.exe"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E5%AE%89%E8%A3%85%E7%89%88_(setup.exe)-0f766e?style=for-the-badge" alt="一键下载 Windows 安装版"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-portable.zip"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E4%BE%BF%E6%90%BA%E7%89%88_(portable.zip)-1e293b?style=for-the-badge" alt="一键下载 Windows 便携版"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest"><img src="https://img.shields.io/badge/%E6%9F%A5%E7%9C%8B%E5%85%A8%E9%83%A8%E9%99%84%E4%BB%B6-v1.2.0_Releases-475569?style=for-the-badge" alt="查看 v1.2.0 Releases"></a>
 </p>
 
 ---
@@ -40,7 +40,7 @@
 
 ---
 
-## 核心特性（v1.1.0 全新升级）
+## 核心特性（v1.2.0 全新升级）
 
 1. **全新极简工作台与高效阅读体验**
    - 重新设计浅色手稿风与深色护眼主题排版，简化高频入口与导航层级，支持桌面端与窄屏自适应，彻底告别冗余卡片堆砌。
@@ -86,9 +86,9 @@
 
 > **无需安装 Python 或 Node.js**，下载后直接运行即可（内置 LGPL-2.1+ FFmpeg 8.1.3 与 PyAV 18.1.1 源码编译解码库；同页提供对应源码与哈希校验）。
 
-- **[一键下载 Windows 安装版 (`LectureDesk-1.1.0-windows-x64-setup.exe`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.1.0-windows-x64-setup.exe)**（推荐 · 免管理员权限安装，自动创建桌面快捷方式，用户数据位于 `%LOCALAPPDATA%\LectureDesk\data`，覆盖升级保留原有笔记与模型）。
-- **[一键下载 Windows 便携版 (`LectureDesk-1.1.0-windows-x64-portable.zip`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.1.0-windows-x64-portable.zip)**（解压至任意目录后双击 `LectureDesk.exe` 即可运行，数据保存在程序目录 `data\`）。
-- **[源码与合规附件 (`Releases v1.1.0`)](https://github.com/Cyc-io/lecture-desk/releases/latest)**：同页提供纯源码归档 `lecture-desk-source.zip`、`LectureDesk-1.1.0-third-party-corresponding-source.zip`（FFmpeg/PyAV 对应源码与构建脚本）以及 `SHA256SUMS.txt`。
+- **[一键下载 Windows 安装版 (`LectureDesk-1.2.0-windows-x64-setup.exe`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-setup.exe)**（推荐 · 免管理员权限安装，自动创建桌面快捷方式，用户数据位于 `%LOCALAPPDATA%\LectureDesk\data`，覆盖升级保留原有笔记与模型）。
+- **[一键下载 Windows 便携版 (`LectureDesk-1.2.0-windows-x64-portable.zip`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-portable.zip)**（解压至任意目录后双击 `LectureDesk.exe` 即可运行，数据保存在程序目录 `data\`）。
+- **[源码与合规附件 (`Releases v1.2.0`)](https://github.com/Cyc-io/lecture-desk/releases/latest)**：同页提供纯源码归档 `lecture-desk-source.zip`、`LectureDesk-1.2.0-third-party-corresponding-source.zip`（FFmpeg/PyAV 对应源码与构建脚本）以及 `SHA256SUMS.txt`。
 
 > **关于未签名提示**：开源版本目前未购买商业代码签名证书。Windows SmartScreen 首次提示时，请点击 **「更多信息 → 仍要运行」**，并确认下载自官方 GitHub Releases 且通过 `Get-FileHash <文件> -Algorithm SHA256` 核对 `SHA256SUMS.txt` 一致。
 
