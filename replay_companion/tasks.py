@@ -454,6 +454,8 @@ class TaskCoordinator:
         if self.engine.capture or self.engine.generation.locked():
             raise Problem("正在录制或已有笔记生成任务运行中，请稍后重试")
         effective_cfg = dict(config or self.engine.settings)
+        if effective_cfg.get("offlineOnly"):
+            raise Problem("仅本地离线模式不会调用模型")
         if direct_video:
             if effective_cfg.get("astraDirectVideo") is not True:
                 raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
@@ -895,6 +897,11 @@ class TaskCoordinator:
             k: v for k, v in params.items()
             if str(k).lower() not in {"apikey", "api_key", "key", "authorization", "cookie", "token"}
         }
+        cfg = self.engine.settings
+        stored_params["profileBinding"] = [cfg.get(k) for k in ("activeProfileId", "baseURL", "model", "vision")]
+        if cfg.get("offlineOnly"):
+            stored_params["skipNote"] = True
+            stored_params["offlineOnly"] = True
         stored_params.update({"course": course, "mode": mode, "sourceKind": source_kind, "sessionId": sid})
         if direct_video:
             stored_params["confirmedBaseURL"] = str(self.engine.settings.get("baseURL") or "").strip().rstrip("/")

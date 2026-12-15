@@ -97,7 +97,7 @@ const state = {
   storageDetail: null,
   wasOfflineBusy: false,
   readerVideoOpen: false,
-  readerVideoSplit: false,
+  readerFloating: false,
   lastSavedPosAt: 0,
   matchedLessonMeta: null,
   updateInfo: null,
@@ -232,7 +232,7 @@ md.renderer.rules.math = (tokens, i) => window.katex.renderToString(tokens[i].co
 
 function renderMarkdownSafe(target, markdown, {interactiveCitations = false} = {}) {
   target.innerHTML = md.render(markdown || '')
-  const citeRe = /(\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OCR)\s+[^\]\n]+\])/g
+  const citeRe = /(\[\d{1,3}:\d{2}(?::\d{2})?\]|\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OCR)\s+[^\]\n]+\])/g
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
   const nodes = []
   while (walker.nextNode()) {
@@ -347,12 +347,12 @@ function selectEditorTab(name) {
 // ------------------------------------------------------------------
 // Privacy Hint & Security Status Helpers
 // ------------------------------------------------------------------
-function destinationPayload() {
+function destinationPayload(cfg = state.config) {
   return {
-    baseURL: state.config.baseURL,
-    model: state.config.model,
-    vision: Boolean(state.config.vision),
-    astraDirectVideo: Boolean(state.config.astraDirectVideo),
+    baseURL: cfg.baseURL,
+    model: cfg.model,
+    vision: Boolean(cfg.vision),
+    astraDirectVideo: Boolean(cfg.astraDirectVideo),
   }
 }
 
@@ -362,6 +362,7 @@ function updatePrivacyHints() {
   const defaultUrl = PROVIDER_TEMPLATES['阿里百炼 · 北京']
   const material = state.config.vision ? '逐字稿、打点、课件文字和 PPT 关键帧' : '逐字稿、打点和课件文字'
   const buildMsg = autoChecked => {
+    if (state.config.offlineOnly) return '仅本地离线 · 不调用模型，录音和逐字稿保存在本机。'
     if (ks.needsMigration && !ks.protected) {
       return '检测到旧版明文密钥，请前往「设置与诊断」一键迁移至 Windows DPAPI 保护存储后再调用模型。'
     }
@@ -376,35 +377,87 @@ function updatePrivacyHints() {
   $('taskPrivacyHint').textContent = buildMsg($('taskAutoGen').checked)
 }
 
+function profileById(id) {
+  return state.config.modelProfiles.find(p => p.id === id)
+}
+
+function profileStatus(p) {
+  if (!p) return ['offline', '纯离线']
+  return p.hasKey || ['localhost', '127.0.0.1', '[::1]'].includes(new URL(p.baseURL).hostname)
+    ? ['ready', '已就绪'] : ['missing', '未配 Key']
+}
+
+function showProfiles(open) {
+  $('profileMenu').hidden = !open
+  $('topKeyPill').setAttribute('aria-expanded', String(open))
+}
+
+async function changeProfile(profileId, remove = false) {
+  try {
+    const result = await api(remove ? 'profile-delete' : 'profile-switch',
+      profileId ? {profileId} : {offlineOnly: true})
+    $('offUseAstraVideo').checked = false
+    applyInitPayload(result)
+    renderSettingsView()
+    showProfiles(false)
+    toast(remove ? '方案已删除' : '已切换至' + $('topKeyText').textContent, 'success')
+  } catch (err) { toast(err, 'error') }
+}
+
 function updateTopSecurityIndicators() {
-  const ks = state.keyStatus || {}
-  const pill = $('topKeyPill')
-  const text = $('topKeyText')
-  let needsAttention = false
-  if (ks.needsMigration && !ks.protected) {
-    text.textContent = '密钥待迁移'
-    pill.style.borderColor = 'var(--warning)'
-    pill.style.color = 'var(--warning)'
-    needsAttention = true
-  } else if (ks.endpointMatches === false) {
-    text.textContent = '地址已变更'
-    pill.style.borderColor = 'var(--warning)'
-    pill.style.color = 'var(--warning)'
-    needsAttention = true
-  } else if (ks.protected && ks.hasKey) {
-    text.textContent = 'DPAPI 已保护'
-    pill.style.borderColor = ''
-    pill.style.color = ''
-  } else if (state.config?.hasKey) {
-    text.textContent = '密钥已配置'
-    pill.style.borderColor = ''
-    pill.style.color = ''
-  } else {
-    text.textContent = '未配置密钥'
-    pill.style.borderColor = ''
-    pill.style.color = ''
-  }
-  $('navSettingsDot').hidden = !needsAttention
+  const cfg = state.config
+  const active = cfg.offlineOnly ? null : profileById(cfg.activeProfileId)
+  const [status, label] = profileStatus(active)
+  const title = active ? active.name + ' · ' + active.model + ' · ' + label : '仅本地离线'
+  $('topKeyText').textContent = title
+  $('topKeyPill').title = '切换模型方案 · ' + title
+  $('topKeyPill').dataset.status = status
+  $('navSettingsDot').hidden = !state.keyStatus?.needsMigration
+  $('profileTest').disabled = !active
+  $('profileLatency').textContent = active ? '测速可能产生少量费用' : '不调用 API'
+  $('profileOptions').replaceChildren(...[...cfg.modelProfiles, null].map(p => {
+    const [kind, info] = profileStatus(p)
+    const selected = active === p
+    return el('button', {className: 'profile-option', dataset: {status: kind},
+      'aria-pressed': String(selected), onClick: () => selected ? showProfiles(false) : changeProfile(p?.id)}, [
+      el('span', {className: 'profile-dot'}),
+      el('span', {}, [
+        el('strong', {text: (selected ? '✓ ' : '') + (p?.name || '仅本地离线')}),
+        el('small', {text: p ? p.model + ' · ' + info + ' · ' + new URL(p.baseURL).host : '不调用 API'}),
+      ]),
+    ])
+  }))
+}
+
+function editProfile(p, copy = false) {
+  const id = copy ? '' : p?.id || ''
+  const select = $('profileEdit')
+  select.replaceChildren(...state.config.modelProfiles.map(item => new Option(
+    item.name + (!state.config.offlineOnly && item.id === state.config.activeProfileId ? ' · 当前' : ''), item.id)))
+  if (!id) select.add(new Option('新方案（未保存）', ''))
+  select.value = id
+  $('profileCopy').disabled = $('profileDelete').disabled = !id
+  $('profileActivate').disabled = !id || (!state.config.offlineOnly && id === state.config.activeProfileId)
+  $('profileName').value = copy ? p.name.slice(0, 60) + ' 副本' : p?.name || ''
+  $('setBaseUrl').value = p?.baseURL || ''
+  $('setProviderPreset').value = Object.values(PROVIDER_TEMPLATES).includes(p?.baseURL) ? p.baseURL : ''
+  $('setModel').value = p?.model || ''
+  $('setVision').checked = Boolean(p?.vision)
+  $('setAstraDirectVideoDetails').open = $('setAstraDirectVideo').checked = Boolean(id && p.astraDirectVideo)
+  state.editPrices = p?.notePrices || {}
+  resetEndpointFields()
+  if (!id) $('profileName').focus()
+}
+
+function resetEndpointFields() {
+  $('setApiKey').value = ''
+  $('setClearKey').checked = false
+  $('setApiTestResult').hidden = true
+  setModels([])
+  const address = $('setBaseUrl').value.trim().replace(/\/+$/, '')
+  const known = state.config.modelProfiles.find(p => p.baseURL === address)
+  $('setApiKey').placeholder = known?.hasKey ? '已保存 · 留空复用该地址密钥' : '同地址留空复用，本地无鉴权服务可留空'
+  renderDpapiBanner(known)
 }
 
 // ------------------------------------------------------------------
@@ -932,7 +985,7 @@ function updateOfflineModeUI() {
     if (!canShowAstra) astraChk.checked = false
   }
   const useAstra = Boolean(canShowAstra && astraChk?.checked)
-  $('offPrivacyNote').textContent = mode === 'assets_only'
+  $('offPrivacyNote').textContent = state.config?.offlineOnly ? '仅本地离线 · 不调用模型。' : mode === 'assets_only'
     ? '仅保存素材模式：全程本机运行，绝不调用任何付费 AI 模型，稍后可随时生成笔记。'
     : useAstra
       ? `完整视频将发送至 ${state.config.baseURL}，提交前需授权。`
@@ -1209,7 +1262,7 @@ const timeCitation = /\[(?:视频|课堂|PPT|用户打点|参考课件|课件|OC
 
 function noteTimelineEntries(nodes) {
   const entries = new Map()
-  const pattern = new RegExp(timeCitation.source, 'g')
+  const pattern = new RegExp(timeCitation.source + '|\\[\\d{1,3}:\\d{2}(?::\\d{2})?\\]', 'g')
   for (const node of nodes) {
     const block = node.parentElement?.closest('p, li, tr, h1, h2, h3, h4, blockquote') || node.parentElement
     for (const [raw] of node.data.matchAll(pattern)) {
@@ -1709,7 +1762,8 @@ function setReaderLayout(toc, inspector, persist = true) {
     $(id).textContent = (visible ? '收起' : '展开') + label
     $(id).setAttribute('aria-expanded', String(visible))
   }
-  $('toggleReaderFocus').textContent = toc || inspector ? '只看笔记' : '展开两侧'
+  const compact = window.matchMedia('(max-width: 1180px)').matches
+  $('toggleReaderFocus').textContent = toc || inspector ? '只看笔记' : (compact ? '显示目录' : '展开两侧')
   if (persist) {
     try { localStorage.setItem('ld_reader_layout', JSON.stringify({toc, inspector})) } catch {}
   }
@@ -1724,10 +1778,22 @@ function bindReaderLayout() {
   let saved
   try { saved = JSON.parse(localStorage.getItem('ld_reader_layout')) } catch {}
   const narrow = window.matchMedia('(max-width: 1180px)')
-  const restore = () => setReaderLayout(saved?.toc ?? !narrow.matches, saved?.inspector ?? true, false)
+  const restore = () => setReaderLayout(!narrow.matches && (saved?.toc ?? true), !narrow.matches && (saved?.inspector ?? false), false)
   restore()
   narrow.addEventListener('change', restore)
+  $('readerTocPanel').addEventListener('click', event => {
+    if (narrow.matches && event.target.closest('.toc-link, .timeline-link, .chapter-item')) choose(false, false)
+  })
   function choose(toc, inspector) {
+    if (narrow.matches) {
+      // Drawers share one slot on small screens.
+      if (toc && inspector) {
+        toc = $('readerTocPanel').hidden
+        inspector = !toc
+      }
+      setReaderLayout(toc, inspector, false)
+      return
+    }
     saved = {toc, inspector}
     setReaderLayout(toc, inspector)
   }
@@ -1737,8 +1803,156 @@ function bindReaderLayout() {
     choose(!$('readerTocPanel').hidden, $('readerInspector').hidden))
   $('toggleReaderFocus').addEventListener('click', () => {
     const expand = $('readerTocPanel').hidden && $('readerInspector').hidden
-    choose(expand, expand)
+    choose(expand, expand && !narrow.matches)
   })
+}
+
+let readerHeadings = [], readerLinks = [], activeHeading = -1
+let readerFrame = 0
+let playerOffset = {x: 0, y: 0}
+
+function centerReaderSource(item) {
+  const pane = item.closest('.inspector-pane')
+  pane.scrollTop += item.getBoundingClientRect().top - pane.getBoundingClientRect().top
+    - (pane.clientHeight - item.offsetHeight) / 2
+}
+
+function minimizeReader(value) {
+  $('readerVideoDock').classList.toggle('minimized', value)
+  $('readerMinimize').textContent = value ? '展开' : '最小化'
+}
+
+function setFloating(value) {
+  const dock = $('readerVideoDock')
+  const slot = $('readerVideoSlot')
+  // Keep the reading position when a playing dock leaves the document flow.
+  const before = slot.getBoundingClientRect()
+  state.readerFloating = value
+  dock.classList.toggle('floating', value)
+  $('readerSplitToggleBtn').textContent = value ? '回到原位' : '悬浮小窗'
+  $('readerSplitToggleBtn').title = value ? '回到顶部停靠' : '切换为悬浮小窗'
+  minimizeReader(false)
+  if (value && before.bottom <= 54 && before.height) {
+    window.scrollBy(0, slot.getBoundingClientRect().top - before.bottom)
+  }
+  scheduleReaderUpdate()
+}
+
+function closeReaderVideo() {
+  state.readerVideoOpen = false
+  $('readerVideo').pause()
+  $('readerVideoDock').hidden = true
+  setFloating(false)
+}
+
+function placePlayer() {
+  const dock = $('readerVideoDock')
+  const shell = $('readerShell')
+  const narrow = window.matchMedia('(max-width: 760px)').matches
+  const drawer = $('readerInspector')
+  const inset = !drawer.hidden && !narrow ? drawer.offsetWidth + 12 : 0
+  shell.style.setProperty('--drawer-width', inset + 'px')
+  const floating = state.readerFloating && !dock.hidden
+  const height = floating ? dock.offsetHeight : 0
+  shell.style.setProperty('--mini-height', height + 'px')
+  if (!floating) return
+  const maxX = document.documentElement.clientWidth - inset - dock.offsetWidth - 24
+  const tocOverlay = window.matchMedia('(max-width: 1180px)').matches && !$('readerTocPanel').hidden
+  const maxY = (narrow && !drawer.hidden) || tocOverlay ? 0 : window.innerHeight - height - 174
+  dock.style.right = (12 + inset + Math.max(0, Math.min(maxX, playerOffset.x))) + 'px'
+  dock.style.bottom = (60 + Math.max(0, Math.min(maxY, playerOffset.y))) + 'px'
+}
+
+function scheduleReaderUpdate() {
+  if (readerFrame) return
+  readerFrame = requestAnimationFrame(() => {
+    readerFrame = 0
+    if (state.view !== 'reader' || $('readerShell').hidden) return
+    const video = $('readerVideo')
+    if (state.readerVideoOpen && !state.readerFloating && !video.paused &&
+        $('readerVideoSlot').getBoundingClientRect().bottom <= 54) setFloating(true)
+    $('readerTop').hidden = window.scrollY <= 320
+    placePlayer()
+    const paper = $('readerPaper').getBoundingClientRect()
+    const distance = Math.max(1, paper.height - window.innerHeight + 110)
+    const progress = Math.max(0, Math.min(1, (110 - paper.top) / distance))
+    $('readerProgress').value = $('readerTocProgress').value = progress * 100
+    let lo = 0, hi = readerHeadings.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (readerHeadings[mid].getBoundingClientRect().top <= 130 || progress === 1) lo = mid + 1
+      else hi = mid
+    }
+    const index = readerHeadings.length ? Math.max(0, lo - 1) : -1
+    if (index === activeHeading && index >= 0) return
+    readerLinks[activeHeading]?.removeAttribute('aria-current')
+    activeHeading = index
+    const link = readerLinks[index]
+    $('readerSection').textContent = link?.textContent || ''
+    if (!link) return
+    link.setAttribute('aria-current', 'location')
+    const toc = $('readerTocPanel')
+    const rect = link.getBoundingClientRect(), bounds = toc.getBoundingClientRect()
+    if (!toc.hidden && (rect.top < bounds.top || rect.bottom > bounds.bottom) && window.scrollY > 320) {
+      toc.scrollTop += rect.top - bounds.top - bounds.height / 2
+    }
+  })
+}
+
+function bindReaderViewport() {
+  const dock = $('readerVideoDock'), video = $('readerVideo')
+  const more = $('readerMore')
+  document.addEventListener('click', e => {
+    if (!more.contains(e.target) || e.target.closest('button')) more.open = false
+  })
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || state.view !== 'reader' || qs('dialog[open]')) return
+    if (more.open) more.open = false
+    else setReaderLayout(!$('readerTocPanel').hidden && !window.matchMedia('(max-width: 1180px)').matches, false, false)
+  })
+  window.addEventListener('scroll', scheduleReaderUpdate, {passive: true})
+  window.addEventListener('resize', scheduleReaderUpdate)
+  const observer = new ResizeObserver(scheduleReaderUpdate)
+  for (const id of ['readerVideoDock', 'readerPaper', 'readerInspector', 'readerTocPanel']) observer.observe($(id))
+  $('readerTop').onclick = () => window.scrollTo({top: 0, behavior: 'smooth'})
+  $('readerPlay').onclick = () => video.paused ? video.play().catch(() => toast('无法播放当前媒体', 'warning')) : video.pause()
+  for (const event of ['play', 'pause']) video.addEventListener(event, () => {
+    $('readerPlay').textContent = video.paused ? '播放' : '暂停'
+    scheduleReaderUpdate()
+  })
+  $('readerPip').onclick = async () => {
+    try {
+      if (document.pictureInPictureElement === video) await document.exitPictureInPicture()
+      else await video.requestPictureInPicture()
+    } catch { toast('当前视频暂时无法使用画中画', 'warning') }
+  }
+  video.addEventListener('enterpictureinpicture', () => $('readerPip').textContent = '退出画中画')
+  video.addEventListener('leavepictureinpicture', () => $('readerPip').textContent = '画中画')
+  $('readerMinimize').onclick = () => minimizeReader(!dock.classList.contains('minimized'))
+  $('readerSize').onclick = () => {
+    $('readerSize').textContent = dock.classList.toggle('medium') ? '小窗' : '中窗'
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem('ld_mini_offset'))
+    if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) playerOffset = saved
+  } catch {}
+  const grip = $('readerGrip')
+  let drag
+  grip.onpointerdown = e => {
+    if (e.button !== 0) return
+    grip.setPointerCapture(e.pointerId)
+    drag = {x: e.clientX + parseFloat(dock.style.right) - 12 - parseFloat($('readerShell').style.getPropertyValue('--drawer-width')),
+      y: e.clientY + parseFloat(dock.style.bottom) - 60}
+  }
+  grip.onpointermove = e => {
+    if (!drag || !grip.hasPointerCapture(e.pointerId)) return
+    playerOffset = {x: Math.max(0, drag.x - e.clientX), y: Math.max(0, drag.y - e.clientY)}
+    placePlayer()
+  }
+  grip.onlostpointercapture = () => {
+    drag = null
+    try { localStorage.setItem('ld_mini_offset', JSON.stringify(playerOffset)) } catch {}
+  }
 }
 
 function renderReader(options = {}) {
@@ -1748,6 +1962,12 @@ function renderReader(options = {}) {
     $('readerEmpty').hidden = false
     $('readerShell').hidden = true
     return
+  }
+  if ($('readerShell').dataset.sid !== s.session_id) {
+    $('readerShell').dataset.sid = s.session_id
+    setFloating(false)
+    $('readerMore').open = false
+    if (state.view === 'reader') window.scrollTo(0, 0)
   }
   $('readerEmpty').hidden = true
   $('readerShell').hidden = false
@@ -1888,6 +2108,10 @@ function renderReader(options = {}) {
   renderReaderFilterReport(s)
   // Local Video Player Dock
   renderReaderVideoPlayer(s)
+  readerHeadings = qsa('h1[id], h2[id], h3[id]', prose)
+  readerLinks = qsa('.toc-link', toc)
+  activeHeading = -1
+  scheduleReaderUpdate()
 
   if (options.highlightField === 'transcript' || options.highlightTime != null) {
     activateInspectorTab('transcript')
@@ -2017,18 +2241,28 @@ function renderReaderVideoPlayer(s) {
   toggleBtn.hidden = false
   toggleBtn.querySelector('span').textContent = media.available ? (isAudio ? '音频联动' : '视频联动') : '关联本地媒体'
   wrap.classList.toggle('audio-only', Boolean(isAudio))
-  if (isAudio) $('readerSyncedSlideBadge').hidden = true
+  const playable = Boolean(media.available && media.streamUrl)
+  $('readerSplitToggleBtn').hidden = $('readerPlay').hidden = $('readerVideoRate').parentElement.hidden = !playable
+  $('readerPip').hidden = !playable || isAudio || !document.pictureInPictureEnabled || !video.requestPictureInPicture
+  if (!playable) setFloating(false)
 
-  if (media.available && media.streamUrl) {
+  if (playable) {
     wrap.hidden = false
     missingBox.hidden = true
     $('readerVideoTitle').textContent = `${isAudio ? '本地音频' : '本地视频'}：${media.fileName || s.course}`
-    if (video.dataset.sid !== s.session_id || !video.src.endsWith(media.streamUrl)) {
+    if (video.dataset.sid !== s.session_id || video.getAttribute('src') !== media.streamUrl) {
+      delete video.dataset.pendingSeek
+      $('readerSyncedSlideBadge').hidden = true
+      $('readerVideoClock').textContent = '00:00 / ' + formatDuration(s.duration || 0)
       video.dataset.sid = s.session_id
       video.src = media.streamUrl
       const savedPos = Number(localStorage.getItem(`ld_pos_${s.session_id}`)) || Number(media.lastPositionSec || 0)
       video.onloadedmetadata = () => {
-        if (savedPos > 1 && savedPos < (video.duration || 1e9) - 1) {
+        video.playbackRate = Number($('readerVideoRate').value) || 1
+        if (video.dataset.pendingSeek != null) {
+          video.currentTime = Number(video.dataset.pendingSeek)
+          delete video.dataset.pendingSeek
+        } else if (savedPos > 1 && savedPos < (video.duration || 1e9) - 1) {
           video.currentTime = savedPos
         }
         $('readerVideoClock').textContent = `${formatDuration(video.currentTime || 0)} / ${formatDuration(video.duration || s.duration || 0)}`
@@ -2036,6 +2270,9 @@ function renderReaderVideoPlayer(s) {
     }
     dock.hidden = !state.readerVideoOpen
   } else {
+    $('readerSyncedSlideBadge').hidden = true
+    $('readerVideoClock').textContent = ''
+    video.onloadedmetadata = null
     video.pause()
     video.removeAttribute('src')
     video.dataset.sid = ''
@@ -2052,20 +2289,17 @@ function seekReaderVideo(seconds) {
   const s = state.currentSession
   if (!s || seconds == null || !Number.isFinite(seconds)) return
   const media = s.media || {}
-  if (!media.available) return
+  if (!media.available || !media.streamUrl) return
   state.readerVideoOpen = true
+  if (!state.readerFloating && $('readerVideoSlot').getBoundingClientRect().top < 54) setFloating(true)
   $('readerVideoDock').hidden = false
+  minimizeReader(false)
+  scheduleReaderUpdate()
   const video = $('readerVideo')
   const target = Math.max(0, Number(seconds))
-  if (video.readyState >= 1) {
-    video.currentTime = target
-    video.play().catch(() => {})
-  } else {
-    video.addEventListener('loadedmetadata', () => {
-      video.currentTime = target
-      video.play().catch(() => {})
-    }, {once: true})
-  }
+  if (video.readyState) video.currentTime = target
+  else video.dataset.pendingSeek = String(target)
+  video.play().catch(() => {})
 }
 
 function syncReaderWithVideoTime(curSec) {
@@ -2280,7 +2514,10 @@ function renderReaderEmphasis(s) {
 
 function activateInspectorTab(name) {
   // Reveal linked search results without changing the saved layout.
-  if ($('readerInspector').hidden) setReaderLayout(!$('readerTocPanel').hidden, true, false)
+  if ($('readerInspector').hidden) {
+    const keepToc = !$('readerTocPanel').hidden && !window.matchMedia('(max-width: 1180px)').matches
+    setReaderLayout(keepToc, true, false)
+  }
   for (const b of qsa('#inspectorTabs .tab-btn')) b.classList.toggle('active', b.dataset.itab === name)
   for (const p of qsa('.inspector-pane')) p.classList.toggle('active', p.id === 'ipane-' + name)
 }
@@ -2305,7 +2542,7 @@ function highlightTranscriptTarget(sourceId, recordedTime) {
   }
   if (best) {
     best.classList.add('highlight')
-    best.scrollIntoView({behavior: 'smooth', block: 'center'})
+    centerReaderSource(best)
   }
 }
 
@@ -2325,7 +2562,7 @@ function jumpToCitation(raw) {
     }
     if (target) {
       target.classList.add('highlight')
-      target.scrollIntoView({behavior: 'smooth', block: 'center'})
+      centerReaderSource(target)
       const ts = Number(target.dataset.origTime || target.dataset.recordedTime || NaN)
       if (Number.isFinite(ts)) seekReaderVideo(ts)
     }
@@ -2558,17 +2795,7 @@ function escapeHtmlAttr(str) {
 // ------------------------------------------------------------------
 function renderSettingsView() {
   if (!state.config) return
-  renderDpapiBanner()
-  $('setBaseUrl').value = state.config.baseURL || ''
-  $('setProviderPreset').value = Object.values(PROVIDER_TEMPLATES).includes(state.config.baseURL) ? state.config.baseURL : ''
-  $('setApiKey').value = ''
-  $('setApiKey').placeholder = state.config.hasKey ? '已安全保护 · 同地址留空保留' : '请输入 API Key（本地无鉴权服务可留空）'
-  $('setClearKey').checked = false
-  $('setModel').value = state.config.model || ''
-  syncModelSelection()
-  $('setVision').checked = Boolean(state.config.vision)
-  if ($('setAstraDirectVideo')) $('setAstraDirectVideo').checked = Boolean(state.config.astraDirectVideo)
-  $('setAstraDirectVideoDetails').open = Boolean(state.config.astraDirectVideo)
+  editProfile(profileById(state.config.activeProfileId))
   $('setNoteTemplate').value = state.config.noteTemplate || 'standard'
   $('setChunkStrategy').value = state.config.chunkStrategy || 'hybrid'
   $('setNoteRequirements').value = state.config.noteRequirements || ''
@@ -2614,7 +2841,6 @@ function renderWeeklySchedule() {
 async function saveWeeklySchedule(nextRules) {
   try {
     const res = await api('settings', {
-      ...state.config,
       weeklySchedule: nextRules,
     })
     applyInitPayload(res)
@@ -2643,8 +2869,8 @@ async function applyScheduleMatch(text, timestampMs = null) {
   }
 }
 
-function renderDpapiBanner() {
-  const ks = state.keyStatus || {}
+function renderDpapiBanner(profile) {
+  const ks = profile?.baseURL === state.config.baseURL ? state.keyStatus : {hasKey: profile?.hasKey, protected: profile?.hasKey}
   const banner = $('dpapiStatusBanner')
   banner.replaceChildren()
   if (ks.needsMigration && !ks.protected) {
@@ -2764,8 +2990,9 @@ function renderPriceTable() {
 
 async function saveNotePrices(nextPrices) {
   try {
-    const res = await api('settings', {...state.config, apiKey: '', notePrices: nextPrices})
+    const res = await api('settings', {notePrices: nextPrices})
     applyInitPayload(res)
+    if ($('profileEdit').value === state.config.activeProfileId) state.editPrices = state.config.notePrices
     renderPriceTable()
     toast('模型价格配置已保存', 'success')
   } catch (err) { toast(err, 'error') }
@@ -2959,7 +3186,13 @@ function isAstraModelId(model) {
 
 function updateGenerateModalPrivacy() {
   if (!state.config || !state.genTarget) return
-  const useAstra = Boolean(state.config.astraDirectVideo && $('genUseAstraVideo')?.checked)
+  const cfg = profileById($('genProfile').value)
+  $('generateForm').querySelector('[type=submit]').disabled = !cfg
+  if (!cfg) {
+    $('genPrivacyBox').textContent = '当前仅本地离线。请选择本次生成使用的方案，或取消并保留本地素材。'
+    return
+  }
+  const useAstra = Boolean(cfg.astraDirectVideo && $('genUseAstraVideo')?.checked)
   const confirmRow = $('genAstraConfirmRow')
   const confirmChk = $('genAstraUploadConfirm')
   if (confirmRow) confirmRow.hidden = !useAstra
@@ -2972,13 +3205,13 @@ function updateGenerateModalPrivacy() {
     const sizeText = media.sizeBytes ? formatBytes(media.sizeBytes) : '未知大小'
     const fileLabel = media.fileName ? `${media.fileName}（${sizeText}）` : '当前关联本地视频'
     const priceNote = state.astraVideo?.referencePriceNote || '按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M tokens、输出 $40 / 1M tokens；实际费用以服务商账单为准）。'
-    const modelWarn = isAstraModelId(state.config.model) ? '' : ` 注意：当前模型为 ${state.config.model || '未配置'}，需改为 gpt-6.3-astra 方可执行，系统不会自动切换服务商。`
+    const modelWarn = isAstraModelId(cfg.model) ? '' : ` 注意：当前模型为 ${cfg.model || '未配置'}，需改为 gpt-6.3-astra 方可执行，系统不会自动切换服务商。`
     $('genPrivacyBox').textContent =
-      `【上传范围与费用提示】经您本次确认后，将把本课已授权的本地视频原文件 ${fileLabel}（包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接分析，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充视频理解，不会自动切换服务商。${priceNote}${modelWarn}`
+      `【上传范围与费用提示】经您本次确认后，将把本课已授权的本地视频原文件 ${fileLabel}（包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${cfg.baseURL}（模型：${cfg.model}）直接分析，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充视频理解，不会自动切换服务商。${priceNote}${modelWarn}`
     return
   }
-  const scope = state.config.vision ? '逐字稿、打点、课件文字及最多 8 张压缩 PPT 关键帧' : '逐字稿、打点及课件文字（音频与图片留在本机）'
-  $('genPrivacyBox').textContent = `将把${scope}发送至 ${state.config.baseURL}（模型：${state.config.model}），可能产生对话费用。若生成期间您手动编辑了笔记，系统将触发冲突对比，不会静默覆盖手改稿。`
+  const scope = cfg.vision ? '逐字稿、打点、课件文字及最多 8 张压缩 PPT 关键帧' : '逐字稿、打点及课件文字（音频与图片留在本机）'
+  $('genPrivacyBox').textContent = `将把${scope}发送至 ${cfg.baseURL}（模型：${cfg.model}），可能产生对话费用。若生成期间您手动编辑了笔记，系统将触发冲突对比，不会静默覆盖手改稿。`
 }
 
 function openGenerateModal(session) {
@@ -2994,11 +3227,24 @@ function openGenerateModal(session) {
   $('genRequirements').value = state.config.noteRequirements || ''
   $('genForceRefresh').checked = false
 
+  const select = $('genProfile')
+  select.replaceChildren(...state.config.modelProfiles.map(p => new Option(
+    p.name + ' · ' + p.model + ' · ' + profileStatus(p)[1], p.id)))
+  if (state.config.offlineOnly) select.add(new Option('纯离线 · 请选择本次方案', ''), 0)
+  select.value = state.config.offlineOnly ? '' : state.config.activeProfileId
+  resetGenerateProfile()
+  $('modalGenerate').showModal()
+}
+
+function resetGenerateProfile() {
+  const session = state.genTarget
+  const cfg = profileById($('genProfile').value)
+  $('genAstraConfirmRow').hidden = true
   const astraBox = $('genAstraVideoBox')
   const astraUse = $('genUseAstraVideo')
   const astraConfirm = $('genAstraUploadConfirm')
   const astraMeta = $('genAstraVideoMeta')
-  const astraEnabled = Boolean(state.config?.astraDirectVideo)
+  const astraEnabled = Boolean(cfg?.astraDirectVideo)
   if (astraBox && astraUse && astraConfirm && astraMeta) {
     astraBox.hidden = !astraEnabled
     astraUse.checked = false
@@ -3026,7 +3272,6 @@ function openGenerateModal(session) {
     }
   }
   updateGenerateModalPrivacy()
-  $('modalGenerate').showModal()
 }
 
 function openMetadataModal(item) {
@@ -3185,7 +3430,44 @@ function bindEvents() {
   $('closeSidebar').addEventListener('click', () => $('appShell').classList.remove('sidebar-open'))
   $('sidebarBackdrop').addEventListener('click', () => $('appShell').classList.remove('sidebar-open'))
   $('topLivePill').addEventListener('click', () => navigate('tasks'))
-  $('topKeyPill').addEventListener('click', () => { navigate('settings'); activateSettingsTab('api') })
+  $('topKeyPill').addEventListener('click', () => showProfiles($('profileMenu').hidden))
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#profileSwitcher')) showProfiles(false)
+  })
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('profileMenu').hidden) {
+      showProfiles(false)
+      $('topKeyPill').focus()
+    }
+  })
+  $('profileSettings').onclick = () => {
+    showProfiles(false)
+    navigate('settings')
+    activateSettingsTab('api')
+  }
+  $('profileTest').onclick = async () => {
+    const cfg = state.config
+    $('profileTest').disabled = true
+    $('profileLatency').textContent = '测试中…'
+    try {
+      const res = await api('key-test', {baseURL: cfg.baseURL, model: cfg.model})
+      if (cfg === state.config) $('profileLatency').textContent = '连通成功 · ' + res.latencyMs + ' ms'
+    } catch (err) {
+      if (cfg === state.config) $('profileLatency').textContent = err.message
+    } finally { $('profileTest').disabled = state.config.offlineOnly }
+  }
+  const editing = () => profileById($('profileEdit').value)
+  $('profileEdit').onchange = () => editProfile(editing())
+  $('profileNew').onclick = () => editProfile(null)
+  $('profileCopy').onclick = () => editProfile(editing(), true)
+  $('profileActivate').onclick = () => changeProfile(editing().id)
+  $('profileDelete').onclick = () => {
+    const p = editing()
+    openConfirmModal('删除模型方案', '删除「' + p.name + '」？该地址的密钥会保留。删除当前方案将进入纯离线模式。', () => changeProfile(p.id, true))
+  }
+  $('genProfile').onchange = resetGenerateProfile
+  $('onbBaseUrl').oninput = () => { $('onbApiKey').value = '' }
+  $('onbPreset').addEventListener('change', () => { $('onbApiKey').value = '' })
   $('openOnboardingBtn').addEventListener('click', () => openOnboarding(1))
   $('themeToggleBtn').addEventListener('click', async () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
@@ -3714,23 +3996,23 @@ function bindEvents() {
 
   // Reader Local Video Player & Filter Restore events
   $('readerToggleVideoBtn').addEventListener('click', () => {
-    state.readerVideoOpen = !state.readerVideoOpen
+    if (state.readerVideoOpen) return closeReaderVideo()
+    state.readerVideoOpen = true
     if (state.currentSession) renderReaderVideoPlayer(state.currentSession)
   })
-  $('readerCollapseVideoBtn').addEventListener('click', () => {
-    state.readerVideoOpen = false
-    $('readerVideoDock').hidden = true
-  })
+  $('readerCollapseVideoBtn').addEventListener('click', closeReaderVideo)
   $('readerSplitToggleBtn').addEventListener('click', () => {
-    state.readerVideoSplit = !state.readerVideoSplit
-    $('readerShell').classList.toggle('split-video', state.readerVideoSplit)
-    $('readerSplitToggleBtn').textContent = state.readerVideoSplit ? '退出分栏' : '分栏阅读'
+    setFloating(!state.readerFloating)
+    if (!state.readerFloating) {
+      setReaderLayout(!$('readerTocPanel').hidden, false, false)
+      window.scrollTo(0, 0)
+    }
   })
   $('readerVideoRate').addEventListener('change', e => {
     $('readerVideo').playbackRate = Number(e.target.value) || 1
   })
   $('readerVideo').addEventListener('timeupdate', e => {
-    syncReaderWithVideoTime(e.target.currentTime || 0)
+    if (e.target.dataset.sid === state.currentSession?.session_id) syncReaderWithVideoTime(e.target.currentTime || 0)
   })
   $('readerRelinkVideoBtn').addEventListener('click', async () => {
     const s = state.currentSession
@@ -4059,6 +4341,7 @@ function bindEvents() {
   $('readerPickLibBtn').addEventListener('click', () => navigate('library'))
   $('dismissDashVoice').addEventListener('click', dismissDashboardVoiceWarning)
   bindReaderLayout()
+  bindReaderViewport()
   $('readerBackBtn').addEventListener('click', () => navigate('library'))
   $('readerFavBtn').addEventListener('click', async () => {
     if (!state.currentSession) return
@@ -4173,8 +4456,12 @@ function bindEvents() {
   })
   $('modelSearch').addEventListener('input', renderModels)
   $('setModel').addEventListener('input', syncModelSelection)
-  $('setBaseUrl').addEventListener('input', () => setModels([]))
-  $('setProviderPreset').addEventListener('change', () => setModels([]))
+  for (const [id, event] of [['setBaseUrl', 'input'], ['setProviderPreset', 'change']]) {
+    $(id).addEventListener(event, () => {
+      $('setAstraDirectVideo').checked = false
+      resetEndpointFields()
+    })
+  }
   $('setFetchModelsBtn').addEventListener('click', async () => {
     const box = $('setApiTestResult')
     box.hidden = false
@@ -4225,8 +4512,11 @@ function bindEvents() {
         noteTemplate: $('setNoteTemplate').value,
         chunkStrategy: $('setChunkStrategy').value,
         noteRequirements: $('setNoteRequirements').value,
-        notePrices: state.config?.notePrices || {},
+        profileId: $('profileEdit').value || null,
+        profileName: $('profileName').value.trim(),
+        notePrices: state.editPrices,
       })
+      $('offUseAstraVideo').checked = false
       applyInitPayload(res)
       updateOfflineModeUI()
       renderSettingsView()
@@ -4395,7 +4685,9 @@ function bindEvents() {
   $('generateForm').addEventListener('submit', async e => {
     e.preventDefault()
     if (!state.genTarget) return
-    const useAstra = Boolean(state.config?.astraDirectVideo && $('genUseAstraVideo')?.checked)
+    const cfg = profileById($('genProfile').value)
+    if (!cfg) return
+    const useAstra = Boolean(cfg?.astraDirectVideo && $('genUseAstraVideo')?.checked)
     const confirmedAstra = Boolean($('genAstraUploadConfirm')?.checked)
     if (useAstra && !confirmedAstra) {
       toast('请先勾选确认上传本地视频授权，或取消勾选以使用原有本地逐字稿流程（本地视频未上传）', 'warning')
@@ -4415,14 +4707,15 @@ function bindEvents() {
           directVideo: true,
           directVideoConfirmed: true,
           directVideoConsent: {
-            baseURL: state.config.baseURL,
-            model: state.config.model,
+            baseURL: cfg.baseURL,
+            model: cfg.model,
             fileName: state.genTarget.media?.fileName || '',
             sizeBytes: Number(state.genTarget.media?.sizeBytes || 0),
             fingerprint: state.genTarget.media?.fingerprint || '',
           },
         } : {}),
-        ...destinationPayload(),
+        profileId: cfg.id,
+        ...destinationPayload(cfg),
       })
       toast(
         useAstra
@@ -4541,7 +4834,7 @@ function bindEvents() {
       const apiKey = $('onbApiKey').value.trim()
       const model = $('onbModel').value.trim()
       const test = await api('key-test', {baseURL, apiKey, model})
-      const saved = await api('settings', {...state.config, baseURL, apiKey, model})
+      const saved = await api('settings', {baseURL, apiKey, model, astraDirectVideo: false, offlineOnly: false})
       applyInitPayload(saved)
       $('onbApiMsg').textContent = `✓ 测试通过（${test.latencyMs} ms）并已通过 DPAPI 加密保存`
       toast('模型配置测试通过并已安全保存', 'success')

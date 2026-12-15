@@ -95,7 +95,9 @@
    - 在「设置与诊断 → 本地语音模型下载」点击「下载 / 续传模型」（仅从 `huggingface.co` / `hf-mirror.com` 下载并强制校验 SHA-256，支持断点续传）；
    - 校园网受限时可手工下载 `model.int8.onnx` 与 `tokens.txt` 后在同页面「离线导入」。
 3. **配置 AI 对话模型（可选，无 Key 也可纯离线使用）**：
-   - 仅需填写 3 项：OpenAI 兼容 **Base URL**、**API Key**（DPAPI 加密保存）、**模型 ID**，点击「测试连通性」通过即可。
+   - 在顶部模型菜单进入「API 设置」，填写方案名称、OpenAI 兼容的 **Base URL**、**API Key** 和 **模型 ID**，点击「保存并激活方案」。同一地址换模型时可复制方案并留空密钥。
+   - 顶部菜单可切换已保存方案、快速测速或选择「仅本地离线」。测速会先请求模型列表，必要时会发送一条极短的测试对话，可能产生费用。
+   - 阅读器生成弹窗可单独选择本次方案，不改变全局选择。切换方案会重置视频上传勾选和授权。纯离线时保留本地素材和逐字稿，选择具体方案后才能生成 AI 笔记。
    - 示例配置：
      - 阿里百炼：`https://dashscope.aliyuncs.com/compatible-mode/v1` · `qwen-plus`
      - DeepSeek：`https://api.deepseek.com/v1` · `deepseek-chat`

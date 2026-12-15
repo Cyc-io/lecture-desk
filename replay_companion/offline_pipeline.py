@@ -189,13 +189,20 @@ def run_offline_pipeline(
         mode == "assets_only" and bool(assets_opts.get("ocr", False)) and want_slides
     )
     want_note = mode in ("fast_text", "full_multimedia") and params.get("skipNote") is not True
+    settings = dict(engine.settings)
+    binding = params.get("profileBinding")
+    if want_note and binding and binding != [settings.get(k) for k in ("activeProfileId", "baseURL", "model", "vision")]:
+        raise Problem("模型方案已变更，请重新确认发送范围后再提交任务")
+    offline_mode = bool(settings.get("offlineOnly") or params.get("offlineOnly"))
+    if offline_mode:
+        want_note = False
     enable_filter = params.get("enableFilter", True) is not False
     slide_offset_sec = float(params.get("slideOffsetSec") or 0.0)
     base_interval = float(params.get("slideInterval") or policy.slide_base_interval)
     diff_threshold = float(params.get("slideDiffThreshold") or 0.02)
     ocr_lang = str(params.get("ocrLang") or "zh-Hans")
-    template_id = params.get("templateId") or engine.settings.get("noteTemplate", "standard")
-    chunk_strategy = params.get("chunkStrategy") or engine.settings.get("chunkStrategy", "hybrid")
+    template_id = params.get("templateId") or settings.get("noteTemplate", "standard")
+    chunk_strategy = params.get("chunkStrategy") or settings.get("chunkStrategy", "hybrid")
     user_requirements = params.get("userRequirements")
     use_vision = bool(params.get("vision", False)) if mode == "full_multimedia" else False
 
@@ -209,7 +216,7 @@ def run_offline_pipeline(
             raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM），请先选择本地视频。")
         if mode == "assets_only":
             raise Problem("「仅保存素材模式」不会调用外部模型；如需 GPT-6.3 Astra 直接视频理解，请切换非纯素材模式。")
-        if engine.settings.get("astraDirectVideo") is not True:
+        if offline_mode or settings.get("astraDirectVideo") is not True:
             raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
         if not direct_video_confirmed:
             raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
@@ -463,7 +470,7 @@ def run_offline_pipeline(
                     pass
 
             try:
-                gen_cfg = {**engine.settings, "vision": False}
+                gen_cfg = {**settings, "vision": False}
                 confirmed_url = str(params.get("confirmedBaseURL") or "").strip().rstrip("/")
                 confirmed_model = str(params.get("confirmedModel") or "").strip()
                 if confirmed_url and confirmed_url != str(gen_cfg.get("baseURL") or "").strip().rstrip("/"):
@@ -976,6 +983,8 @@ def run_offline_pipeline(
             "onDemandRange": ondemand_metrics,
             "updatedAt": datetime.now().astimezone().isoformat(),
         })
+        if offline_mode:
+            session_meta["offlineOnly"] = True
         if courseware_match is not None:
             session_meta["coursewareMatch"] = courseware_match
         save(session_json_path, session_meta)
@@ -989,8 +998,7 @@ def run_offline_pipeline(
         # STAGE 8: Incremental AI Note Generation (graceful offline fallback when no API key)
         # ------------------------------------------------------------------
         note_result = None
-        offline_mode = False
-        gen_cfg = {**engine.settings, "vision": use_vision}
+        gen_cfg = {**settings, "vision": use_vision}
         if not want_note:
             on_stage("note", "skipped", 100, "仅保存素材模式（未调用付费模型）")
         elif (session_meta["voiceWarning"]
@@ -1011,8 +1019,8 @@ def run_offline_pipeline(
         else:
             note_cache_key = stage_key(
                 align_key=align_key, prompt_version=2,
-                model=engine.settings.get("model"),
-                base_url=engine.settings.get("baseURL"),
+                model=settings.get("model"),
+                base_url=settings.get("baseURL"),
                 template_id=template_id,
                 chunk_strategy=chunk_strategy,
                 user_requirements=user_requirements or "",
@@ -1045,7 +1053,7 @@ def run_offline_pipeline(
                         )
                 cache.mark_done("note", note_cache_key, {
                     "templateId": template_id,
-                    "model": engine.settings.get("model"),
+                    "model": settings.get("model"),
                 })
                 on_stage("note", "done", 100, "复习笔记已生成")
 

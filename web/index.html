@@ -196,10 +196,20 @@
         </div>
         <div class="topbar-right">
           <button class="pill-btn live-pill" id="topLivePill" hidden></button>
-          <button class="pill-btn" id="topKeyPill" title="API 密钥与安全状态">
-            <svg class="icon"><use href="#ic-shield"/></svg>
-            <span id="topKeyText">检测中</span>
-          </button>
+          <div id="profileSwitcher">
+            <button class="pill-btn" id="topKeyPill" aria-expanded="false" aria-controls="profileMenu">
+              <span class="profile-dot"></span><span id="topKeyText">检测中</span> ▾
+            </button>
+            <div class="popover" id="profileMenu" hidden>
+              <div class="popover-head"><strong>切换模型方案</strong>
+                <button class="btn-ghost btn-sm" id="profileSettings">API 设置</button>
+              </div>
+              <div class="popover-body" id="profileOptions"></div>
+              <div class="popover-head"><span class="hint-inline" id="profileLatency" role="status"></span>
+                <button class="btn-secondary btn-sm" id="profileTest" title="测试当前方案，可能发送 1 token 对话请求">快速测速</button>
+              </div>
+            </div>
+          </div>
           <div class="notif-wrap">
             <button class="icon-btn" id="notifBellBtn" aria-label="系统通知">
               <svg class="icon"><use href="#ic-bell"/></svg>
@@ -819,61 +829,75 @@
                   <svg class="icon"><use href="#ic-video"/></svg>
                   <span>视频联动</span>
                 </button>
-                <button class="btn-secondary btn-sm" id="readerReprocessBtn" title="使用缓存复用重新处理（修改模板/区间/OCR）">增量重算</button>
-                <button class="btn-secondary btn-sm" id="readerEditMetaBtn">改名 / 课程信息</button>
                 <button class="btn-primary btn-sm" id="readerGenerateBtn">
                   <svg class="icon"><use href="#ic-spark"/></svg>
                   <span>生成笔记</span>
                 </button>
+                <details class="reader-more" id="readerMore">
+                  <summary class="btn-ghost btn-sm">更多 ▾</summary>
+                  <div class="panel">
+                    <button class="btn-secondary btn-sm" id="readerReprocessBtn" title="使用缓存复用重新处理（修改模板/区间/OCR）">增量重算</button>
+                    <button class="btn-secondary btn-sm" id="readerEditMetaBtn">改名 / 课程信息</button>
+                    <div class="intel-bar" id="readerIntelBar" hidden></div>
+                  </div>
+                </details>
               </div>
             </div>
 
             <!-- Collapsible Local Video Player Dock (Registered MP4 Range Streaming) -->
-            <div class="panel video-dock mt-12" id="readerVideoDock" hidden>
-              <div class="video-dock-head">
-                <div class="inline-gap">
-                  <strong id="readerVideoTitle">本地课程视频联动播放</strong>
-                  <span class="tag-subtle" id="readerVideoClock">00:00 / 00:00</span>
-                  <span class="badge" id="readerSyncedSlideBadge" hidden>当前 PPT 第 1 页</span>
+            <div id="readerVideoSlot">
+              <div class="panel video-dock" id="readerVideoDock" hidden>
+                <div class="video-dock-head">
+                  <div class="inline-gap">
+                    <span id="readerGrip" title="拖动小窗">⠿</span>
+                    <strong id="readerVideoTitle">本地课程视频联动播放</strong>
+                    <span class="tag-subtle" id="readerVideoClock">00:00 / 00:00</span>
+                    <span class="badge" id="readerSyncedSlideBadge" hidden>当前 PPT 第 1 页</span>
+                  </div>
+                  <div class="inline-gap">
+                    <button class="btn-secondary btn-xs" id="readerPlay">播放</button>
+                    <label class="hint-inline"><span>倍速</span>
+                      <select id="readerVideoRate" class="input-sm">
+                        <option value="0.75">0.75×</option>
+                        <option value="1" selected>1×</option>
+                        <option value="1.25">1.25×</option>
+                        <option value="1.5">1.5×</option>
+                        <option value="2">2×</option>
+                      </select>
+                    </label>
+                    <button class="btn-ghost btn-xs" id="readerPip" hidden>画中画</button>
+                    <button class="btn-ghost btn-xs" id="readerSize">中窗</button>
+                    <button class="btn-ghost btn-xs" id="readerMinimize">最小化</button>
+                    <button class="btn-secondary btn-xs" id="readerSplitToggleBtn">悬浮小窗</button>
+                    <button class="btn-ghost btn-xs" id="readerCollapseVideoBtn">收起</button>
+                  </div>
                 </div>
-                <div class="inline-gap">
-                  <label class="hint-inline">倍速
-                    <select id="readerVideoRate" class="input-sm">
-                      <option value="0.75">0.75×</option>
-                      <option value="1" selected>1×</option>
-                      <option value="1.25">1.25×</option>
-                      <option value="1.5">1.5×</option>
-                      <option value="2">2×</option>
-                    </select>
-                  </label>
-                  <button class="btn-secondary btn-sm" id="readerSplitToggleBtn">分栏阅读</button>
-                  <button class="btn-ghost btn-sm" id="readerCollapseVideoBtn">收起</button>
+                <div id="readerVideoPlayerWrap" class="video-player-wrap mt-8">
+                  <video id="readerVideo" controls preload="metadata" playsinline></video>
                 </div>
-              </div>
-              <div id="readerVideoPlayerWrap" class="video-player-wrap mt-8">
-                <video id="readerVideo" controls preload="metadata" playsinline></video>
-              </div>
-              <div id="readerVideoMissingBox" class="mt-8" hidden>
-                <p class="panel-desc" id="readerVideoMissingText">本地音视频文件已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可重新关联本机音视频文件：</p>
-                <div class="inline-bar mt-8">
-                  <input id="readerRelinkPathInput" class="flex-1" placeholder="输入本地音视频完整路径，例如 D:\Courses\药理学.mp4 或 .mp3">
-                  <button class="btn-secondary btn-sm" id="readerRelinkVideoBtn">重新关联媒体</button>
+                <div id="readerVideoMissingBox" class="mt-8" hidden>
+                  <p class="panel-desc" id="readerVideoMissingText">本地音视频文件已被移动或删除；笔记、逐字稿与 PPT 仍可正常阅读。您可重新关联本机音视频文件：</p>
+                  <div class="inline-bar mt-8">
+                    <input id="readerRelinkPathInput" class="flex-1" placeholder="输入本地音视频完整路径，例如 D:\Courses\药理学.mp4 或 .mp3">
+                    <button class="btn-secondary btn-sm" id="readerRelinkVideoBtn">重新关联媒体</button>
+                  </div>
                 </div>
               </div>
             </div>
-
-            <!-- Intelligence / Cost / Conflict Bar -->
-            <div class="intel-bar" id="readerIntelBar" hidden></div>
             <div class="conflict-bar" id="readerConflictBar" hidden></div>
 
             <div class="reader-layout-controls" role="group" aria-label="阅读布局">
               <button type="button" class="btn-ghost btn-sm" id="toggleReaderToc" aria-controls="readerTocPanel" aria-expanded="true">收起目录</button>
+              <span id="readerSection"></span>
+              <progress class="reader-progress" id="readerProgress" max="100" value="0" aria-label="阅读进度"></progress>
               <button type="button" class="btn-secondary btn-sm" id="toggleReaderFocus" aria-controls="readerTocPanel readerInspector">只看笔记</button>
               <button type="button" class="btn-ghost btn-sm" id="toggleReaderInspector" aria-controls="readerInspector" aria-expanded="true">收起资料栏</button>
             </div>
+            <button class="btn-secondary btn-sm" id="readerTop" hidden>↑ 回到顶部</button>
             <div class="reader-grid">
               <!-- TOC & Chapters Sidebar -->
               <aside class="reader-toc panel" id="readerTocPanel">
+                <progress class="reader-progress" id="readerTocProgress" max="100" value="0" aria-label="笔记进度"></progress>
                 <details id="noteTimeline" class="note-timeline" open hidden>
                   <summary>笔记时间线 <span id="noteTimelineCount" class="hint-inline"></span></summary>
                   <nav id="noteTimelineList" aria-label="笔记时间线"></nav>
@@ -1161,6 +1185,17 @@
 
                   <form id="settingsApiForm" class="mt-12" autocomplete="off">
                     <div class="form-grid">
+                      <div class="field"><label for="profileEdit">编辑已保存方案</label><select id="profileEdit"></select></div>
+                      <div class="field"><label for="profileName">方案名称</label><input id="profileName" required maxlength="64" placeholder="主力 · DeepSeek"></div>
+                    </div>
+                    <div class="inline-bar mt-10">
+                      <button type="button" class="btn-secondary btn-sm" id="profileNew">新建</button>
+                      <button type="button" class="btn-secondary btn-sm" id="profileCopy">复制</button>
+                      <button type="button" class="btn-danger-ghost btn-sm" id="profileDelete">删除</button>
+                      <button type="button" class="btn-secondary btn-sm ml-auto" id="profileActivate">激活所选方案</button>
+                    </div>
+                    <p class="hint-text mt-8">同一地址的模型共享密钥，留空即可复用。清除密钥会影响该地址的所有方案。</p>
+                    <div class="form-grid">
                       <div class="field">
                         <label for="setProviderPreset">服务商预设模板</label>
                         <select id="setProviderPreset"></select>
@@ -1268,7 +1303,7 @@
                     <div class="inline-bar mt-14">
                       <button type="button" class="btn-secondary" id="setFetchModelsBtn">拉取模型列表</button>
                       <button type="button" class="btn-secondary" id="setTestApiBtn">测试 API 连通性</button>
-                      <button type="submit" class="btn-primary ml-auto">保存模型设置</button>
+                      <button type="submit" class="btn-primary ml-auto">保存并激活方案</button>
                     </div>
                     <div class="test-result" id="setApiTestResult" hidden></div>
                   </form>
@@ -1521,6 +1556,7 @@
       </div>
       <div class="modal-body">
         <p class="panel-desc" id="genModalCourseInfo"></p>
+        <div class="field mt-12"><label for="genProfile">本次生成方案（不更改默认方案）</label><select id="genProfile"></select></div>
         <div class="form-grid mt-12">
           <div class="field">
             <label for="genTemplate">笔记模板</label>

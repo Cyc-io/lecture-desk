@@ -5,6 +5,7 @@ import math
 import os
 import re
 import time
+import uuid
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -13,6 +14,7 @@ import httpx
 from .errors import friendly_http_error
 from .schedule import normalize_weekly_schedule
 from .security.api_keys import (
+    normalize_endpoint,
     ApiKeyStore,
     ApiKeyStoreError,
     DecryptionError,
@@ -48,6 +50,7 @@ DEFAULTS: dict[str, Any] = dict(
     notePrices={},
     chunkStrategy="hybrid",
     weeklySchedule=[],
+    offlineOnly=False,
 )
 
 
@@ -82,7 +85,10 @@ def _check_url(raw_url):
         valid = False
     if not valid:
         raise Problem("请输入完整 HTTP(S) API 根地址，不含凭据、查询参数或锚点")
-    return url.removesuffix("/chat/completions").removesuffix("/responses").rstrip("/")
+    base = url.removesuffix("/chat/completions").removesuffix("/responses").rstrip("/")
+    if base.endswith(("/chat/completions", "/responses")):
+        raise Problem("请填写 API 根地址，不要重复拼接接口路径")
+    return normalize_endpoint(base)
 
 
 def _check_key(raw_key, prev_key, url, prev_url, clear=False):
@@ -182,9 +188,103 @@ def configure(previous, fields):
     )
 
 
+PROFILE_FIELDS = ("baseURL", "model", "vision", "astraDirectVideo", "notePrices")
+
+
+def _profile(pid, name, cfg):
+    if not isinstance(pid, str) or not _TEMPLATE_ID_RE.fullmatch(pid):
+        raise Problem("模型方案 ID 无效")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 64:
+        raise Problem("请填写 1 至 64 字的方案名称")
+    return {"id": pid, "name": name.strip(), **{k: cfg[k] for k in PROFILE_FIELDS}}
+
+
+def select_profile(settings, pid, *, offline=False):
+    profiles = settings["modelProfiles"]
+    chosen = next((p for p in profiles if p["id"] == pid), None)
+    if not chosen and (pid is not None or profiles):
+        raise Problem("模型方案不存在，请刷新后重试")
+    target = chosen or DEFAULTS
+    cfg = {**settings, **{k: target[k] for k in PROFILE_FIELDS},
+           "activeProfileId": pid, "offlineOnly": offline or not chosen}
+    if cfg["baseURL"] != settings.get("baseURL"):
+        cfg["apiKey"] = ""
+    if cfg["offlineOnly"]:
+        cfg["astraDirectVideo"] = False
+    return cfg
+
+
+def load_profiles(raw):
+    cfg = configure(DEFAULTS, {"baseURL": DEFAULTS["baseURL"], **raw})
+    if "modelProfiles" not in raw:
+        profiles = [_profile("default", "默认方案", cfg)]
+        pid = "default"
+    else:
+        profiles = []
+        if not isinstance(raw["modelProfiles"], list):
+            raise Problem("模型方案列表无效")
+        for item in raw["modelProfiles"]:
+            if not isinstance(item, dict):
+                raise Problem("模型方案格式无效")
+            fields = {k: item[k] for k in PROFILE_FIELDS if k in item}
+            profiles.append(_profile(item.get("id"), item.get("name"), configure(DEFAULTS, fields)))
+        if len({p["id"] for p in profiles}) != len(profiles):
+            raise Problem("模型方案 ID 重复")
+        pid = raw.get("activeProfileId")
+    valid = any(p["id"] == pid for p in profiles)
+    if not valid:
+        pid = profiles[0]["id"] if profiles else None
+    return select_profile({**cfg, "modelProfiles": profiles}, pid,
+                          offline=not valid or raw.get("offlineOnly") is True)
+
+
+def change_profiles(settings, action, data):
+    profiles = settings["modelProfiles"]
+    active = settings["activeProfileId"]
+    pid = data.get("profileId", active)
+    if action == "profile-switch":
+        return select_profile(settings, pid, offline=data.get("offlineOnly") is True)
+    if action == "profile-delete":
+        if not data.get("profileId"):
+            raise Problem("请指定要删除的模型方案")
+        remaining = [p for p in profiles if p["id"] != pid]
+        if len(remaining) == len(profiles):
+            raise Problem("模型方案不存在")
+        # Deleting the destination never authorizes another provider.
+        next_id = active if pid != active else (remaining[0]["id"] if remaining else None)
+        return select_profile({**settings, "modelProfiles": remaining}, next_id,
+                              offline=settings["offlineOnly"] or pid == active)
+    if set(data) == {"weeklySchedule"}:
+        validated = configure(settings, {**settings, **data})
+        return {**settings, "weeklySchedule": validated["weeklySchedule"]}
+    if set(data) == {"notePrices"} and not active:
+        raise Problem("请先创建模型方案")
+    old = next((p for p in profiles if p["id"] == pid), None)
+    if pid is not None and not old:
+        raise Problem("模型方案不存在，请刷新后重试")
+    base = old or DEFAULTS
+    fields = {**{k: base[k] for k in PROFILE_FIELDS}, **data}
+    if fields["baseURL"] != base["baseURL"] and "astraDirectVideo" not in data:
+        fields["astraDirectVideo"] = False
+    cfg = configure(settings, fields)
+    new = _profile(pid or uuid.uuid4().hex, data.get("profileName", base.get("name", "默认方案")), cfg)
+    updated = [new if p["id"] == pid else p for p in profiles]
+    if not old:
+        updated.append(new)
+    return select_profile({**cfg, "modelProfiles": updated}, new["id"],
+                          offline=data.get("offlineOnly", settings["offlineOnly"] and "profileId" not in data) is True)
+
+
+def _safe_settings(settings):
+    data = {k: settings[k] for k in (*DEFAULTS, "activeProfileId") if k in settings and k != "apiKey"}
+    if "modelProfiles" in settings:
+        data["modelProfiles"] = [_profile(p["id"], p["name"], p) for p in settings["modelProfiles"]]
+    return data
+
+
 def persistable_settings(settings: dict[str, Any], *, keep_legacy_key: bool = False) -> dict[str, Any]:
     """Return config dict suitable for config.json without leaking plaintext API key."""
-    data = {k: v for k, v in settings.items() if k != "apiKey"}
+    data = _safe_settings(settings)
     if keep_legacy_key and settings.get("apiKey"):
         data["apiKey"] = settings["apiKey"]
     return data
@@ -192,11 +292,14 @@ def persistable_settings(settings: dict[str, Any], *, keep_legacy_key: bool = Fa
 
 def public_settings(settings: dict[str, Any], key_status: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return safe settings snapshot for the web UI (never exposes keys or browserUrl)."""
-    config = {k: v for k, v in settings.items() if k not in ("apiKey", "apiKeyEncrypted", "apiKeyEndpoint", "browserUrl")}
+    config = _safe_settings(settings)
+    config.pop("browserUrl", None)
     if key_status is not None:
-        has_usable = bool(key_status.get("hasKey")) and key_status.get("endpointMatches") is not False
+        has_usable = bool(key_status.get("hasKey")) and key_status.get("endpointMatches") is True and not key_status.get("needsMigration")
         config["hasKey"] = has_usable
-        config["keyStatus"] = dict(key_status)
+        config["keyStatus"] = {k: key_status.get(k) for k in (
+            "hasKey", "protected", "endpointMatches", "needsMigration", "reason"
+        )}
     else:
         config["hasKey"] = bool(settings.get("apiKey"))
         config["keyStatus"] = {
@@ -206,6 +309,8 @@ def public_settings(settings: dict[str, Any], key_status: dict[str, Any] | None 
             "needsMigration": False,
             "reason": None,
         }
+    if settings.get("offlineOnly"):
+        config["hasKey"] = False
     return config
 
 
@@ -218,6 +323,8 @@ def resolve_api_key(
     clear_key: bool = False,
 ) -> str:
     """Resolve an API key strictly in-memory for the confirmed endpoint."""
+    if settings.get("offlineOnly"):
+        raise Problem("仅本地离线模式不会调用模型，请先选择模型方案")
     if clear_key:
         return ""
     if not isinstance(override_key, str):
@@ -285,7 +392,8 @@ class OpenAIProvider:
                 ]
             else:
                 raise TypeError
-            return sorted(set(ids))
+            key = self.client.headers.get("Authorization", "").removeprefix("Bearer ")
+            return sorted({item for item in ids if not key or key not in item})
         except httpx.HTTPError:
             raise Problem("连接模型列表接口失败或超时，请检查网络与 Base URL") from None
         except (KeyError, IndexError, TypeError, ValueError):

@@ -732,6 +732,8 @@ class Engine:
         raise Problem("无效的冲突处理选项")
 
     def _resolve_key(self, config: dict[str, Any]) -> str:
+        if config.get("offlineOnly"):
+            raise Problem("仅本地离线模式不会调用模型")
         if self.key_resolver is not None:
             return self.key_resolver(config)
         return str(config.get("apiKey") or "")

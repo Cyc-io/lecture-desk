@@ -67,10 +67,11 @@ from .presets import PRESETS
 from .schedule import match_schedule_entry
 from .provider import (
     APP_VERSION,
-    DEFAULTS,
     Problem,
     UsageCompletionAdapter,
-    configure,
+    change_profiles,
+    load_profiles,
+    select_profile,
     create_provider,
     entry_url,
     persistable_settings,
@@ -212,11 +213,13 @@ def make_server(home, port):
         raw_old = {}
     has_encrypted = isinstance(raw_old.get("apiKeyEncrypted"), str) and bool(raw_old.get("apiKeyEncrypted"))
     has_legacy_plain = isinstance(raw_old.get("apiKey"), str) and bool(raw_old.get("apiKey").strip())
-    settings = configure(DEFAULTS, raw_old if raw_old else DEFAULTS)
+    settings = load_profiles(raw_old)
 
     # Never auto-migrate legacy plaintext API key on startup; only normalize non-key fields.
     # Never write plaintext apiKey when encrypted blob already exists.
     normalized_disk = persistable_settings(settings, keep_legacy_key=(not use_dpapi) or (has_legacy_plain and not has_encrypted))
+    if "apiKeyEntries" in raw_old:
+        normalized_disk["apiKeyEntries"] = raw_old["apiKeyEntries"]
     if has_encrypted:
         normalized_disk["apiKeyEncrypted"] = raw_old["apiKeyEncrypted"]
         if raw_old.get("apiKeyEndpoint"):
@@ -320,20 +323,26 @@ def make_server(home, port):
             except ApiKeyStoreError as exc:
                 return {"hasKey": False, "protected": False, "endpointMatches": None,
                         "needsMigration": False, "reason": str(exc)}
-        has_k = bool(engine.settings.get("apiKey"))
+        has_k = target == engine.settings["baseURL"] and bool(engine.settings.get("apiKey"))
         return {"hasKey": has_k, "protected": False, "endpointMatches": True if has_k else None,
                 "needsMigration": False, "reason": None}
 
-    def check_destination(data):
+    def check_destination(data, *, temporary=False):
+        cfg = engine.settings
+        if temporary and "profileId" in data:
+            cfg = select_profile(cfg, data["profileId"])
+        if temporary and cfg["offlineOnly"]:
+            raise Problem("仅本地离线模式不会调用模型，请先选择本次生成方案")
         for key in ("baseURL", "vision", "model"):
-            if data.get(key) != engine.settings[key]:
+            if data.get(key) != cfg[key]:
                 raise Problem("模型设置已更改，请刷新后确认发送范围")
         if "astraDirectVideo" in data or data.get("directVideo") is True:
-            expected_astra = bool(engine.settings.get("astraDirectVideo", False))
+            expected_astra = bool(cfg.get("astraDirectVideo", False))
             if "astraDirectVideo" in data and bool(data.get("astraDirectVideo")) != expected_astra:
                 raise Problem("GPT-6.3 Astra 直接视频配置已更改，请刷新后确认发送范围")
             if data.get("directVideo") is True and not expected_astra:
                 raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
+        return cfg
 
     def serialize_templates() -> list[dict]:
         return [tpl.to_dict() for tpl in templates.list()]
@@ -342,7 +351,7 @@ def make_server(home, port):
         if action in (
             "start", "browser-start", "settings", "generate", "recovery-notes",
             "recovery-continue", "recovery-continue-screen", "recovery-abandon",
-            "storage-preview", "storage-clear", "key-migrate",
+            "storage-preview", "storage-clear", "key-migrate", "profile-switch", "profile-delete", "generate-start",
         ):
             if not busy.acquire(False):
                 raise Problem("请等待当前任务完成")
@@ -358,11 +367,20 @@ def make_server(home, port):
         # --------------------------------------------------------------
         if action == "init":
             ks = current_key_status()
+            public = public_settings(engine.settings, ks)
+            statuses = {engine.settings["baseURL"]: ks}
+            for profile in public["modelProfiles"]:
+                url = profile["baseURL"]
+                if url not in statuses:
+                    statuses[url] = current_key_status(url)
+                status = statuses[url]
+                profile["hasKey"] = bool(status["hasKey"] and not status["needsMigration"]
+                                         and status["endpointMatches"] is True)
             return dict(
                 appVersion=APP_VERSION,
                 runtimeMode=runtime_mode(),
                 releasesUrl=GITHUB_RELEASES_URL,
-                settings=public_settings(engine.settings, ks),
+                settings=public,
                 keyStatus=ks,
                 presets={k: v[0] for k, v in PRESETS.items()},
                 templates=serialize_templates(),
@@ -414,41 +432,23 @@ def make_server(home, port):
                 shutdown_fn=_trigger_shutdown,
             )
 
-        if action == "settings":
-            if coordinator.has_active_recording() or coordinator.has_active_offline_tasks() or engine.auto_generating or engine.generation.locked():
+        if action in ("settings", "profile-switch", "profile-delete"):
+            if (coordinator.has_active_recording() or coordinator.has_active_offline_tasks()
+                    or engine.auto_generating or engine.generation.locked()
+                    or any(task["status"] == "running" for task in coordinator.list_generation_tasks())):
                 raise Problem("录制、离线解析或生成笔记期间不能更改设置")
-            old_url = engine.settings["baseURL"]
-            updated = configure(engine.settings, data)
-            submitted_key = (data.get("apiKey") or "").strip() if isinstance(data.get("apiKey"), str) else ""
-            clear_key = bool(data.get("clearKey"))
-            url_changed = updated["baseURL"] != old_url
+            updated = change_profiles(engine.settings, action, data)
             if key_store is not None:
-                # Preserve existing DPAPI blob only when endpoint unchanged and user did not clear/replace key.
-                raw_disk = read(config_path) if config_path.exists() else {}
-                disk_payload = persistable_settings(updated, keep_legacy_key=False)
-                if not submitted_key and not clear_key and not url_changed:
-                    if raw_disk.get("apiKeyEncrypted"):
-                        disk_payload["apiKeyEncrypted"] = raw_disk["apiKeyEncrypted"]
-                        if raw_disk.get("apiKeyEndpoint"):
-                            disk_payload["apiKeyEndpoint"] = raw_disk["apiKeyEndpoint"]
-                    elif raw_disk.get("apiKey"):
-                        disk_payload["apiKey"] = raw_disk["apiKey"]
-                save(config_path, disk_payload)
-                if submitted_key:
-                    try:
-                        key_store.save(submitted_key, endpoint=updated["baseURL"])
-                    except ApiKeyStoreError as exc:
-                        raise Problem(str(exc)) from None
-                elif clear_key or url_changed:
-                    try:
-                        key_store.delete()
-                    except ApiKeyStoreError as exc:
-                        raise Problem(str(exc)) from None
+                submitted = data.get("apiKey", "").strip() if action == "settings" else ""
+                clear = action == "settings" and bool(data.get("clearKey"))
                 updated["apiKey"] = ""
+                try:
+                    key_store.commit(persistable_settings(updated), key=submitted, clear=clear)
+                except ApiKeyStoreError as exc:
+                    raise Problem(str(exc)) from None
             else:
-                save(config_path, updated)
-            if url_changed or updated["model"] != engine.settings["model"]:
-                engine.summary_cache.clear()
+                save(config_path, persistable_settings(updated, keep_legacy_key=True))
+            engine.summary_cache.clear()
             engine.settings = updated
             return run("init", {})
 
@@ -565,6 +565,8 @@ def make_server(home, port):
             return {"title": browser.course_title(data.get("tabId"))}
 
         if action == "browser-start":
+            if engine.settings["offlineOnly"]:
+                data = {**data, "autoGenerate": False}
             if data.get("autoGenerate") is True:
                 check_destination(data)
             template_id = data.get("templateId")
@@ -647,6 +649,8 @@ def make_server(home, port):
         if action == "recovery-continue-screen":
             return engine.resume_screen(data["sessionId"], data.get("region"))
         if action == "recovery-notes":
+            if engine.settings["offlineOnly"]:
+                raise Problem("请先选择模型方案，再恢复并生成笔记")
             check_destination(data)
             return engine.recovery_to_notes(data["sessionId"])
         if action == "recovery-abandon":
@@ -656,11 +660,12 @@ def make_server(home, port):
         # AI Note Generation, Templates, Cancel, Retry & Conflicts
         # --------------------------------------------------------------
         if action == "generate":
-            check_destination(data)
+            cfg = check_destination(data, temporary=True)
             is_direct = data.get("directVideo") is True
             return engine.generate(
                 data["course"],
                 data["sessionId"],
+                config=cfg,
                 template_id=data.get("templateId"),
                 chunk_strategy=data.get("chunkStrategy"),
                 user_requirements=data.get("userRequirements"),
@@ -673,11 +678,12 @@ def make_server(home, port):
             )
 
         if action == "generate-start":
-            check_destination(data)
+            cfg = check_destination(data, temporary=True)
             is_direct = data.get("directVideo") is True
             return coordinator.start_generation_task(
                 data["course"],
                 data["sessionId"],
+                config=cfg,
                 template_id=data.get("templateId"),
                 chunk_strategy=data.get("chunkStrategy"),
                 user_requirements=data.get("userRequirements"),
@@ -693,6 +699,8 @@ def make_server(home, port):
             return coordinator.cancel_generation_task(data.get("sessionId"))
 
         if action == "generate-retry-chunks":
+            if engine.settings["offlineOnly"]:
+                raise Problem("仅本地离线模式不能重试模型任务")
             chunk_ids = data.get("chunkIds")
             if chunk_ids is not None and (not isinstance(chunk_ids, list) or not all(isinstance(x, str) for x in chunk_ids)):
                 raise Problem("分段 ID 列表格式无效")

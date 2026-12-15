@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 REDACTED = "<redacted>"
-SENSITIVE_KEYS = {"api_key", "api_key_encrypted", "encrypted_api_key", "apikey", "authorization", "cookie", "cookies", "set_cookie", "password", "passwd", "secret", "signed_url", "signature", "sso_ticket", "ticket", "token", "access_token", "refresh_token", "student_account", "student_id", "account", "credential", "credentials", "browser_debug_id", "browser_debugging_id", "debugger_address", "debugging_endpoint", "remote_debugging_id", "remote_debugging_endpoint"}
+SENSITIVE_KEYS = {"api_key_entries", "api_key", "api_key_encrypted", "encrypted_api_key", "apikey", "authorization", "cookie", "cookies", "set_cookie", "password", "passwd", "secret", "signed_url", "signature", "sso_ticket", "ticket", "token", "access_token", "refresh_token", "student_account", "student_id", "account", "credential", "credentials", "browser_debug_id", "browser_debugging_id", "debugger_address", "debugging_endpoint", "remote_debugging_id", "remote_debugging_endpoint"}
 PRIVATE_CONTENT_KEYS = {"audio", "audio_data", "base64", "browser_data", "browser_profile", "browser_profiles", "classroom_content", "content", "image", "images", "jpegbase64", "lecture_content", "lesson_content", "messages", "model_request", "ppt", "pptx", "presentation", "prompt", "raw_text", "recording", "recordings", "request_body", "response_body", "slides", "student", "students", "student_info", "student_name", "student_profile", "transcript", "transcription", "逐字稿", "课堂图片"}
 _BEARER_RE = re.compile(r"(?i)(\bBearer\s+)[^\s,;]+")
 _AUTH_RE = re.compile(r"(?i)(\b(?:authorization|cookie|set-cookie)\s*[:=]\s*)[^\r\n]+")
