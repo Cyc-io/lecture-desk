@@ -4879,6 +4879,19 @@ function bindEvents() {
   })
   $('checkUpdateBtn')?.addEventListener('click', () => runUpdateCheck(false))
   $('applyUpdateBtn')?.addEventListener('click', startSelfUpdateFlow)
+  $('updateSkipVerBtn')?.addEventListener('click', () => {
+    const tag = state.updateInfo?.latest?.tag
+    if (tag) {
+      try { localStorage.setItem('lectureDeskSkippedTag', tag) } catch {}
+    }
+    $('modalUpdateNotice')?.close()
+  })
+  $('updateModalNowBtn')?.addEventListener('click', () => {
+    $('modalUpdateNotice')?.close()
+    navigate('settings')
+    activateSettingsTab('diagnostics')
+    startSelfUpdateFlow()
+  })
   $('cancelUpdateBtn')?.addEventListener('click', async () => {
     try {
       const st = await api('update-cancel')
@@ -5745,6 +5758,33 @@ async function startSelfUpdateFlow() {
   )
 }
 
+function openUpdateNoticeModal(res) {
+  const modal = $('modalUpdateNotice')
+  if (!modal || !res?.hasUpdate || !res.latest) return
+  const latest = res.latest
+  $('updateModalTitle').textContent = `发现新版本 ${latest.tag || ''}`
+  $('updateModalSubtitle').textContent = `当前版本 v${res.currentVersion || ''} → 最新版本 ${latest.tag || ''}`
+  $('updateModalHint').textContent = res.selfUpdateHint || res.message || ''
+  const notesBox = $('updateModalNotes')
+  if (notesBox) {
+    if (latest.notes) {
+      notesBox.hidden = false
+      notesBox.textContent = latest.notes
+    } else {
+      notesBox.hidden = true
+    }
+  }
+  const relLink = $('updateModalReleasesLink')
+  if (relLink && res.releasesUrl) relLink.href = res.releasesUrl
+  const nowBtn = $('updateModalNowBtn')
+  if (nowBtn) {
+    const canAuto = Boolean(res.canSelfUpdate && res.updateAsset)
+    nowBtn.hidden = !canAuto
+    nowBtn.textContent = `立即一键更新至 ${latest.tag || ''} 并重启`
+  }
+  modal.showModal()
+}
+
 async function runUpdateCheck(silent = false) {
   const box = $('updateStatusBox')
   const logBox = $('updateChangelogBox')
@@ -5795,7 +5835,15 @@ async function runUpdateCheck(silent = false) {
       renderUpdateStatus(res.updateStatus)
     }
     if (silent && res.hasUpdate) {
-      toast(res.message, 'info')
+      let skipped = ''
+      try { skipped = localStorage.getItem('lectureDeskSkippedTag') || '' } catch {}
+      const latestTag = res.latest?.tag || ''
+      if (!state.updatePromptShown && latestTag && latestTag !== skipped && !qs('dialog[open]')) {
+        state.updatePromptShown = true
+        openUpdateNoticeModal(res)
+      } else {
+        toast(res.message, 'info')
+      }
     } else if (!silent) {
       toast(res.message, res.hasUpdate ? 'info' : (res.ok ? 'success' : 'warning'))
     }

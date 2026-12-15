@@ -1875,5 +1875,26 @@
       <button type="button" class="btn-primary" id="reviewRunAiBtn">开始生成复习总结</button>
     </div>
   </dialog>
+
+  <!-- MODAL 9: Startup New Version Update Notice -->
+  <dialog id="modalUpdateNotice" class="modal">
+    <div class="modal-head">
+      <div>
+        <h3 id="updateModalTitle">发现新版本</h3>
+        <p class="panel-desc" id="updateModalSubtitle"></p>
+      </div>
+      <button type="button" class="icon-btn" data-close-modal="modalUpdateNotice" aria-label="关闭"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p id="updateModalHint" class="hint-text"></p>
+      <pre id="updateModalNotes" class="mt-12" style="white-space:pre-wrap;font-size:12px;max-height:220px;overflow:auto;padding:12px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt, rgba(127,127,127,0.04))" hidden></pre>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn-ghost" id="updateSkipVerBtn">跳过此版本</button>
+      <button type="button" class="btn-ghost" data-close-modal="modalUpdateNotice">稍后提醒</button>
+      <a class="btn-secondary" id="updateModalReleasesLink" href="https://github.com/Cyc-io/lecture-desk/releases" target="_blank" rel="noopener noreferrer">前往 Releases</a>
+      <button type="button" class="btn-primary" id="updateModalNowBtn" hidden>立即一键更新并重启</button>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -122,7 +122,7 @@ DEFAULT_PREFERENCES = {
     "experimentalMultiCourse": False,
     "resourcePolicy": "balanced",
     "videosDir": "",
-    "checkUpdatesOnStartup": False,
+    "checkUpdatesOnStartup": True,
     "includePrereleaseUpdates": False,
 }
 

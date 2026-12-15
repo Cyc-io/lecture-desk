@@ -509,6 +509,9 @@ class EvaluationTests(unittest.TestCase):
         base = self.serve(server)
 
         with httpx.Client(base_url=base, headers={"Origin": base, "X-Lecture": "1"}, trust_env=False) as client:
+            init_data = client.post("/api/init", json={}).json()
+            self.assertTrue(init_data["preferences"]["checkUpdatesOnStartup"])
+
             st = client.post("/api/status", json={}).json()
             by_id = {t["taskId"]: t for t in st["offlineTasks"]}
             self.assertEqual(by_id["t_done"]["createdAt"], "2026-12-15T10:00:00+08:00")
