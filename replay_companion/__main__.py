@@ -92,6 +92,7 @@ from .provider import (
     validate_endpoint,
 )
 from .security import ApiKeyStore, ApiKeyStoreError, get_structured_logger
+from .desktop import desktop_window_available, run_desktop_window
 from .runtime import default_data_dir, is_frozen, resource_root, runtime_mode
 from .slide_deck import (
     DECK_MANIFEST_NAME,
@@ -2323,7 +2324,8 @@ def _configure_utf8_stdio() -> None:
 def main(argv: list[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="LectureDesk", description="Lecture Desk 本地优先课堂实录工作台")
-    parser.add_argument("--headless", action="store_true", help="do not open browser")
+    parser.add_argument("--headless", action="store_true", help="do not open window or browser")
+    parser.add_argument("--browser", action="store_true", help="open in system browser instead of desktop window")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--home", type=Path, default=None)
     parser.add_argument("--version", action="store_true", help="print version and exit")
@@ -2349,11 +2351,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     shutdown = threading.Event()
+    active_window: list[object | None] = [None]
     if sys.platform == "win32":
         threading.Thread(target=hotkeys, args=(server.coordinator, state, shutdown), daemon=True).start()
 
     def _request_stop(*_args):
         shutdown.set()
+        win = active_window[0]
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     for sig_name in ("SIGINT", "SIGTERM"):
@@ -2368,14 +2377,33 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Lecture Desk v{APP_VERSION} ({runtime_mode()})", flush=True)
     print(f"数据目录: {home}", flush=True)
     print(url, flush=True)
-    if not args.headless:
-        webbrowser.open(url)
     try:
-        server.serve_forever()
+        if not args.headless and not args.browser and desktop_window_available():
+            server_thread = threading.Thread(target=server.serve_forever, name="http-console", daemon=True)
+            server_thread.start()
+            launched = run_desktop_window(
+                url,
+                title=f"拾课 v{APP_VERSION}",
+                icon_path=ROOT / "packaging/assets/lecture-desk.ico",
+                storage_dir=home / "webview_profile",
+                on_window_created=lambda w: active_window.__setitem__(0, w),
+            )
+            if not launched:
+                webbrowser.open(url)
+                while server_thread.is_alive() and not shutdown.is_set():
+                    server_thread.join(timeout=0.5)
+        else:
+            if not args.headless:
+                webbrowser.open(url)
+            server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         shutdown.set()
+        try:
+            server.shutdown()
+        except Exception:
+            pass
         server.server_close()
     return 0
 

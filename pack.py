@@ -71,6 +71,7 @@ FILES = (
     "replay_companion/capture.py",
     "replay_companion/content_filter.py",
     "replay_companion/courseware.py",
+    "replay_companion/desktop.py",
     "replay_companion/engine.py",
     "replay_companion/errors.py",
     "replay_companion/evaluation.py",

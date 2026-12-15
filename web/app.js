@@ -163,10 +163,19 @@ function svgIcon(id, extraClass = '') {
   return svg
 }
 
+const toastRecent = new Map()
 function toast(message, kind = 'info') {
   const text = message instanceof Error ? message.message : String(message || '')
   if (!text) return
+  const key = `${kind}:${text}`
+  const now = Date.now()
+  if (now - (toastRecent.get(key) || 0) < 4000) return
+  toastRecent.set(key, now)
+  if (toastRecent.size > 60) {
+    for (const [k, ts] of toastRecent) if (now - ts >= 4000) toastRecent.delete(k)
+  }
   const stack = $('toastStack')
+  while (stack.children.length >= 2) stack.firstElementChild?.remove()
   const item = el('div', {className: `toast ${kind}`, text, title: '点击关闭', onClick: () => item.remove()})
   stack.append(item)
   setTimeout(() => item.remove(), kind === 'error' ? 5600 : 3600)
@@ -414,7 +423,6 @@ async function changeProfile(profileId, remove = false) {
     applyInitPayload(result)
     renderSettingsView()
     showProfiles(false)
-    toast(remove ? '方案已删除' : '已切换至' + $('topKeyText').textContent, 'success')
   } catch (err) { toast(err, 'error') }
 }
 
@@ -507,7 +515,6 @@ function renderRecoveryItems(container, recoveries, compact = false) {
                   throw new Error('请先在任务中心打开专用浏览器并选择原课程标签页后再点续录')
                 }
                 await api('recovery-continue', {sessionId: item.sessionId, tabId})
-                toast(`已继续录制《${item.course}》`, 'success')
               } else {
                 if (!state.region) {
                   navigate('tasks')
@@ -515,7 +522,6 @@ function renderRecoveryItems(container, recoveries, compact = false) {
                   throw new Error('请先在任务中心重新选择原课程窗口或框选区域后再点续录')
                 }
                 await api('recovery-continue-screen', {sessionId: item.sessionId, region: state.region})
-                toast(`已继续窗口录制《${item.course}》`, 'success')
               }
               await pollNow()
             } catch (err) { toast(err, 'error') }
@@ -527,7 +533,6 @@ function renderRecoveryItems(container, recoveries, compact = false) {
           onClick: async () => {
             if (!window.confirm(`将结束《${item.course}》的待恢复状态，并把已有逐字稿发送至 ${state.config.baseURL}（${state.config.model}）生成笔记。确认继续？`)) return
             try {
-              toast(`正在修复音频并生成《${item.course}》笔记…`)
               await api('recovery-notes', {sessionId: item.sessionId, ...destinationPayload()})
               toast(`《${item.course}》笔记已生成`, 'success')
               await refreshLibrary()
@@ -540,8 +545,7 @@ function renderRecoveryItems(container, recoveries, compact = false) {
           text: '放弃恢复',
           onClick: async () => {
             try {
-              const res = await api('recovery-abandon', {sessionId: item.sessionId})
-              toast(res.message || '已放弃恢复，原始素材已保留')
+              await api('recovery-abandon', {sessionId: item.sessionId})
               await pollNow()
             } catch (err) { toast(err, 'error') }
           },
@@ -572,7 +576,9 @@ function renderStatus(s) {
     for (const ev of s.notificationEvents) {
       if (ev.id > state.notifCursor) state.notifCursor = ev.id
       state.notifications.unshift(ev)
-      if (!ev.native) toast(`${ev.title}：${ev.message}`, ev.kind === 'error' ? 'error' : ev.kind === 'warning' ? 'warning' : 'success')
+      if (!ev.native && ev.kind === 'error') {
+        toast(`${ev.title}：${ev.message}`, 'error')
+      }
     }
     state.notifications = state.notifications.slice(0, 40)
     $('bellDot').hidden = false
@@ -738,7 +744,6 @@ function renderActiveRecordingList(s) {
       rateSel.addEventListener('change', async () => {
         try {
           await api('task-rate', {taskId: item.taskId, speed: Number(rateSel.value)})
-          toast(`已请求调整为 ${rateSel.value}×`)
         } catch (err) { toast(err, 'error') }
       })
       controls.push(rateSel)
@@ -760,7 +765,6 @@ function renderActiveRecordingList(s) {
       onClick: async () => {
         try {
           await api(item.single ? 'stop' : 'task-stop', item.single ? {} : {taskId: item.taskId})
-          toast(`已停止录制《${item.course}》`, 'success')
           await pollNow()
           await refreshLibrary()
         } catch (err) { toast(err, 'error') }
@@ -905,7 +909,7 @@ function renderOfflineTasks(s) {
       } else {
         actions.push(el('button', {
           className: 'btn-primary btn-sm', text: '断点重试',
-          onClick: () => api('offline-task-retry', {taskId: t.taskId}).then(() => { toast('已从最近完成阶段继续'); return pollNow() }).catch(err => toast(err, 'error')),
+          onClick: () => api('offline-task-retry', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
         }))
       }
     }
@@ -919,10 +923,7 @@ function renderOfflineTasks(s) {
       actions.push(el('button', {
         className: 'btn-ghost btn-sm',
         text: '删除',
-        onClick: () => api('offline-task-delete', {taskId: t.taskId}).then(() => {
-          toast('已移除任务记录')
-          return pollNow()
-        }).catch(err => toast(err, 'error')),
+        onClick: () => api('offline-task-delete', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
       }))
     }
 
@@ -1235,7 +1236,6 @@ function renderGenerationTasks(s) {
         onClick: async () => {
           try {
             await api('generate-cancel', {sessionId: t.sessionId})
-            toast('已发送取消请求，将在当前请求边界生效')
           } catch (err) { toast(err, 'error') }
         },
       }))
@@ -1246,7 +1246,6 @@ function renderGenerationTasks(s) {
         text: '仅重试失败分段',
         onClick: async () => {
           try {
-            toast('正在重试失败分段…')
             await api('generate-retry-chunks', {sessionId: t.sessionId})
             toast('失败分段重试完成', 'success')
             await refreshLibrary()
@@ -1498,7 +1497,6 @@ function showVoiceWarning(box, message, mode, course = '') {
         $('offMode').value = 'full_multimedia'
         updateOfflineModeUI()
         $('offMode').focus()
-        toast('已切换模式，请确认课程来源后重新开始解析。')
       }}))
   }
 }
@@ -1590,7 +1588,6 @@ async function doImportVideo(course, preset, file, linkUrl) {
   }
   state.importing = true
   syncActionButtons()
-  toast('正在本地解码提取音频与板书，请保持服务运行…')
   try {
     let result
     if (file) {
@@ -1744,7 +1741,6 @@ function renderLibraryList() {
         onClick: async () => {
           try {
             await api('library/delete', {sessionId: item.session_id})
-            toast(`《${item.course}》已移入回收站`)
             if (state.currentSession?.session_id === item.session_id) state.currentSession = null
             await refreshLibrary()
           } catch (err) { toast(err, 'error') }
@@ -1757,7 +1753,6 @@ function renderLibraryList() {
         onClick: async () => {
           try {
             await api('library/trash-restore', {sessionId: item.session_id})
-            toast(`《${item.course}》已还原`, 'success')
             await refreshLibrary()
           } catch (err) { toast(err, 'error') }
         },
@@ -2252,7 +2247,6 @@ function renderReader(options = {}) {
         text: '重试失败分段',
         onClick: async () => {
           try {
-            toast('正在重试失败分段…')
             await api('generate-retry-chunks', {sessionId: s.session_id})
             toast('分段重试完成', 'success')
             await openSessionInReader(s.session_id)
@@ -2600,7 +2594,6 @@ function renderReaderFilterReport(s) {
               onClick: async () => {
                 try {
                   await api('session/filter-restore', {sessionId: s.session_id, segmentId: seg.id})
-                  toast('已恢复该片段', 'success')
                   await openSessionData(s.session_id)
                   renderReader()
                 } catch (err) { toast(err, 'error') }
@@ -2934,7 +2927,6 @@ async function loadVersionPreview(version) {
 async function runBackendExport(format, extra = {}) {
   const s = state.currentSession
   if (!s) return
-  toast('正在本地生成导出文件…')
   try {
     const res = await api('library/export', {format, sessionId: s.session_id, course: s.course, ...extra})
     state.exportHistory.unshift({...res, createdAt: new Date().toLocaleTimeString()})
@@ -3147,7 +3139,6 @@ function renderTemplatesManager() {
                 state.templates = res.templates
                 populateTemplateSelects()
                 renderTemplatesManager()
-                toast(`已删除模板“${tpl.name}”`)
               } catch (err) { toast(err, 'error') }
             },
           }),
@@ -3745,7 +3736,6 @@ function bindEvents() {
   $('moreExportDiagBtn')?.addEventListener('click', async () => {
     $('topMorePopover').hidden = true
     try {
-      toast('正在打包脱敏诊断日志…')
       const res = await api('diagnostics-export')
       if (res.downloadUrl) triggerDownload(res.downloadUrl, res.fileName)
       toast(`已导出脱敏诊断日志：${res.fileName}`, 'success')
@@ -3814,7 +3804,6 @@ function bindEvents() {
       const res = await api('eval-capture-start')
       renderEvalState(res)
       startEvalCapturePoll()
-      toast('请在 PC 微信中打开学校小程序以完成登录', 'info')
     } catch (err) {
       toast(err, 'error')
       if ($('offWxStatusLine')) $('offWxStatusLine').textContent = err.message
@@ -3829,7 +3818,6 @@ function bindEvents() {
       const res = await api('eval-preview')
       renderEvalState(res)
       await loadWxCourses()
-      toast(`已同步 ${state.wxCourses.length} 门课程`, 'success')
     } catch (err) { toast(err, 'error') }
   })
   $('offWxRefreshCoursesBtn')?.addEventListener('click', async () => {
@@ -3837,7 +3825,6 @@ function bindEvents() {
       const raw = $('offWxTerm')?.value || ''
       const [sy, tm] = raw.includes('|') ? raw.split('|') : ['', '']
       await loadWxCourses(sy, tm)
-      toast(`已同步 ${state.wxCourses.length} 门课程`, 'success')
     } catch (err) { toast(err, 'error') }
   })
   $('offWxTerm')?.addEventListener('change', async e => {
@@ -4057,7 +4044,6 @@ function bindEvents() {
               cameraMode: $('offWxCameraMode')?.value || 'auto',
             })
             clearStagedCoursewareUI()
-            toast(`已加入 ${res.count || selected.length} 节回放视频离线分析队列`, 'success')
             navigate('tasks')
             await pollNow()
           } finally {
@@ -4081,7 +4067,6 @@ function bindEvents() {
             applyLocalFiles([])
             clearStagedCoursewareUI()
             $('offLocalFileInput').value = ''
-            toast(wantAstraDirect ? '已开始 GPT-6.3 Astra 直接视频笔记任务' : '本地音视频已加入离线解析队列', 'success')
             navigate('tasks')
             await pollNow()
           } else {
@@ -4097,7 +4082,6 @@ function bindEvents() {
                 return {...common, course: `${course} · ${base}`.slice(0, 90), sourceKind: 'local', filePath: p}
               })
               await api('offline-batch', {items: batchItems})
-              toast(`已批量加入 ${batchItems.length} 个本地音视频解析任务`, 'success')
             } else {
               const pickPath = sel => {
                 const m = /^local-(\d+)$/.exec(sel || '')
@@ -4109,7 +4093,6 @@ function bindEvents() {
                 audioFilePath: pickPath(aSel),
                 slideFilePath: pickPath(sSel),
               })
-              toast(wantAstraDirect ? `已开始 GPT-6.3 Astra 直接视频理解：《${course}》` : `已开始本地直读解析：《${course}》`, 'success')
             }
             clearStagedCoursewareUI()
             navigate('tasks')
@@ -4189,7 +4172,6 @@ function bindEvents() {
       try {
         const res = await api('resource-policy', {policyId: btn.dataset.policy})
         renderResourcePolicySummary(res.active)
-        toast(`已切换至${res.active.name}`, 'success')
       } catch (err) { toast(err, 'error') }
     })
   }
@@ -4201,7 +4183,6 @@ function bindEvents() {
         aiConcurrency: Number($('policyAiConc').value),
       })
       renderResourcePolicySummary(res.active)
-      toast('并发限制已更新并生效', 'success')
     } catch (err) { toast(err, 'error') }
   })
 
@@ -4232,7 +4213,6 @@ function bindEvents() {
       s.chaptersMeta = {source: res.source || 'manual', updatedAt: res.updatedAt, warnings: res.warnings || []}
       state.editingChapters = false
       renderReaderChapters(s)
-      toast('课程章节已保存', 'success')
     } catch (err) { toast(err, 'error') }
   })
   $('readerAutoChaptersBtn')?.addEventListener('click', async () => {
@@ -4244,7 +4224,6 @@ function bindEvents() {
       s.chaptersMeta = {source: res.source || 'rules', updatedAt: res.updatedAt, warnings: res.warnings || []}
       state.editingChapters = false
       renderReaderChapters(s)
-      toast(`已重新划分 ${s.chapters.length} 个章节`, 'success')
     } catch (err) { toast(err, 'error') }
   })
 
@@ -4276,7 +4255,6 @@ function bindEvents() {
     try {
       await api('session/media-link', {sessionId: s.session_id, filePath})
       $('readerRelinkPathInput').value = ''
-      toast('本地视频已重新关联', 'success')
       await openSessionData(s.session_id)
       state.readerVideoOpen = true
       renderReader()
@@ -4287,7 +4265,6 @@ function bindEvents() {
     if (!s) return
     try {
       await api('session/filter-restore', {sessionId: s.session_id, restoreAll: true})
-      toast('已恢复全部被过滤片段', 'success')
       await openSessionData(s.session_id)
       renderReader()
     } catch (err) { toast(err, 'error') }
@@ -4303,7 +4280,6 @@ function bindEvents() {
         templateId: s.note?.intelligence?.template_id || s.templateId || suggestedTemplate(s.course).id,
         ...destinationPayload(),
       })
-      toast(`已发起增量重算：《${s.course}》（将自动复用已有有效缓存）`, 'success')
       navigate('tasks')
       await pollNow()
     } catch (err) { toast(err, 'error') }
@@ -4342,8 +4318,7 @@ function bindEvents() {
   $('dashViewAllLib').addEventListener('click', () => navigate('library'))
   $('clearCompletedTasksBtn')?.addEventListener('click', async () => {
     try {
-      const res = await api('offline-task-clear-completed')
-      toast(`已清除 ${res.removed || 0} 条已完成任务`)
+      await api('offline-task-clear-completed')
       await pollNow()
     } catch (err) { toast(err, 'error') }
   })
@@ -4375,14 +4350,12 @@ function bindEvents() {
       state.selectedTab = ''
       state.userPickedTab = false
       renderTabs(res)
-      toast('专用浏览器已打开，请在窗口中登录并打开录播课')
     } catch (err) { toast(err, 'error') }
   }
   $('taskBrowserOpen')?.addEventListener('click', openBrowserFn)
   $('taskRefreshTabs')?.addEventListener('click', async () => {
     try {
       renderTabs(await api('browser-tabs'))
-      toast('已刷新标签页列表')
     } catch (err) { toast(err, 'error') }
   })
 
@@ -4396,7 +4369,6 @@ function bindEvents() {
       const res = await api('preferences', {experimentalMultiCourse: e.target.checked})
       state.preferences = res.preferences
       syncActionButtons()
-      toast(e.target.checked ? '已开启实验性多课独立音轨模式（最多 3 路，严格隔离不混音）' : '已切回单课稳定模式 (WASAPI)')
     } catch (err) {
       e.target.checked = !e.target.checked
       toast(err, 'error')
@@ -4428,7 +4400,6 @@ function bindEvents() {
       const multiMode = Boolean(state.preferences.experimentalMultiCourse)
       if (!multiMode && state.status?.recording) {
         await api('stop')
-        toast('已停止录制', 'success')
         await pollNow()
         await refreshLibrary()
         return
@@ -4446,13 +4417,12 @@ function bindEvents() {
         isolated: multiMode,
         ...destinationPayload(),
       })
-      toast(multiMode ? `已添加独立音轨任务《${course}》` : `已启动单课后台挂课《${course}》`, 'success')
       await pollNow()
     } catch (err) { toast(err, 'error') }
   })
 
   // Screen capture controls
-  $('refreshWinBtn').addEventListener('click', () => refreshWindows().then(() => toast('已刷新桌面窗口')).catch(err => toast(err, 'error')))
+  $('refreshWinBtn').addEventListener('click', () => refreshWindows().catch(err => toast(err, 'error')))
   $('windowPick').addEventListener('change', () => {
     const w = state.windowMap.get($('windowPick').value)
     if (!w) return
@@ -4477,7 +4447,6 @@ function bindEvents() {
       const course = $('screenCourse').value.trim()
       if (!course) throw new Error('请填写课程名称')
       await api('start', {course, preset: $('screenPreset').value, region: state.region})
-      toast(`已开始单课录屏《${course}》`, 'success')
       await pollNow()
     } catch (err) { toast(err, 'error') }
   })
@@ -4504,7 +4473,6 @@ function bindEvents() {
   $('cancelActiveGenBtn').addEventListener('click', async () => {
     try {
       await api('generate-cancel')
-      toast('已请求取消当前 AI 生成任务')
     } catch (err) { toast(err, 'error') }
   })
 
@@ -4782,7 +4750,6 @@ function bindEvents() {
   // Local Model Downloader
   $('verifyModelsBtn').addEventListener('click', async () => {
     try {
-      toast('正在校验 SenseVoice 文件 SHA-256…')
       const res = await api('models-local', {verify: true})
       renderLocalModels(res)
       toast(res.catalog.status === 'ready' ? 'SHA-256 校验全部通过' : '部分模型缺失或校验未通过', res.catalog.status === 'ready' ? 'success' : 'warning')
@@ -4792,7 +4759,6 @@ function bindEvents() {
     try {
       const res = await api('model-download-start', {replaceExisting: $('dlReplaceExisting').checked})
       renderLocalModels(res)
-      toast('已开始后台下载 SenseVoice 模型')
     } catch (err) { toast(err, 'error') }
   })
   $('dlPauseBtn').addEventListener('click', () => api('model-download-pause').then(renderLocalModels).catch(err => toast(err, 'error')))
@@ -4851,7 +4817,6 @@ function bindEvents() {
     try {
       const res = await api('notifications', {enabled: e.target.checked})
       state.preferences.notificationsEnabled = res.notificationsEnabled
-      toast(res.notificationsEnabled ? '已开启提醒通知' : '已关闭提醒通知')
     } catch (err) { toast(err, 'error') }
   })
   $('prefTheme').addEventListener('change', async e => {
@@ -4900,14 +4865,12 @@ function bindEvents() {
         state.updatePollTimer = null
       }
       renderUpdateStatus(st)
-      toast('已取消更新下载', 'info')
     } catch (err) { toast(err, 'error') }
   })
   $('prefCheckUpdateStartup')?.addEventListener('change', async e => {
     try {
       const res = await api('preferences', {checkUpdatesOnStartup: e.target.checked})
       state.preferences = res.preferences
-      toast(e.target.checked ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新')
     } catch (err) { toast(err, 'error') }
   })
   $('prefIncludePrerelease')?.addEventListener('change', async e => {
@@ -5082,7 +5045,6 @@ function bindEvents() {
   $('onbDownloadModelBtn').addEventListener('click', async () => {
     try {
       renderLocalModels(await api('model-download-start', {replaceExisting: false}))
-      toast('已启动 SenseVoice 后台下载')
     } catch (err) { toast(err, 'error') }
   })
   const completeOnboarding = async () => {
@@ -5108,7 +5070,6 @@ function bindEvents() {
       const res = await api('eval-capture-start')
       renderEvalState(res)
       startEvalCapturePoll()
-      toast('请在 PC 微信中打开学校小程序以完成登录', 'info')
     } catch (err) {
       toast(err, 'error')
       $('evalStatusBox').textContent = err.message
@@ -5124,7 +5085,6 @@ function bindEvents() {
     try {
       const res = await api('eval-tasks', {})
       renderEvalState(res)
-      toast(`已刷新 ${res.tasks?.length || 0} 门待评课程`, 'success')
     } catch (err) {
       $('evalStatusBox').textContent = err.message
       toast(err, 'error')
@@ -5182,7 +5142,6 @@ function bindEvents() {
       box.textContent = openCount
         ? `发现 ${openCount} 条进行中的随堂评教（历史总计 ${res.inclassTotal || 0} 条）。`
         : `当前没有开放中的随堂评教（历史记录 ${res.inclassTotal || 0} 条均已结束或已完成）。`
-      toast(box.textContent, openCount ? 'success' : 'info')
     } catch (err) {
       $('inclassStatusBox').hidden = false
       $('inclassStatusBox').textContent = err.message
@@ -5266,7 +5225,6 @@ function bindEvents() {
       })
       renderEvalState(res)
       startEvalCapturePoll()
-      toast('已开启随堂评教定时自动监控', 'success')
     } catch (err) {
       $('inclassStatusBox').hidden = false
       $('inclassStatusBox').textContent = err.message
@@ -5278,7 +5236,6 @@ function bindEvents() {
       const res = await api('eval-inclass-auto-stop', {})
       renderEvalState(res)
       if (!res.captureRunning && !res.autoInclassRunning) stopEvalCapturePoll()
-      toast('已停止随堂定时监控', 'info')
     } catch (err) {
       toast(err, 'error')
     }
@@ -5358,7 +5315,6 @@ function renderReaderCourseware(s) {
         onClick: async () => {
           try {
             await api('session/courseware-remove', {sessionId: s.session_id})
-            toast('已移除参考课件')
             await openSessionData(s.session_id)
             renderReader()
           } catch (err) { toast(err, 'error') }
@@ -5525,7 +5481,6 @@ async function runCourseReviewGeneration(offlineOnly) {
   btnAi.disabled = true
   btnOff.disabled = true
   try {
-    toast(offlineOnly ? '正在本地汇编期末复习资料…' : '正在生成跨课次期末复习总结…')
     const res = await api('library/review-generate', {
       sessionIds: sids,
       offlineOnly,
@@ -5586,7 +5541,6 @@ function bindPhase2Events() {
     const s = state.currentSession
     if (!file || !s) return
     try {
-      toast(`正在上传并匹配参考课件：${file.name}…`)
       await uploadCoursewareFile(file, {sessionId: s.session_id, scope: 'matched_only'})
       toast(`参考课件已关联并完成页码/术语匹配`, 'success')
       await openSessionData(s.session_id)
@@ -5651,7 +5605,6 @@ function bindPhase2Events() {
           if (state.currentSession?.session_id === sid) state.currentSession = null
         }
         state.selectedSessionIds.clear()
-        toast(`已将 ${ids.length} 节课程移入回收站`)
         await refreshLibrary()
       },
     )

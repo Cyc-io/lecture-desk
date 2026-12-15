@@ -41,7 +41,7 @@ if errorlevel 1 (
 if not exist ".venv\ready.txt" goto install_py
 fc /b requirements.txt .venv\ready.txt >nul 2>&1
 if errorlevel 1 goto install_py
-"%PY%" -c "import sherpa_onnx,websockets.sync.client,av,pyaudiowpatch,docx,PIL" >nul 2>&1
+"%PY%" -c "import sherpa_onnx,websockets.sync.client,av,pyaudiowpatch,docx,PIL,webview" >nul 2>&1
 if not errorlevel 1 goto check_web_deps
 
 :install_py
@@ -74,7 +74,7 @@ if /i "%~1"=="--smoke" (
   exit /b 0
 )
 echo.
-echo 正在启动「拾课」控制台，稍后将自动打开浏览器...
+echo 正在启动「拾课」桌面端...
 echo 提示：退出前请先在页面点击「停止录制」，再按 Ctrl+C 结束服务。
 echo.
 "%PY%" -X utf8 -m replay_companion %*

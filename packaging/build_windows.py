@@ -91,7 +91,10 @@ def _collect_third_party_licenses(bundle_dir: Path) -> int:
     target_root.mkdir(parents=True, exist_ok=True)
     runtime_pkgs = {
         "anyio",
+        "bottle",
         "certifi",
+        "cffi",
+        "clr-loader",
         "h11",
         "httpcore",
         "httpx",
@@ -101,10 +104,14 @@ def _collect_third_party_licenses(bundle_dir: Path) -> int:
         "numpy",
         "opencv-python-headless",
         "pillow",
+        "proxy-tools",
         "pyaudiowpatch",
+        "pycparser",
         "pyinstaller",
         "pypdf",
         "python-docx",
+        "pythonnet",
+        "pywebview",
         "sherpa-onnx",
         "sherpa_onnx",
         "typing-extensions",
@@ -236,6 +243,10 @@ def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
         "--workpath", str(build_dir / "work"),
         "--specpath", str(build_dir),
         "--collect-all", "sherpa_onnx",
+        "--collect-all", "webview",
+        "--collect-all", "pythonnet",
+        "--collect-all", "clr_loader",
+        "--collect-binaries", "cffi",
         "--paths", str(runtime),
         "--additional-hooks-dir", str(ROOT / "packaging/hooks"),
         "--collect-binaries", "cv2",
@@ -244,7 +255,12 @@ def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
         "--hidden-import", "pyaudiowpatch",
         "--hidden-import", "mss",
         "--hidden-import", "tkinter",
+        "--hidden-import", "bottle",
+        "--hidden-import", "proxy_tools",
+        "--hidden-import", "cffi",
+        "--hidden-import", "webview",
         "--hidden-import", "replay_companion.region",
+        "--hidden-import", "replay_companion.desktop",
         "--exclude-module", "pytest",
         "--exclude-module", "matplotlib",
         "--exclude-module", "scipy",
@@ -285,6 +301,18 @@ def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
     for dll in unused_cv2_ffmpeg:
         dll.unlink(missing_ok=True)
         print(f"Stripped unused OpenCV FFmpeg DLL: {dll.name}", flush=True)
+
+    # Strip non-x64 native DLLs from pywebview / clr_loader in x64-only bundles
+    for non_x64 in (
+        bundle_dir / "_internal" / "webview" / "lib" / "WebBrowserInterop.x86.dll",
+        bundle_dir / "_internal" / "webview" / "lib" / "runtimes" / "win-x86",
+        bundle_dir / "_internal" / "webview" / "lib" / "runtimes" / "win-arm64",
+        bundle_dir / "_internal" / "clr_loader" / "ffi" / "dlls" / "x86",
+    ):
+        if non_x64.is_dir():
+            shutil.rmtree(non_x64, ignore_errors=True)
+        elif non_x64.is_file():
+            non_x64.unlink(missing_ok=True)
 
     # Strip Windows SDK UCRT API-set forwarders/ucrtbase if picked up from build hosts
     # (Windows 10/11 ships UCRT as an OS component in System32; keep reviewed inventory exact)

@@ -605,6 +605,45 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(out_a, ["[0.00s] 识别结果-A"])
         self.assertEqual(out_b, ["[0.00s] 识别结果-B"])
 
+    def test_desktop_window_launch_and_browser_fallback(self):
+        import types
+        from replay_companion import desktop
+
+        # Unavailable pywebview cleanly returns False without raising
+        with patch.object(desktop, "desktop_window_available", return_value=False):
+            self.assertFalse(desktop.run_desktop_window("http://127.0.0.1:1234"))
+
+        fake_win = MagicMock()
+        created_args = {}
+        started_args = {}
+        fake_webview = types.SimpleNamespace(
+            settings={"ALLOW_DOWNLOADS": False, "OPEN_EXTERNAL_LINKS_IN_BROWSER": False},
+            create_window=lambda title, url, **kw: created_args.update({"title": title, "url": url, **kw}) or fake_win,
+            start=lambda **kw: started_args.update(kw),
+        )
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        storage_dir = Path(tmp.name) / "wv_profile"
+        seen = []
+        with patch.dict("sys.modules", {"webview": fake_webview}), \
+             patch.object(desktop, "desktop_window_available", return_value=True), \
+             patch.object(desktop, "hide_standalone_console"):
+            ok = desktop.run_desktop_window(
+                "http://127.0.0.1:4567",
+                title="拾课测试",
+                storage_dir=storage_dir,
+                on_window_created=seen.append,
+            )
+        self.assertTrue(ok)
+        self.assertTrue(fake_webview.settings["ALLOW_DOWNLOADS"])
+        self.assertTrue(fake_webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"])
+        self.assertEqual(created_args["url"], "http://127.0.0.1:4567")
+        self.assertTrue(created_args["text_select"])
+        self.assertFalse(started_args["private_mode"])
+        self.assertEqual(started_args["storage_path"], str(storage_dir))
+        self.assertEqual(seen, [fake_win])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

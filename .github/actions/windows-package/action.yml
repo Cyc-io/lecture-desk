@@ -9,7 +9,7 @@ runs:
         $PSNativeCommandUseErrorActionPreference = $true
         python -m venv .venv
         $builder = '.\.venv\Scripts\python.exe'
-        & $builder -m pip install --only-binary=:all: -r packaging/windows-requirements.txt
+        & $builder -m pip install --only-binary=:all: --no-binary proxy_tools -r packaging/windows-requirements.txt
         & $builder -m pip check
         & $builder -X utf8 packaging/build_windows.py
         & $builder -X utf8 packaging/audit_windows.py

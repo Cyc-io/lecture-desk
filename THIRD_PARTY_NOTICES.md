@@ -28,6 +28,8 @@ This document distinguishes between:
 | `Pillow` | 13.0.0 | MIT-CMU | License text bundled in `THIRD_PARTY_LICENSES/`. |
 | `pypdf` | 7.3.1 | BSD-3-Clause | Pure-Python PDF text parser. License text bundled in `THIRD_PARTY_LICENSES/`. |
 | `PyInstaller` (bootloader) | 6.22.3 | GPL-2.0-or-later **with PyInstaller Bootloader Exception** | `COPYING.txt` bundled in `THIRD_PARTY_LICENSES/`. Bootloader exception permits distributing frozen executables under AGPL-3.0-or-later. |
+| `pywebview` (+ `bottle`, `proxy_tools`) | 6.2.1 / 0.13.5 / 0.1.0 | BSD-3-Clause / MIT | Native Windows Edge WebView2 desktop window container. License texts for `pywebview` & `bottle` bundled in `THIRD_PARTY_LICENSES/`. |
+| `pythonnet` / `clr_loader` / `cffi` / `pycparser` (+ `WebView2Loader.dll`) | 3.2.1 / 0.3.1 / 2.1.1 / 3.12 | MIT / MIT-0 / BSD-3-Clause / Microsoft Edge WebView2 SDK redistributable | Bridges `pywebview` to Windows Edge WebView2 (`x64`). Package license texts bundled in `THIRD_PARTY_LICENSES/`. |
 
 ---
 
