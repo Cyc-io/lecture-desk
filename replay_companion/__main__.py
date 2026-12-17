@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import ctypes
 import importlib.metadata
 import json
 import os
@@ -19,9 +18,8 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from .asr import sensevoice_model_files
-from .astra_video import ASTRA_MAX_VIDEO_BYTES, ASTRA_MODEL_ID, ASTRA_REFERENCE_PRICE_NOTE, is_astra_video_model
 from .benchmarks import recommend_modes
-from .browser import BrowserManager
+from .browser import BrowserManager, CAMPUS_SSO_URL
 from .content_filter import load_filter_report, restore_filtered_segment
 from .courseware import (
     CORRECTED_TRANSCRIPT_NAME,
@@ -37,18 +35,6 @@ from .diagnostics.report import ReportExportError
 from .engine import Engine, NoteConflictProblem, course_name, read, save
 from .errors import CAMPUS_HINT
 from .errors import friendly_error, friendly_port_error
-from .evaluation import (
-    EvaluationSessionManager,
-    fetch_inclass_evaluations,
-    fetch_pending_tasks,
-    fetch_wx_course_videos,
-    fetch_wx_terms_and_courses,
-    fetch_wx_video_detail,
-    pick_wx_tracks,
-    submit_evaluations,
-    submit_inclass_by_dynamic_code,
-    submit_inclass_evaluations,
-)
 from .exporters import (
     export_docx,
     export_markdown_course,
@@ -72,6 +58,7 @@ from .intelligence import (
     save_chapters,
     validate_manual_chapters,
 )
+from .cloud_catalog import read_cloud_catalog
 from .library import Library, LibraryError, NoteConflict, SessionNotFound, UnsafeSessionPath
 from .multicam import analyze_cloud_tracks, analyze_local_cameras
 from .offline_video import resolve_tracks as resolve_cloud_tracks, tracks as probe_cloud_tracks
@@ -107,7 +94,6 @@ from .timeline import enrich_transcript_with_timeline, load_timeline
 from .updater import UpdateManager, check_for_updates
 from .version import GITHUB_RELEASES_URL
 from .video import LIMIT as VIDEO_LIMIT, import_video
-from .windows import list_windows
 
 ROOT = resource_root()
 LARGE_BODY_ACTIONS = frozenset({
@@ -182,35 +168,6 @@ def _sanitize_library_item(item: dict) -> dict:
     cleaned.pop("directory", None)
     cleaned.pop("session_path", None)
     return cleaned
-
-
-def hotkeys(coordinator: TaskCoordinator, state, shutdown):
-    from ctypes import wintypes
-    user = ctypes.windll.user32
-    msg = wintypes.MSG()
-    active = False
-    try:
-        while not shutdown.wait(.08):
-            recording = coordinator.has_active_recording()
-            if recording != active:
-                active = recording
-                if active:
-                    state["globalF9"] = bool(user.RegisterHotKey(None, 1, 0x4000, 0x78))
-                elif state["globalF9"]:
-                    user.UnregisterHotKey(None, 1)
-                    state["globalF9"] = False
-            while user.PeekMessageW(ctypes.byref(msg), None, 0x312, 0x312, 1):
-                try:
-                    if coordinator.engine.capture:
-                        coordinator.engine.bookmark()
-                    else:
-                        active_ids = sorted(coordinator.active_session_ids())
-                        if active_ids:
-                            coordinator.control_isolated(active_ids[-1], "bookmark")
-                except (Problem, OSError):
-                    pass
-    finally:
-        user.UnregisterHotKey(None, 1)
 
 
 def make_server(home, port):
@@ -303,7 +260,7 @@ def make_server(home, port):
             pass
     browser = BrowserManager(home / "browser_profile")
     coordinator = TaskCoordinator(engine, browser, home)
-    eval_manager = EvaluationSessionManager(home / "eval_capture")
+    coordinator.media_registry.videos_dir = engine.storage.videos_root
     if preferences.get("resourcePolicy") in ("eco", "balanced", "performance"):
         try:
             coordinator.set_resource_policy(preferences["resourcePolicy"])
@@ -311,8 +268,6 @@ def make_server(home, port):
             pass
 
     busy = threading.Lock()
-    eval_busy = threading.Lock()
-    picking = threading.Lock()
     prefs_lock = threading.Lock()
     export_lock = threading.Lock()
     export_tokens: dict[str, tuple[Path, str, float]] = {}
@@ -351,12 +306,6 @@ def make_server(home, port):
         for key in ("baseURL", "vision", "model"):
             if data.get(key) != cfg[key]:
                 raise Problem("模型设置已更改，请刷新后确认发送范围")
-        if "astraDirectVideo" in data or data.get("directVideo") is True:
-            expected_astra = bool(cfg.get("astraDirectVideo", False))
-            if "astraDirectVideo" in data and bool(data.get("astraDirectVideo")) != expected_astra:
-                raise Problem("GPT-6.3 Astra 直接视频配置已更改，请刷新后确认发送范围")
-            if data.get("directVideo") is True and not expected_astra:
-                raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
         return cfg
 
     def serialize_templates() -> list[dict]:
@@ -364,8 +313,8 @@ def make_server(home, port):
 
     def dispatch(action, data):
         if action in (
-            "start", "browser-start", "settings", "generate", "recovery-notes",
-            "recovery-continue", "recovery-continue-screen", "recovery-abandon",
+            "settings", "generate", "recovery-notes",
+            "recovery-abandon",
             "storage-preview", "storage-clear", "key-migrate", "profile-switch", "profile-delete", "generate-start",
         ):
             if not busy.acquire(False):
@@ -374,16 +323,12 @@ def make_server(home, port):
                 return run(action, data)
             finally:
                 busy.release()
-        if action in ("eval-submit", "eval-inclass-submit", "eval-inclass-code"):
-            if not eval_busy.acquire(False):
-                raise Problem("正在提交评教，请稍候")
-            try:
-                return run(action, data)
-            finally:
-                eval_busy.release()
+
         return run(action, data)
 
     def run(action, data):
+        if data.get("directVideo") or data.get("astraDirectVideo") or data.get("timeRanges"):
+            raise Problem("已移除视频直传和分段处理，请使用整节课本地解析。")
         # --------------------------------------------------------------
         # Init, Settings, Security & Preferences
         # --------------------------------------------------------------
@@ -411,12 +356,6 @@ def make_server(home, port):
                 resourcePolicy=coordinator.get_resource_policy(),
                 ocrStatus=state["ocrStatus"],
                 libraryReady=state["libraryReady"],
-                astraVideo={
-                    "modelId": ASTRA_MODEL_ID,
-                    "maxVideoBytes": ASTRA_MAX_VIDEO_BYTES,
-                    "supportedFormats": ["mp4", "webm"],
-                    "referencePriceNote": ASTRA_REFERENCE_PRICE_NOTE,
-                },
             )
 
         if action == "update-check":
@@ -568,14 +507,19 @@ def make_server(home, port):
                 "notificationEvents": engine.notification.since(cursor),
             }
 
-        if action == "windows":
-            return {"windows": list_windows()}
+        if action == "campus-sso":
+            return browser.open(CAMPUS_SSO_URL)
+
+        if action == "campus-login":
+            from .provider import DEFAULT_BROWSER_URL
+            return browser.open(DEFAULT_BROWSER_URL, focus_existing=False)
 
         if action == "browser-open":
             return browser.open(entry_url(engine.settings["browserUrl"]))
 
         if action == "browser-tabs":
             return browser.tabs()
+
 
         if action == "browser-probe":
             tab_id = data.get("tabId")
@@ -586,90 +530,6 @@ def make_server(home, port):
         if action == "browser-title":
             return {"title": browser.course_title(data.get("tabId"))}
 
-        if action == "browser-start":
-            if engine.settings["offlineOnly"]:
-                data = {**data, "autoGenerate": False}
-            if data.get("autoGenerate") is True:
-                check_destination(data)
-            template_id = data.get("templateId")
-            if template_id:
-                templates.get(template_id)
-            course = data.get("course") or "课堂实录"
-            if data.get("isolated") is True:
-                return coordinator.start_isolated_browser(
-                    course,
-                    data["tabId"],
-                    data.get("preset", "math"),
-                    data.get("speed", 2),
-                    data.get("autoGenerate") is True,
-                    template_id=template_id,
-                )
-            if sys.platform != "win32":
-                raise Problem("系统环回音频录制需要 Windows")
-            coordinator.assert_single_mode_allowed()
-            return engine.start_browser(
-                course,
-                browser.resolve(data["tabId"]),
-                data.get("preset", "math"),
-                data.get("speed", 2),
-                data.get("autoGenerate") is True,
-                template_id=template_id,
-            )
-
-        if action == "start":
-            if sys.platform != "win32":
-                raise Problem("系统环回录制需要 Windows")
-            coordinator.assert_single_mode_allowed()
-            return engine.start(data["course"], data["region"], data["preset"])
-
-        if action == "stop":
-            task_id = data.get("taskId")
-            if task_id:
-                return coordinator.stop_isolated(task_id)
-            return engine.stop()
-
-        if action == "bookmark":
-            task_id = data.get("taskId")
-            if task_id:
-                return coordinator.control_isolated(task_id, "bookmark")
-            return engine.bookmark()
-
-        if action == "task-stop":
-            return coordinator.stop_isolated(data["taskId"])
-
-        if action == "task-pause":
-            return coordinator.control_isolated(data["taskId"], "pause")
-
-        if action == "task-resume":
-            return coordinator.control_isolated(data["taskId"], "resume")
-
-        if action == "task-rate":
-            return coordinator.control_isolated(data["taskId"], "rate", speed=data.get("speed"))
-
-        if action == "task-bookmark":
-            return coordinator.control_isolated(data["taskId"], "bookmark")
-
-        if action == "select":
-            if sys.platform != "win32" or not picking.acquire(False):
-                raise Problem("请在 Windows 上完成当前框选")
-            try:
-                cmd = [sys.executable, "--region-picker"] if is_frozen() else [sys.executable, "-m", "replay_companion.region"]
-                result = subprocess.run(
-                    cmd,
-                    cwd=ROOT, capture_output=True, timeout=120, check=True,
-                )
-                return json.loads(result.stdout) if result.stdout else None
-            finally:
-                picking.release()
-
-        if action in ("recovery-continue", "recovery-continue-screen"):
-            if sys.platform != "win32":
-                raise Problem("系统环回录制需要 Windows")
-            coordinator.assert_single_mode_allowed()
-        if action == "recovery-continue":
-            return engine.resume_browser(data["sessionId"], browser.resolve(data["tabId"]))
-        if action == "recovery-continue-screen":
-            return engine.resume_screen(data["sessionId"], data.get("region"))
         if action == "recovery-notes":
             if engine.settings["offlineOnly"]:
                 raise Problem("请先选择模型方案，再恢复并生成笔记")
@@ -1058,12 +918,13 @@ def make_server(home, port):
             if fmt == "pdf":
                 out = export_pdf(library, data["sessionId"], exports_dir)
                 return {"format": fmt, "fileName": out.name, "downloadUrl": register_download(out, "application/pdf")}
-            if fmt == "slides_pdf":
+            if fmt in ("slides_pdf", "slides_pptx"):
                 out, meta = export_slide_deck_pdf(
                     library,
                     data["sessionId"],
                     exports_dir,
-                    include_notes=bool(data.get("includeNotes", False)),
+                    pptx=fmt == "slides_pptx",
+                    include_notes=fmt == "slides_pdf" and bool(data.get("includeNotes", False)),
                     auto_crop=(bool(data["autoCrop"]) if "autoCrop" in data and data["autoCrop"] is not None else None),
                     max_long_edge=int(data.get("maxLongEdge") or 1600),
                     jpeg_quality=int(data.get("jpegQuality") or 85),
@@ -1071,10 +932,10 @@ def make_server(home, port):
                 return {
                     "format": fmt,
                     "fileName": out.name,
-                    "downloadUrl": register_download(out, "application/pdf"),
+                    "downloadUrl": register_download(out, "application/vnd.openxmlformats-officedocument.presentationml.presentation" if fmt == "slides_pptx" else "application/pdf"),
                     "meta": meta,
                 }
-            raise Problem("不支持的导出格式（支持 markdown_session / markdown_course / srt / vtt / transcript_txt / transcript_md / docx / pdf / slides_pdf）")
+            raise Problem("不支持的导出格式（支持 markdown_session / markdown_course / srt / vtt / transcript_txt / transcript_md / docx / pdf / slides_pdf / slides_pptx）")
 
         if action == "session/slide-deck":
             sid = str(data.get("sessionId") or "")
@@ -1257,7 +1118,7 @@ def make_server(home, port):
                     "recommendation": rec,
                 }
             if not found:
-                reason = CAMPUS_HINT + "当前课程页未检测到已验证的授权 MP4 媒体流（可能是受保护流、非 MP4 或播放器尚未加载），请使用「实时后台挂课」"
+                reason = CAMPUS_HINT + "当前课程页未检测到已验证的授权 MP4 媒体流（可能是受保护流、非 MP4 或播放器尚未加载），请使用「本地视频导入」"
                 rec = recommend_modes(
                     coordinator.speed_history,
                     supports_offline=False,
@@ -1298,6 +1159,67 @@ def make_server(home, port):
                 time_hhmm=str(data.get("time") or ""),
                 timestamp_ms=data.get("timestampMs"),
             )
+
+        if action == "cloud-catalog":
+            tab_id = str(data.get("tabId") or "").strip() or None
+            course_filter = str(data.get("course") or "").strip() or None
+            return read_cloud_catalog(browser, tab_id=tab_id, course_name=course_filter)
+
+        if action == "cloud-batch-enqueue":
+            tab_id = str(data.get("tabId") or "").strip()
+            batch_course = str(data.get("course") or "").strip()
+            lessons = data.get("lessons")
+            if not batch_course:
+                raise Problem("请先在「课堂实录」课程列表选择一门课程")
+            if not isinstance(lessons, list) or not lessons or len(lessons) > 20:
+                raise Problem("请勾选 1 到 20 节需要下载并生成笔记的课次")
+            mode = str(data.get("mode") or "fast_text")
+            if mode in ("fast_text", "full_multimedia") and data.get("skipNote") is not True and data.get("baseURL"):
+                check_destination(data)
+            preset = str(data.get("preset") or "general")
+            template_id = str(data.get("templateId") or "").strip() or None
+            if template_id:
+                templates.get(template_id)
+            semester = str(data.get("semester") or "").strip()
+            # Validate the entire selection before scheduling any worker.
+            selection = {}
+            for entry in lessons:
+                if not isinstance(entry, dict):
+                    raise Problem("课次参数格式无效")
+                l_title = str(entry.get("title") or "").strip()
+                if not l_title:
+                    raise Problem("选中课次缺少标题")
+                key = (l_title, str(entry.get("room") or "").strip(), str(entry.get("classes") or "").strip())
+                selection.setdefault(key, entry)
+            enqueued = []
+            for (l_title, room, classes), entry in selection.items():
+                enqueued.append(coordinator.enqueue_offline_task({
+                    "course": batch_course,
+                    "catalogCourse": str(data.get("catalogCourse") or batch_course).strip(),
+                    "lessonClasses": classes,
+                    **{key: data[key] for key in ("slideTrackKey", "slideOffsetSec", "slideInterval",
+                                                  "slideDiffThreshold") if key in data},
+                    "mode": mode,
+                    "preset": preset,
+                    "templateId": template_id,
+                    "sourceKind": "cloud_lesson",
+                    "tabId": tab_id,
+                    "lessonTitle": l_title,
+                    "lessonRoom": room,
+                    "semester": semester,
+                    "week": str(entry.get("week") or "").strip(),
+                    "section": str(entry.get("section") or "").strip(),
+                    "keepVideo": bool(data.get("keepVideo", False)),
+                    "enableOcr": bool(data.get("enableOcr", True)),
+                    "enableFilter": bool(data.get("enableFilter", True)),
+                    "vision": bool(data.get("vision", False)),
+                    "skipNote": bool(data.get("skipNote", False)),
+                    "assets": data.get("assets") or {},
+                    "coursewarePath": data.get("coursewarePath"),
+                    "coursewareName": data.get("coursewareName"),
+                    "coursewareScope": data.get("coursewareScope", "matched_only"),
+                }))
+            return {"count": len(enqueued), "tasks": enqueued}
 
         if action == "offline-probe-local":
             raw_paths = data.get("paths") or ([] if not data.get("path") else [data.get("path")])
@@ -1364,9 +1286,6 @@ def make_server(home, port):
                 has_video=data.get("hasVideo", True) is not False,
                 supports_offline=data.get("supportsOffline", True) is not False,
                 offline_reason=str(data.get("offlineReason") or ""),
-                confirmed_playback_speed=(
-                    float(data["confirmedSpeed"]) if data.get("confirmedSpeed") else None
-                ),
             )
 
         if action == "offline-enqueue":
@@ -1653,157 +1572,26 @@ def make_server(home, port):
                 "downloadUrl": register_download(archive, "application/zip"),
             }
 
-        # --------------------------------------------------------------
-        # Terminal Teaching Evaluation (WeChat Mini Program Integration)
-        # --------------------------------------------------------------
-        if action == "eval-state":
-            return eval_manager.public_state()
+        if action == "downloaded-videos":
+            return {"videos": coordinator.media_registry.downloaded_videos(engine.root)}
 
-        if action == "eval-capture-start":
-            return eval_manager.start_wechat_capture()
-
-        if action == "eval-capture-stop":
-            return eval_manager.stop_wechat_capture()
-
-        if action == "eval-preview":
-            return eval_manager.load_from_capture_file()
-
-        if action == "eval-tasks":
-            token, user_id, _ = eval_manager.resolve_credentials(
-                data.get("token", ""), data.get("userId", ""), ""
-            )
-            res = fetch_pending_tasks(token, user_id)
-            with eval_manager.lock:
-                eval_manager.activity_id = res.get("activityId", "")
-                eval_manager.tasks = res.get("tasks", [])
-                eval_manager.source = res.get("source", "live")
-            return eval_manager.public_state()
-
-        if action == "eval-submit":
-            token, user_id, user_name = eval_manager.resolve_credentials(
-                data.get("token", ""), data.get("userId", ""), data.get("userName", "")
-            )
-            activity_id = str(data.get("activityId") or eval_manager.activity_id or "").strip()
-            return submit_evaluations(
-                token,
-                user_id,
-                user_name,
-                activity_id,
-                data.get("taskIds", []),
-                comment=data.get("comment", ""),
-                prefer_mid_score=data.get("midScore") is True,
-            )
-
-        if action == "eval-inclass-tasks":
-            token, profile = eval_manager.resolve_profile()
-            res = fetch_inclass_evaluations(token, profile["userId"])
-            with eval_manager.lock:
-                eval_manager.inclass_open = res["open"]
-                eval_manager.inclass_total = res["total"]
-            return eval_manager.public_state()
-
-        if action == "eval-inclass-submit":
-            token, profile = eval_manager.resolve_profile()
-            selected_ids = set(str(x) for x in (data.get("eventIds") or []))
-            with eval_manager.lock:
-                events = [ev for ev in eval_manager.inclass_open if ev.get("id") in selected_ids]
-            return submit_inclass_evaluations(
-                token,
-                profile,
-                events,
-                stars=int(data.get("stars") or 5),
-                comment=data.get("comment", ""),
-                select_good_tags=data.get("selectGoodTags", True) is not False,
-            )
-
-        if action == "eval-inclass-code":
-            token, profile = eval_manager.resolve_profile()
-            return submit_inclass_by_dynamic_code(
-                token,
-                profile,
-                str(data.get("dynamicCode") or ""),
-                stars=int(data.get("stars") or 5),
-                comment=data.get("comment", ""),
-                select_good_tags=data.get("selectGoodTags", True) is not False,
-            )
-
-        if action == "eval-inclass-auto-start":
-            return eval_manager.start_inclass_auto(
-                interval_sec=int(data.get("intervalSec") or 60),
-                stars=int(data.get("stars") or 5),
-                comment=data.get("comment", ""),
-                select_good_tags=data.get("selectGoodTags", True) is not False,
-            )
-
-        if action == "eval-inclass-auto-stop":
-            return eval_manager.stop_inclass_auto()
-
-        if action == "wx-courses":
-            token, profile = eval_manager.resolve_profile()
-            return fetch_wx_terms_and_courses(
-                token,
-                profile["userId"],
-                open_id=profile.get("openId", ""),
-                school_year=str(data.get("schoolYear") or ""),
-                term=str(data.get("term") or ""),
-            )
-
-        if action == "wx-videos":
-            token, profile = eval_manager.resolve_profile()
-            weeks = data.get("weeks") if isinstance(data.get("weeks"), list) else []
-            videos = fetch_wx_course_videos(
-                token,
-                profile["userId"],
-                str(data.get("classId") or ""),
-                str(data.get("schoolYear") or ""),
-                str(data.get("term") or ""),
-                weeks=[str(w) for w in weeks],
-            )
-            return {"videos": videos}
-
-        if action == "wx-video-tracks":
-            token, profile = eval_manager.resolve_profile()
-            return fetch_wx_video_detail(
-                token,
-                profile["userId"],
-                str(data.get("videoId") or ""),
-            )
-
-        if action == "wx-videos-enqueue":
-            items = data.get("videos")
-            if not isinstance(items, list) or not items or len(items) > 20:
-                raise Problem("请选择 1 到 20 节课程回放视频")
-            mode = str(data.get("mode") or "fast_text")
-            will_call_ai = mode in ("fast_text", "full_multimedia") and data.get("skipNote") is not True
-            if will_call_ai and data.get("baseURL"):
-                check_destination(data)
-            token, profile = eval_manager.resolve_profile()
-            camera_mode = str(data.get("cameraMode") or "auto")
-            custom_name = str(data.get("course") or "").strip()
-            common_opts = {
-                k: v for k, v in data.items()
-                if k not in {"videos", "cameraMode", "course", "tabId"}
-            }
-            created = []
-            for entry in items:
-                vid = str(entry.get("videoId") or entry.get("id") or "") if isinstance(entry, dict) else str(entry or "")
-                detail = fetch_wx_video_detail(token, profile["userId"], vid)
-                audio_key, slide_key = pick_wx_tracks(detail["tracks"], camera_mode)
-                week_tag = f"第{detail['week']}周 " if detail.get("week") else ""
-                lesson_title = f"{detail['courseName']} · {week_tag}{detail['videoInfoName']}".strip(" ·")
-                if len(items) == 1 and custom_name:
-                    course_title = custom_name
+        if action in ("open-video-folder", "reveal-video"):
+            if sys.platform != "win32":
+                raise Problem("打开文件夹仅支持 Windows 桌面端")
+            try:
+                if action == "reveal-video":
+                    path = coordinator.media_registry.download_path(data.get("videoId"))
+                    if path is None:
+                        raise Problem("视频已移动或删除，请刷新视频库")
+                    explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
+                    subprocess.Popen([str(explorer), "/select,", str(path)])
                 else:
-                    course_title = lesson_title
-                created.append(coordinator.enqueue_offline_task({
-                    **common_opts,
-                    "course": course_name(course_title[:90] or "云课堂回放"),
-                    "sourceKind": "cloud",
-                    "directCloudTracks": detail["tracks"],
-                    "audioTrackKey": audio_key,
-                    "slideTrackKey": slide_key,
-                }))
-            return {"tasks": created, "count": len(created)}
+                    folder = engine.storage.videos_root
+                    folder.mkdir(exist_ok=True, parents=True)
+                    os.startfile(str(folder))
+            except OSError:
+                raise Problem("无法打开下载目录，请检查磁盘和访问权限") from None
+            return {"ok": True}
 
         raise Problem("未知操作")
 
@@ -1833,7 +1621,11 @@ def make_server(home, port):
             self.wfile.write(body)
 
         def _serve_registered_media(self, sid: str, *, head_only: bool = False):
-            resolved = coordinator.media_registry.resolve_media(sid)
+            if sid.startswith("downloads/"):
+                path = coordinator.media_registry.download_path(sid.removeprefix("downloads/"))
+                resolved = (path, "video/mp4", "video") if path else None
+            else:
+                resolved = coordinator.media_registry.resolve_media(sid)
             if resolved is None:
                 return self.reply(404, {"error": "本地音视频未关联或已被移动/删除"})
             path, media_mime, _ = resolved
@@ -2087,33 +1879,8 @@ def make_server(home, port):
                     if is_direct or (mode in ("fast_text", "full_multimedia") and meta.get("skipNote") is not True and meta.get("baseURL")):
                         check_destination(meta)
                     raw_fname = str(meta.get("fileName") or "").strip()
-                    if is_direct:
-                        if engine.settings.get("astraDirectVideo") is not True:
-                            raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
-                        if meta.get("directVideoConfirmed") is not True:
-                            raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
-                        if mode == "assets_only":
-                            raise Problem("「仅保存素材模式」不会调用外部模型；如需直接视频理解请切换非纯素材模式。")
-                        raw_ranges = meta.get("timeRanges")
-                        if (isinstance(raw_ranges, str) and raw_ranges.strip()) or (isinstance(raw_ranges, list) and len(raw_ranges) > 0):
-                            raise Problem("GPT-6.3 Astra 直接视频理解会上传完整本地视频文件，暂不支持「自定义处理时间段」裁剪；请清空时间段后再确认。")
-                        cur_model = str(engine.settings.get("model") or "").strip()
-                        if not is_astra_video_model(cur_model):
-                            raise Problem(f"当前模型（{cur_model or '未配置'}）不支持 GPT-6.3 Astra 直接视频理解，请将模型设置为 {ASTRA_MODEL_ID} 后重试。")
-                        if size > ASTRA_MAX_VIDEO_BYTES:
-                            raise Problem(f"本地视频文件大小（{size / (1024 * 1024):.1f} MB）超过 GPT-6.3 Astra 官方单文件直传上限（512 MB）。")
-                        consent_in = meta.get("directVideoConsent")
-                        if not isinstance(consent_in, dict):
-                            raise Problem("缺少与实际文件和目标地址绑定的逐任务上传授权凭据，已拒绝上传。")
-                        if str(consent_in.get("baseURL") or "").strip().rstrip("/") != str(engine.settings.get("baseURL") or "").strip().rstrip("/") or str(consent_in.get("model") or "").strip() != cur_model:
-                            raise Problem("上传授权绑定的目标 API 地址或模型与当前配置不一致，已拒绝上传。")
-                        try:
-                            if int(consent_in.get("sizeBytes")) != size:
-                                raise Problem("上传文件大小与确认授权时不一致，已拒绝上传。")
-                        except (TypeError, ValueError):
-                            raise Problem("上传授权中的文件大小无效，已拒绝上传。") from None
-                        if raw_fname and str(consent_in.get("fileName") or "").strip() and str(consent_in.get("fileName")).strip() != raw_fname:
-                            raise Problem("上传文件名与确认授权时不一致，已拒绝上传。")
+                    if is_direct or meta.get("timeRanges"):
+                        raise Problem("请使用整节课本地解析。")
                     videos_dir = engine.storage.videos_root
                     videos_dir.mkdir(parents=True, exist_ok=True)
                     import uuid as _uuid
@@ -2150,13 +1917,6 @@ def make_server(home, port):
                         "sourceKind": "local",
                         "filePath": str(dest),
                     }
-                    if is_direct:
-                        bound_consent = dict(meta.get("directVideoConsent") or {})
-                        bound_consent["fingerprint"] = compute_media_fingerprint(dest)
-                        bound_consent["sizeBytes"] = dest.stat().st_size
-                        bound_consent["allowRenamedCopy"] = True
-                        task_payload["directVideoConsent"] = bound_consent
-                        task_payload["requireConsentBinding"] = True
                     try:
                         task = coordinator.enqueue_offline_task(task_payload)
                     except BaseException:
@@ -2244,10 +2004,6 @@ def make_server(home, port):
                 warmup.join()
             try:
                 update_manager.cancel()
-            except Exception:
-                pass
-            try:
-                eval_manager.close()
             except Exception:
                 pass
             try:
@@ -2352,9 +2108,6 @@ def main(argv: list[str] | None = None) -> int:
 
     shutdown = threading.Event()
     active_window: list[object | None] = [None]
-    if sys.platform == "win32":
-        threading.Thread(target=hotkeys, args=(server.coordinator, state, shutdown), daemon=True).start()
-
     def _request_stop(*_args):
         shutdown.set()
         win = active_window[0]

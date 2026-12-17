@@ -444,7 +444,7 @@ def probe_media(source: Path | io.IOBase) -> dict[str, Any]:
             raise Problem("媒体文件为空")
         atoms = inspect_mp4_atoms(stream)
         if atoms["valid"] and atoms.get("truncated"):
-            raise Problem("MP4 文件不完整或已截断，请重新下载或改用实时录制")
+            raise Problem("MP4 文件不完整或已截断，请重新下载")
         stream.seek(0)
         with _open_media_container(stream) as container:
             duration = float(container.duration / av.time_base) if container.duration else 0.0

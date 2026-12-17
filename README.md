@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <code>v1.2.0</code> · <code>Windows 10/11 x64</code> · <code>AGPL-3.0-or-later</code> · <code>100% 本地优先 / 无 Key 离线可用</code>
+  <code>v1.2.1</code> · <code>Windows 10/11 x64</code> · <code>AGPL-3.0-or-later</code> · <code>100% 本地优先 / 无 Key 离线可用</code>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-setup.exe"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E5%AE%89%E8%A3%85%E7%89%88_(setup.exe)-0f766e?style=for-the-badge" alt="一键下载 Windows 安装版"></a>
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-portable.zip"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E4%BE%BF%E6%90%BA%E7%89%88_(portable.zip)-1e293b?style=for-the-badge" alt="一键下载 Windows 便携版"></a>
-  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest"><img src="https://img.shields.io/badge/%E6%9F%A5%E7%9C%8B%E5%85%A8%E9%83%A8%E9%99%84%E4%BB%B6-v1.2.0_Releases-475569?style=for-the-badge" alt="查看 v1.2.0 Releases"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.1-windows-x64-setup.exe"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E5%AE%89%E8%A3%85%E7%89%88_(setup.exe)-0f766e?style=for-the-badge" alt="一键下载 Windows 安装版"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.1-windows-x64-portable.zip"><img src="https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD-Windows_%E4%BE%BF%E6%90%BA%E7%89%88_(portable.zip)-1e293b?style=for-the-badge" alt="一键下载 Windows 便携版"></a>
+  <a href="https://github.com/Cyc-io/lecture-desk/releases/latest"><img src="https://img.shields.io/badge/%E6%9F%A5%E7%9C%8B%E5%85%A8%E9%83%A8%E9%99%84%E4%BB%B6-v1.2.1_Releases-475569?style=for-the-badge" alt="查看 v1.2.1 Releases"></a>
 </p>
 
 ---
@@ -26,7 +26,7 @@
 
 ## 界面预览（脱敏合成演示数据）
 
-| 工作台（离线高速解析三大入口 · 浅色模式） | 沉浸式阅读器（KaTeX 公式 · 章节 · 参考课件） |
+| 工作台（离线高速解析两个入口 · 浅色模式） | 沉浸式阅读器（KaTeX 公式 · 章节 · 参考课件） |
 | :---: | :---: |
 | ![工作台](docs/assets/screenshots/01-dashboard-light.png) | ![沉浸式阅读器](docs/assets/screenshots/03-reader-light.png) |
 
@@ -40,7 +40,7 @@
 
 ---
 
-## 核心特性（v1.2.0 全新升级）
+## 核心特性（v1.2.1 全新升级）
 
 1. **全新极简工作台与高效阅读体验**
    - 重新设计浅色手稿风与深色护眼主题排版，简化高频入口与导航层级，支持桌面端与窄屏自适应，彻底告别冗余卡片堆砌。
@@ -50,9 +50,9 @@
    - 支持保存多套 OpenAI 兼容模型配置方案，在顶栏菜单或生成笔记前一键切换方案、测速连通或切回「纯本地离线模式」。
    - Windows 下通过 **DPAPI** 按 Base URL 维度独立加密绑定密钥，绝不跨服务商地址复用密钥，零明文泄露。
 
-3. **离线高速解析优先 + 统一音视频导入 + 实时挂课兼容**
+3. **离线高速解析优先 + 统一音视频导入**
    - 主要适配**中国药科大学（CPU）智教云（`ylb.cpu.edu.cn`）**，同时兼容常见高校网课与本地音视频文件。
-   - 三大入口：「云课堂（推荐校园网/VPN 获取授权录播，含个人每周课表按星期与节次自动匹配课程名）」「本地音视频（拖拽与批量导入 `MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG`，纯音频自动跳过抽帧与 OCR）」「实时录制（单课 WASAPI + 实验性多课独立音轨隔离）」。
+   - 两个入口：「云课堂（推荐校园网/VPN 获取授权录播，含个人每周课表按星期与节次自动匹配课程名）」「本地音视频（拖拽与批量导入 `MP4 / MP3 / WAV / M4A / AAC / FLAC / OGG`，纯音频自动跳过抽帧与 OCR）」。
    - 三种模式：极速文字模式（音频优先）、完整图文模式（并行 ASR + 稀疏 PPT 采样 + 本地 WinRT OCR）、仅保存素材模式（绝不调用付费模型）。
    - **无 Key 纯本地离线可用**：未配置大模型 API Key 时仍可完整离线完成转写、自动章节划分、提取课件 PDF、字幕导出与本地期末复习汇编。
 
@@ -60,6 +60,7 @@
    - 直接复用已提取的高清关键帧与 OCR（不重复解码视频），突破 8 张限制。
    - 自动过滤黑屏、纯教师摄像头、播放器控制条与角落 PIP 干扰，保留逐步动画完整页、板书批注及跨章节重现页面。
    - 默认提供稳妥的「整帧去重」，可选开启「自动识别与裁剪 PPT 区域」开关防误裁边缘公式；支持弹窗预览、移除/恢复页面。
+   - 云课堂优先选带 PPT 或屏幕标识的视角。也可在「PPT 画面来源」手动选择。阅读页和导出页支持导出图片版 PPTX，每页一张截图。
    - 支持导出**纯课件 PDF**（原比例不拉伸、长边 ≤ 1600px、JPEG 85 控体积）与**课件图片 + 对应课堂讲解 PDF**（仅含真实课堂内容，不由 AI 补全）。
 
 5. **上传原始参考课件辅助理解**
@@ -86,9 +87,9 @@
 
 > **无需安装 Python 或 Node.js**，下载后直接运行即可（内置 LGPL-2.1+ FFmpeg 8.1.3 与 PyAV 18.1.1 源码编译解码库；同页提供对应源码与哈希校验）。
 
-- **[一键下载 Windows 安装版 (`LectureDesk-1.2.0-windows-x64-setup.exe`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-setup.exe)**（推荐 · 免管理员权限安装，自动创建桌面快捷方式，用户数据位于 `%LOCALAPPDATA%\LectureDesk\data`，覆盖升级保留原有笔记与模型）。
-- **[一键下载 Windows 便携版 (`LectureDesk-1.2.0-windows-x64-portable.zip`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.0-windows-x64-portable.zip)**（解压至任意目录后双击 `LectureDesk.exe` 即可运行，数据保存在程序目录 `data\`）。
-- **[源码与合规附件 (`Releases v1.2.0`)](https://github.com/Cyc-io/lecture-desk/releases/latest)**：同页提供纯源码归档 `lecture-desk-source.zip`、`LectureDesk-1.2.0-third-party-corresponding-source.zip`（FFmpeg/PyAV 对应源码与构建脚本）以及 `SHA256SUMS.txt`。
+- **[一键下载 Windows 安装版 (`LectureDesk-1.2.1-windows-x64-setup.exe`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.1-windows-x64-setup.exe)**（推荐 · 免管理员权限安装，自动创建桌面快捷方式，用户数据位于 `%LOCALAPPDATA%\LectureDesk\data`，覆盖升级保留原有笔记与模型）。
+- **[一键下载 Windows 便携版 (`LectureDesk-1.2.1-windows-x64-portable.zip`)](https://github.com/Cyc-io/lecture-desk/releases/latest/download/LectureDesk-1.2.1-windows-x64-portable.zip)**（解压至任意目录后双击 `LectureDesk.exe` 即可运行，数据保存在程序目录 `data\`）。
+- **[源码与合规附件 (`Releases v1.2.1`)](https://github.com/Cyc-io/lecture-desk/releases/latest)**：同页提供纯源码归档 `lecture-desk-source.zip`、`LectureDesk-1.2.1-third-party-corresponding-source.zip`（FFmpeg/PyAV 对应源码与构建脚本）以及 `SHA256SUMS.txt`。
 
 > **关于未签名提示**：开源版本目前未购买商业代码签名证书。Windows SmartScreen 首次提示时，请点击 **「更多信息 → 仍要运行」**，并确认下载自官方 GitHub Releases 且通过 `Get-FileHash <文件> -Algorithm SHA256` 核对 `SHA256SUMS.txt` 一致。
 
@@ -97,6 +98,8 @@
 ## 新手使用教程
 
 获取学校云课堂视频前，请连接校园网或学校 VPN。校外网络或手机热点可能无法访问录播页面，本地导入不受影响。
+
+在「工作台 → 云课堂」点击「登录并同步课程」。首次使用或认证过期时，请在学校的 `id.cpu.edu.cn` 窗口完成登录。拾课不接收校园密码，登录状态由本机专用浏览器保留。登录后，拾课先列出学校「课堂实录」当前学期菜单中的课程。选择一门课后才会加载它的回放，切换课程会清空课次勾选。若需查看其他学期，请在学校窗口切换学期，再点「刷新课程目录」。勾选「仅下载 MP4」可将授权视频保存到视频库。下载完成前请保留学校窗口。
 
 1. **首次启动体检**：打开控制台后可在「设置与诊断 → 环境诊断与报告」一键检查浏览器、音频设备与目录权限。
 2. **准备本地语音模型（一次性，约 239 MB）**：
@@ -110,8 +113,7 @@
      - 阿里百炼：`https://dashscope.aliyuncs.com/compatible-mode/v1` · `qwen-plus`
      - DeepSeek：`https://api.deepseek.com/v1` · `deepseek-chat`
      - 本机 Ollama / vLLM：`http://127.0.0.1:11434/v1`（无需 Key）
-   - **实验性功能（默认关闭）**：设置中提供可选的「GPT-6.3 Astra 直接从视频生成笔记」（通过 OpenAI Files + Responses API 直接理解本地 MP4/WebM 视频，需逐任务二次确认并受 512 MB 单文件上限限制；该选项目前仅通过本地合成短视频 + Mock API 验证，尚未经真实线上付费 API 实测，请按需谨慎启用）。
-4. **开始整理课堂**：在「工作台」选择云课堂快速解析、拖拽导入本地音视频（可选附加参考课件）或实时后台挂课；完成后在「课程资料库」阅读、编辑、提取课件 PDF、导出多种格式或勾选多节课次生成期末复习总结。
+4. **开始整理课堂**：在「工作台」选择云课堂快速解析、拖拽导入本地音视频（可选附加参考课件）；完成后在「课程资料库」阅读、编辑、提取课件 PDF、导出多种格式或勾选多节课次生成期末复习总结。
 
 ---
 
@@ -151,7 +153,7 @@ py -3.12 -m venv .build-venv
 
 ## 常见问题（FAQ）
 
-**云课堂打不开或视频获取超时怎么办？** 先确认已连接校园网或学校 VPN，再刷新录播播放页并重新检测视频。
+**云课堂打不开或视频获取超时怎么办？** 遇到 `ERR_CONNECTION_RESET` 时，先确认校园网或学校 VPN 可用，检查网络代理是否影响校园域名。默认从云课堂首页跳转登录。若首页暂时不可用，可点击「备用统一认证入口」。等待登录超过三分钟后，登录成功可再点一次同步。请勿复制或分享带票据的回调链接。
 
 **Astra 视频分析提示连接中断怎么办？** 如果视频已上传，但提交分析时出现 `RemoteProtocolError`，服务端可能已经收到请求。请先核对服务商的用量和 Files 中的临时视频，再决定是否重试。拾课不会自动重发分析请求。
 
@@ -161,8 +163,8 @@ py -3.12 -m venv .build-venv
   程序默认自动分配随机空闲端口（`--port 0`）。若手动指定端口冲突，会给出清晰中文提示；关闭已运行的 拾课 窗口或改用 `--port 0` 即可。
 - **Q：没有大模型 API Key 能用吗？**
   完全可以。本地离线语音转写、稀疏 PPT 抽帧与本地 OCR、自动规则章节划分、提取课件 PDF、SRT/WebVTT/TXT/MD 导出与纯本地期末复习汇编均无需 API Key。
-- **Q：「提取课件」导出的 PDF 可以像原 PPT 一样直接编辑文字吗？**
-  不可以。「提取课件」明确为**视频画面整理版 PDF**，只整理视频中实际出现的课件画面与板书，不宣称恢复原始可编辑 `.pptx`。
+- **Q：「提取课件」导出的 PDF 或 PPTX 可以像原 PPT 一样直接编辑文字吗？**
+  不可以。「提取课件」明确为**视频画面整理版 PDF 或 PPTX**，只整理视频中实际出现的课件画面与板书，不宣称恢复原始可编辑 `.pptx`。
 - **Q：纯扫描图片型 PDF 参考课件能提取文字吗？**
   暂不支持直接提取纯扫描图片 PDF 的文字，请使用文字版 PDF / PPTX / TXT / Markdown。
 

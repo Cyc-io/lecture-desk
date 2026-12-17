@@ -3,6 +3,8 @@ Never exposes arbitrary filesystem access. Never auto-deletes user-imported orig
 from __future__ import annotations
 
 from datetime import datetime
+import hashlib
+import os
 from pathlib import Path
 import re
 import threading
@@ -45,6 +47,7 @@ class MediaRegistry:
         self.videos_dir = (self.home / "videos").resolve()
         self.path = self.home / "media_registry.json"
         self._lock = threading.RLock()
+        self._downloads: dict[str, Path] = {}
         self._entries: dict[str, dict[str, Any]] = self._load()
 
     def _load(self) -> dict[str, dict[str, Any]]:
@@ -232,3 +235,73 @@ class MediaRegistry:
     def list_entries(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             return {k: dict(v) for k, v in self._entries.items()}
+
+    def downloaded_videos(self, notes_dir: Path) -> list[dict[str, Any]]:
+        """Include registered downloads (also in former folders) and managed MP4s without notes."""
+        by_path: dict[Path, dict] = {}
+        allowed: dict[str, Path] = {}
+
+        def include(path: Path, session=None, role="main"):
+            if path.suffix.lower() != ".mp4" or not path.is_absolute():
+                return
+            if path not in by_path:
+                try:
+                    if path.resolve(strict=True) != path or not path.is_file():
+                        return
+                    stat = path.stat()
+                    if not stat.st_size:
+                        return
+                    modified = datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat()
+                except (OSError, ValueError, RuntimeError, OverflowError):
+                    return
+                key = hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()
+                allowed[key] = path
+                by_path[path] = {
+                    "id": key, "fileName": path.name, "sizeBytes": stat.st_size,
+                    "modified": modified, "role": role, "sessions": [],
+                    "streamUrl": f"/api/media/downloads/{key}",
+                }
+            if session and session not in by_path[path]["sessions"]:
+                by_path[path]["sessions"].append(session)
+
+        imported = set()
+        for sid, entry in self.list_entries().items():
+            if entry.get("sourceKind") == "imported":
+                paths = [entry.get("path"), *(entry.get("extraTracks") or {}).values()]
+                imported.update(Path(path) for path in paths if path)
+                continue
+            if not SESSION_ID_RE.fullmatch(sid) or entry.get("sourceKind") != "downloaded":
+                continue
+            session = None
+            try:
+                metadata = read(notes_dir / sid / "session.json")
+                if isinstance(metadata, dict) and metadata.get("course"):
+                    session = {"sessionId": sid, "course": metadata["course"],
+                               "lesson": metadata.get("lessonTitle", ""),
+                               "duration": metadata.get("duration", 0)}
+            except (OSError, ValueError):
+                pass
+            include(Path(entry.get("path") or ""), session)
+            for role, path in (entry.get("extraTracks") or {}).items():
+                if path:
+                    include(Path(path), session, role)
+
+        # Never expose unrelated user files in a custom video directory.
+        for path in self.videos_dir.glob("lecture-*.mp4"):
+            if path not in imported and re.fullmatch(r"lecture-[a-f0-9]{24}\.mp4", path.name):
+                include(path)
+        with self._lock:
+            self._downloads = allowed
+        return sorted(by_path.values(), key=lambda row: row["modified"], reverse=True)
+
+    def download_path(self, key: str) -> Optional[Path]:
+        if not isinstance(key, str):
+            return None
+        with self._lock:
+            path = self._downloads.get(key)
+        try:
+            if path and path.resolve(strict=True) == path and path.is_file():
+                return path
+        except (OSError, RuntimeError):
+            pass
+        return None

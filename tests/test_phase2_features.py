@@ -381,6 +381,12 @@ class Phase2SlideDeckTests(unittest.TestCase):
             lib = Library(notes)
             lib.scan()
             exports = root / "exports"
+            from pptx import Presentation
+            deck_path, deck_meta = export_slide_deck_pdf(lib, sid, exports, pptx=True)
+            deck = Presentation(str(deck_path))
+            self.assertEqual(deck_meta["pageCount"], 10)
+            self.assertEqual(len(deck.slides), 10)
+            self.assertTrue(all(len(page.shapes) == 1 for page in deck.slides))
             pdf_path, meta = export_slide_deck_pdf(lib, sid, exports, include_notes=False, max_long_edge=1600, jpeg_quality=85)
             self.assertTrue(pdf_path.is_file())
             self.assertEqual(meta["pageCount"], 10)

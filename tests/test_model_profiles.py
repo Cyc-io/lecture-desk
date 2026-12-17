@@ -33,7 +33,7 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(restored["modelProfiles"], [])
         self.assertEqual(restored["noteTemplate"], "math")
 
-    def test_offline_ignores_loopback_and_preserves_astra_preference(self):
+    def test_offline_ignores_loopback_and_drops_legacy_video_permission(self):
         from replay_companion.engine import Engine
         cfg = load_profiles(dict(baseURL="http://localhost:8080/v1", model="gpt-6.3-astra",
                                  astraDirectVideo=True))
@@ -45,7 +45,7 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             engine = Engine(Path(tmp), cfg, key_resolver=lambda _: self.fail("unexpected key access"))
             self.assertFalse(engine.has_ai_credentials())
-        self.assertTrue(select_profile(cfg, "default")["astraDirectVideo"])
+        self.assertFalse(select_profile(cfg, "default")["astraDirectVideo"])
 
     def test_profile_validation_and_public_allowlist(self):
         cfg = load_profiles({})
@@ -72,7 +72,7 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(store.read(endpoint=B), "secret-two")
             with self.assertRaises(EndpointMismatchError):
                 store.read(endpoint=A + "/other")
-            original = path.read_text()
+            original = path.read_text(encoding="utf-8")
             disk = json.loads(original)
             disk["apiKeyEntries"][B] = disk["apiKeyEntries"][A]
             path.write_text(json.dumps(disk))
@@ -105,7 +105,7 @@ class ProfileTests(unittest.TestCase):
             return response.json()
 
         self.assertTrue(api("init")["keyStatus"]["needsMigration"])
-        self.assertEqual(json.loads(path.read_text())["activeProfileId"], "default")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["activeProfileId"], "default")
         api("key-migrate")
         duplicate = api("settings", profileId=None, profileName="副本", baseURL=A, model="alpha2")["settings"]
         self.assertTrue(duplicate["hasKey"])
@@ -113,7 +113,7 @@ class ProfileTests(unittest.TestCase):
         cfg = api("settings", profileId=None, profileName="视觉", baseURL=B, model="beta",
                   vision=True, apiKey="secret-two", notePrices={"beta": {"input": 5}})["settings"]
         bid = cfg["activeProfileId"]
-        self.assertNotIn("secret-", path.read_text())
+        self.assertNotIn("secret-", path.read_text(encoding="utf-8"))
         renamed = api("settings", profileId=bid, profileName="视觉二")["settings"]
         self.assertEqual(renamed["modelProfiles"][-1]["name"], "视觉二")
         self.assertEqual(renamed["notePrices"]["beta"]["input_per_million"], 5)
@@ -135,7 +135,7 @@ class ProfileTests(unittest.TestCase):
         api("key-test", 400, baseURL=A)
         api("models", 400, baseURL=A)
         api("generate-start", 400, baseURL=A, model="alpha", vision=False)
-        self.assertTrue(load_profiles(json.loads(path.read_text()))["offlineOnly"])
+        self.assertTrue(load_profiles(json.loads(path.read_text(encoding="utf-8")))["offlineOnly"])
         api("profile-switch", profileId=bid)
         api("settings", profileId=bid, clearKey=True)
         self.assertFalse(server.key_store.status(B).has_key)

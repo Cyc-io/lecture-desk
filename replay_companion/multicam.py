@@ -133,6 +133,8 @@ def analyze_cloud_tracks(cloud_tracks: Sequence[Track]) -> dict[str, Any]:
     for idx, tr in enumerate(cloud_tracks):
         pub = tr.public()
         pub["label"] = f"视频 {idx + 1} ({tr.width}×{tr.height}{' · 主播放器' if tr.primary else ''})"
+        if pub.get("isSlides"):
+            pub["label"] += " · PPT 视角"
         pub["hasAudio"] = tr.has_audio_hint if tr.has_audio_hint is not None else (not tr.muted)
         items.append(pub)
     audio_rec, slide_rec, notes = _score_cameras(items, has_visual_metrics=False)
@@ -184,6 +186,9 @@ def _score_cameras(tracks: list[dict[str, Any]], *, has_visual_metrics: bool) ->
         )
     else:
         # Cloud browser probe cannot read cross-origin pixels reliably; be honest and let user confirm!
+        marked = next((t for t in tracks if t.get("isSlides")), None)
+        if marked:
+            return audio_key, marked["key"], ["已识别课件视角，PPT 分析优先使用该画面。"]
         slide_best = next((t for t in tracks if t.get("primary")), tracks[0])
         slide_key = slide_best["key"]
         notes.append(

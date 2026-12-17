@@ -98,7 +98,6 @@ def recommend_modes(
     has_video: bool = True,
     supports_offline: bool = True,
     offline_reason: str = "",
-    confirmed_playback_speed: Optional[float] = None,
 ) -> dict[str, Any]:
     """Recommend processing modes using ONLY real measured history; never fabricate numbers."""
     audio_x = history.median("audio_x")
@@ -121,13 +120,7 @@ def recommend_modes(
         slide_branch = duration / slides_x + (duration / ocr_x if ocr_x else 0.0)
         full_est = max(audio_branch, slide_branch) + (dl_est or 0.0)
 
-    realtime_est: Optional[float] = None
-    if duration > 0 and confirmed_playback_speed and confirmed_playback_speed > 0:
-        realtime_est = duration / confirmed_playback_speed
-
-    recommended = "fast_text" if supports_offline else "realtime_recording"
-    if supports_offline and has_video and not has_audio:
-        recommended = "full_multimedia"
+    recommended = ("full_multimedia" if has_video else "fast_text") if supports_offline else None
 
     modes = [
         {
@@ -159,20 +152,6 @@ def recommend_modes(
             "estimateLabel": _fmt_eta(dl_est) if (supports_offline and dl_est is not None) else "暂无法估算",
             "hasHistoricalData": dl_est is not None,
             "features": "按需保存视频 / 音频 / 逐字稿 / PPT，不调用任何付费 AI 模型",
-        },
-        {
-            "id": "realtime_recording",
-            "name": "实时后台挂课",
-            "available": True,
-            "recommended": recommended == "realtime_recording",
-            "estimatedSeconds": round(realtime_est, 1) if realtime_est is not None else None,
-            "estimateLabel": (
-                f"{_fmt_eta(realtime_est)}（基于已确认 {confirmed_playback_speed}× 播速）"
-                if realtime_est is not None
-                else "暂无法估算（需先确认播放器实际倍速与时长）"
-            ),
-            "hasHistoricalData": realtime_est is not None,
-            "features": "兼容不支持离线 MP4 解析或受保护的播放平台",
         },
     ]
 

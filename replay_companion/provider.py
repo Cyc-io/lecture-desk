@@ -165,9 +165,6 @@ def configure(previous, fields):
         raise Problem("分段策略无效")
     raw_prices = fields.get("notePrices", previous.get("notePrices", {}))
     prices = _check_prices(raw_prices)
-    raw_astra = fields.get("astraDirectVideo", previous.get("astraDirectVideo", False))
-    if not isinstance(raw_astra, bool):
-        raise Problem("GPT-6.3 Astra 直接从视频生成笔记配置格式错误")
     raw_schedule = fields.get("weeklySchedule", previous.get("weeklySchedule", []))
     try:
         weekly_schedule = normalize_weekly_schedule(raw_schedule)
@@ -178,7 +175,7 @@ def configure(previous, fields):
         apiKey=key,
         model=model.strip(),
         vision=fields.get("vision") is True,
-        astraDirectVideo=raw_astra,
+        astraDirectVideo=False,
         browserUrl=entry_url(fields.get("browserUrl", previous.get("browserUrl"))),
         noteTemplate=template.strip(),
         noteRequirements=requirements.strip(),

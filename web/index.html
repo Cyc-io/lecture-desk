@@ -151,9 +151,9 @@
               <span>任务中心</span>
               <span class="nav-badge" id="navTaskBadge" hidden></span>
             </button>
-            <button class="nav-item" data-view="evaluation">
-              <svg class="icon"><use href="#ic-check"/></svg>
-              <span>自动评教</span>
+            <button class="nav-item" data-view="videos">
+              <svg class="icon"><use href="#ic-video"/></svg>
+              <span>视频库</span>
             </button>
 
             <button class="nav-item" data-view="settings">
@@ -170,7 +170,6 @@
           <kbd>Ctrl K</kbd>
         </div>
         <div class="topbar-right">
-          <button class="pill-btn live-pill" id="topLivePill" hidden></button>
           <div id="profileSwitcher">
             <button class="pill-btn" id="topKeyPill" aria-expanded="false" aria-controls="profileMenu">
               <span class="profile-dot"></span><span id="topKeyText">检测中</span><svg class="icon" aria-hidden="true"><use href="#ic-down"/></svg>
@@ -223,7 +222,6 @@
       <main class="view-container" id="workspace" tabindex="-1">
         <h1 class="sr-only" id="pageHeading">工作台</h1>
         <!-- Global Recovery Banner (real unfinished sessions only) -->
-        <div id="liveVoiceWarning" class="notice-yellow" role="status" hidden></div>
         <div class="recovery-banner" id="globalRecoveryBanner" hidden></div>
 
         <!-- VIEW 1: DASHBOARD -->
@@ -250,45 +248,40 @@
             </div>
             <!-- Streamlined Offline Processing Composer (Default View) -->
             <div class="panel mt-16" id="offlineComposerPanel">
-              <div class="panel-head">
-                <div class="inline-gap">
-                  <h2 id="offComposerTitle">微信小程序课程回放</h2>
+              <div class="panel-head submit-course">
+                <div class="flex-1">
+                  <h2 id="offComposerTitle">云课堂回放</h2>
+                  <p class="hint-text" id="offPrivacyNote">默认本机解码与转写。</p>
                 </div>
+                <button type="button" class="btn-primary" id="offStartBtn" aria-describedby="offPrivacyNote">
+                  <span>开始处理课程</span><svg class="icon" aria-hidden="true"><use href="#ic-next"/></svg>
+                </button>
               </div>
 
-              <!-- Mini Program Direct Course & Video Picker (default in cloud_offline) -->
-              <div class="mt-12" id="offWxSourcePanel">
-                <div class="inline-bar wrap-bar">
-                  <span class="badge-pill" id="offWxAuthBadge">未登录</span>
-                  <button class="btn-primary btn-sm" type="button" id="offWxLoginBtn">微信打开即登录</button>
-                  <button class="btn-secondary btn-sm" type="button" id="offWxStopLoginBtn" hidden>取消等待</button>
-                  <button class="btn-secondary btn-sm" type="button" id="offWxRefreshCoursesBtn">同步我的课程</button>
-                  <button class="btn-ghost btn-sm" type="button" id="offWxLoadCaptureBtn">从抓包记录载入</button>
+              <div id="cloudReplayEntry">
+                <p class="panel-desc">登录后在拾课选课。同步目录和加载回放时，请保持学校窗口展开，可以将它放在拾课窗口后面。</p>
+                <div class="inline-gap mt-12" style="flex-wrap:wrap">
+                  <button type="button" class="btn-primary" id="openCloudReplay">登录并同步课程</button>
+                  <button type="button" class="btn-ghost btn-sm" id="openCampusSso">备用统一认证入口</button>
+                  <button class="btn-ghost btn-sm" id="openVideos">查看已下载视频</button>
                 </div>
-                <p class="hint-text mt-6" id="offWxStatusLine">点击「微信打开即登录」后，在 PC 微信打开学校小程序即可自动获取全部已选课程与回放列表。</p>
-                <div class="form-grid mt-8" id="offWxCourseSelectors">
-                  <div class="field">
-                    <label for="offWxTerm">学期</label>
-                    <select id="offWxTerm"><option value="">登录后自动获取学期</option></select>
+                <div class="inline-bar wrap-bar mt-12" id="cloudPlayerControls" hidden>
+                  <select id="offCloudTab" class="flex-1" aria-label="云课堂标签页"><option value="">等待打开云课堂</option></select>
+                  <button class="btn-secondary btn-sm" id="offDetectTracksBtn">检测单节 MP4</button>
+                </div>
+                <p class="hint-text mt-6" role="status" id="offPortalHint" hidden></p>
+                <p class="hint-text mt-6" role="status" id="offTrackSummary">仅处理有权下载的 MP4。</p>
+                <div id="offCloudCatalogBox" class="mt-12" hidden>
+                  <div class="inline-bar wrap-bar">
+                    <span id="offCatalogSemester" class="hint-inline"></span>
+                    <select id="offCatalogCourse" class="flex-1" aria-label="目录中的课程"></select>
+                    <button class="btn-ghost btn-sm" id="offCatalogAllBtn">全选（最多 20 节）</button>
+                    <button class="btn-ghost btn-sm" id="offCatalogClearBtn">清空</button>
                   </div>
-                  <div class="field">
-                    <label for="offWxCourse">选择课程</label>
-                    <select id="offWxCourse"><option value="">请先同步课程列表</option></select>
-                  </div>
+                  <div class="catalog-lesson-list mt-8" id="offCatalogLessons"></div>
+                  <p class="hint-text" id="offCatalogCount"></p>
                 </div>
-                <div class="inline-bar mt-10 wrap-bar" id="offWxVideoToolbar">
-                  <span class="hint-inline flex-1" id="offWxVideoCount">选择课程后将列出本学期所有课节回放</span>
-                  <select id="offWxCameraMode" class="input-sm" aria-label="回放机位选择">
-                    <option value="auto" selected>机位：自动（教师声音 + 课件PPT）</option>
-                    <option value="teacher">机位：仅教师画面</option>
-                    <option value="vga">机位：课件 PPT 画面（教师声音）</option>
-                    <option value="student">机位：学生画面</option>
-                  </select>
-                  <button type="button" class="btn-ghost btn-sm" id="offWxSelectAllBtn">全选 / 反选</button>
-                </div>
-                <div id="offWxVideoList" class="eval-task-list wx-video-list mt-8">
-                  <p class="muted-empty">暂无回放列表。请先登录并选择上方课程。</p>
-                </div>
+                <label class="checkbox-label mt-12"><input type="checkbox" id="cloudSaveOnly">仅下载 MP4，不转写、不生成笔记</label>
               </div>
 
               <!-- Local Audio/Video Picker & Drag-and-Drop (shown in local_mp4 entry) -->
@@ -331,8 +324,8 @@
                   <div class="field">
                   <label for="offMode">处理模式</label>
                   <select id="offMode">
-                    <option value="fast_text" selected>文字笔记（音频优先）</option>
-                    <option value="full_multimedia">图文笔记（含 PPT 和 OCR）</option>
+                    <option value="fast_text">文字笔记（跳过 PPT 和 OCR）</option>
+                    <option value="full_multimedia" selected>图文笔记（含 PPT 和 OCR）</option>
                     <option value="assets_only">只保存素材（不调用模型）</option>
                   </select>
                 </div>
@@ -372,7 +365,7 @@
 
               <!-- Collapsible Advanced Options -->
               <details class="adv-details mt-12" id="offAdvancedDetails">
-                <summary>机位、时间段与采样</summary>
+                <summary>机位与采样</summary>
                 <div class="form-grid mt-12">
                   <div class="field">
                     <label for="offAudioSource">音频来源</label>
@@ -394,10 +387,6 @@
                     <label for="offSlideOffset">多机位时间偏移（秒）</label>
                     <input id="offSlideOffset" type="number" step="0.5" value="0" placeholder="0">
                   </div>
-                  <div class="field span-2">
-                    <label for="offTimeRanges">自定义处理时间段（留空为整节课，多段用逗号分隔）</label>
-                    <input id="offTimeRanges" placeholder="例如：00:10:00 - 00:35:00 或 00:05:00-00:20:00, 00:30:00-00:45:00">
-                  </div>
                   <div class="field">
                     <label for="offSlideInterval">PPT 基础采样间隔（秒）</label>
                     <input id="offSlideInterval" type="number" min="1" max="30" step="0.5" value="3">
@@ -417,17 +406,8 @@
 
               </details>
 
-              <!-- Optional GPT-6.3 Astra Direct Video Toggle (shown only when enabled in API Settings & local media) -->
-              <div class="inline-bar mt-12" id="offAstraVideoRow" hidden>
-                <label class="checkbox-label compact"><input type="checkbox" id="offUseAstraVideo"> GPT-6.3 Astra 直传完整视频 · 每次需确认</label>
-              </div>
+              <!-- Optional Direct Video Toggle (shown only when enabled in API Settings & local media) -->
 
-              <div class="inline-bar submit-course">
-                <p class="hint-text flex-1" id="offPrivacyNote">默认本机解码与 SenseVoice 离线转写；仅在非“仅保存素材”模式下向已确认模型发送整理文本。</p>
-                <button class="btn-primary" id="offStartBtn">
-                  <span>开始处理课程</span><svg class="icon" aria-hidden="true"><use href="#ic-next"/></svg>
-                </button>
-              </div>
             </div>
 
           </div>
@@ -439,7 +419,7 @@
               <button class="btn-ghost btn-sm" id="dashViewAllLib">查看全部<svg class="icon" aria-hidden="true"><use href="#ic-next"/></svg></button>
             </div>
             <div class="recent-list" id="dashRecentList">
-              <p class="muted-empty">暂无录制或导入记录。</p>
+              <p class="muted-empty">暂无导入记录。</p>
             </div>
           </div>
         </section>
@@ -482,6 +462,7 @@
               </div>
               <div class="inline-gap">
                 <span class="hint-inline" id="offlineQueueSummary">当前无离线解析任务</span>
+                <button type="button" class="btn-secondary btn-sm" id="taskVideos">视频库</button>
                 <button type="button" class="btn-ghost btn-sm" id="clearCompletedTasksBtn" hidden>一键清除已完成</button>
               </div>
             </div>
@@ -490,110 +471,9 @@
             </div>
           </div>
 
-          <!-- Audio Isolation & Mode Strip -->
-          <div class="panel mode-strip mt-16">
-            <div class="mode-strip-info">
-              <div class="inline-gap">
-                <strong>音频采集模式</strong>
-                <span class="badge" id="taskModeBadge">单课稳定模式</span>
-              </div>
-              <p class="panel-desc" id="taskModeDesc">默认使用 Windows WASAPI 系统环回进行单课录制；系统环回会收录默认播放设备的全部声音，且不支持多课同时开启。</p>
-            </div>
-            <div class="mode-strip-ctrl">
-              <label class="switch-label">
-                <input type="checkbox" id="toggleExperimentalMulti">
-                <span>启用实验性多课独立音轨并行（最多 3 路）</span>
-              </label>
-              <small class="warn-caption" id="experimentalWarnText" hidden>
-                实验功能（captureStream）：仅通过本地合成双标签页验证，未经真实云课堂验证。独立音轨不可用时将直接失败并提示切回单课模式，绝不静默退回系统混音。
-              </small>
-            </div>
-          </div>
-
-          <!-- New Recording / Capture Task Composer -->
           <div class="panel mt-16">
-            <div class="tab-bar" id="taskComposerTabs">
-              <button class="tab-btn active" data-subtab="browser">浏览器录播挂课</button>
-              <button class="tab-btn" data-subtab="screen">手动窗口 / 框选录屏</button>
-              <button class="tab-btn" data-subtab="import">MP4 / 直链导入</button>
-            </div>
-
-            <!-- Browser capture subpanel -->
-            <div class="subpanel active" id="subtab-browser">
-              <div class="form-grid mt-12">
-                <div class="field span-2">
-                  <label for="taskCourse">课程名称</label>
-                  <input id="taskCourse" maxlength="100" placeholder="课程名称（切换标签页自动同步）">
-                  <label for="taskTemplate">笔记模板</label>
-                  <select id="taskTemplate"></select>
-                  <small id="taskMatch" class="hint-text"></small>
-                </div>
-                <div class="field">
-                  <label for="taskPreset">学科预设</label>
-                  <select id="taskPreset"></select>
-                </div>
-                <div class="field">
-                  <label for="taskSpeed">目标倍速</label>
-                  <select id="taskSpeed">
-                    <option value="0">跟随播放器</option>
-                    <option value="2" selected>目标 2×</option>
-                    <option value="1.5">目标 1.5×</option>
-                    <option value="1">目标 1×</option>
-                  </select>
-                </div>
-              </div>
-              <div class="inline-bar mt-12">
-                <button class="btn-secondary" id="taskBrowserOpen">
-                  <svg class="icon"><use href="#ic-browser"/></svg>
-                  <span>打开专用浏览器</span>
-                </button>
-                <button class="icon-btn" id="taskRefreshTabs" title="刷新标签页">
-                  <svg class="icon"><use href="#ic-refresh"/></svg>
-                </button>
-                <select id="taskBrowserTab" class="flex-1" aria-label="课程播放页">
-                  <option value="">等待选择录播课标签页…</option>
-                </select>
-                <button class="btn-secondary" id="taskProbeBtn" disabled>探测播放器</button>
-                <button class="btn-primary" id="taskBrowserStart" disabled>开始录制</button>
-              </div>
-              <div class="check-row mt-12">
-                <label class="checkbox-label">
-                  <input id="taskAutoGen" type="checkbox" checked>
-                  <span>播完自动生成笔记</span>
-                </label>
-              </div>
-              <div class="probe-result" id="taskProbeResult" hidden></div>
-              <p class="hint-text" id="taskPortalHint" hidden></p>
-              <p class="hint-text" id="taskPrivacyHint"></p>
-            </div>
-
-            <!-- Screen / Window capture subpanel -->
-            <div class="subpanel" id="subtab-screen">
-              <div class="form-grid mt-12">
-                <div class="field span-2">
-                  <label for="screenCourse">课程名称</label>
-                  <input id="screenCourse" maxlength="100" placeholder="例如：高等数学 第 5 讲">
-                </div>
-                <div class="field">
-                  <label for="screenPreset">学科预设</label>
-                  <select id="screenPreset"></select>
-                </div>
-                <div class="field">
-                  <label>当前选区</label>
-                  <div class="static-field" id="screenRegionLabel">未选择窗口或区域</div>
-                </div>
-              </div>
-              <div class="inline-bar mt-12">
-                <select id="windowPick" class="flex-1" aria-label="选择桌面窗口"></select>
-                <button class="btn-secondary" id="refreshWinBtn">刷新窗口</button>
-                <button class="btn-secondary" id="pickRegionBtn">自由框选区域</button>
-                <button class="btn-primary" id="startScreenBtn" disabled>开始单课录屏</button>
-              </div>
-              <p class="hint-text">手动窗口录制固定截取所选屏幕矩形，录制期间请勿移动或遮挡目标窗口。</p>
-            </div>
-
-            <!-- Video import subpanel -->
-            <div class="subpanel" id="subtab-import">
+            <h2>导入视频</h2>
+            <div id="subtab-import">
               <div class="form-grid mt-12">
                 <div class="field span-2">
                   <label for="importCourse">课程名称</label>
@@ -617,20 +497,6 @@
             </div>
           </div>
 
-          <!-- Live Recording Tasks -->
-          <div class="panel mt-16">
-            <div class="panel-head">
-              <div>
-                <h2>活跃录制任务</h2>
-                <p class="panel-desc">实时监控音画健康、实际倍速、双时间轴与磁盘写入状态。</p>
-              </div>
-              <span class="hint-inline" id="taskActiveSummary">当前无活跃录制</span>
-            </div>
-            <div id="activeRecordingList" class="task-list">
-              <p class="muted-empty">暂无正在进行的录制任务。</p>
-            </div>
-          </div>
-
           <!-- AI Generation Queue & Progress -->
           <div class="panel mt-16">
             <div class="panel-head">
@@ -649,8 +515,8 @@
           <div class="panel mt-16" id="taskRecoveryPanel" hidden>
             <div class="panel-head">
               <div>
-                <h2>未完成录制恢复</h2>
-                <p class="panel-desc">检测到异常退出或中断的录制断点，可继续录课、直接保留素材生成笔记或放弃恢复（不删除素材）。</p>
+                <h2>历史素材恢复</h2>
+                <p class="panel-desc">可用旧版留下的素材生成笔记，放弃恢复不会删除素材。</p>
               </div>
             </div>
             <div id="taskRecoveryList" class="task-list"></div>
@@ -671,7 +537,7 @@
             <div class="library-toolbar">
               <div class="search-box flex-1">
                 <svg class="icon search-ic"><use href="#ic-search"/></svg>
-                <input id="libSearchInput" type="search" placeholder="搜索课程资料" aria-label="全文搜索">
+                <input id="libSearchInput" type="search" placeholder="输入关键词，搜索全部来源" aria-label="搜索全部来源">
                 <button class="btn-primary btn-sm" id="libSearchBtn">搜索</button>
                 <button class="btn-ghost btn-sm" id="libClearSearchBtn" hidden>清除</button>
               </div>
@@ -680,12 +546,13 @@
 
             <div class="filter-row mt-12">
               <div class="chip-group" id="libFieldChips" role="group" aria-label="搜索字段范围">
+                <span class="hint-inline">搜索范围</span>
                 <button class="chip active" data-field="">全部来源</button>
                 <button class="chip" data-field="note">笔记</button>
                 <button class="chip" data-field="transcript">逐字稿</button>
-                <button class="chip" data-field="ocr">课件 / OCR</button>
-                <button class="chip" data-field="course">课程</button>
-                <button class="chip" data-field="teacher">教师</button>
+                <button class="chip" data-field="ocr">课件文字</button>
+                <button class="chip" data-field="course">课程名</button>
+                <button class="chip" data-field="teacher">教师姓名</button>
                 <button class="chip" data-field="tag">标签</button>
               </div>
               <div class="filter-inputs" id="libraryFilters" hidden>
@@ -897,6 +764,7 @@
                     <span class="hint-inline">视频画面整理版 · 可筛选导出 PDF</span>
                     <button type="button" class="btn-secondary btn-xs ml-auto" id="readerOpenSlideDeckBtn">提取课件</button>
                   </div>
+                  <button type="button" class="btn-secondary btn-sm" id="readerPptx">导出 PPTX（图片版）</button>
                   <div id="readerSlidesList" class="slides-grid"></div>
                 </div>
                 <div class="inspector-pane" id="ipane-emphasis">
@@ -1085,6 +953,7 @@
                   <label class="checkbox-label mt-8"><input type="checkbox" id="expSlidesAutoCrop"> 自动识别与裁剪 PPT 区域（关闭时默认整帧去重，防误裁公式）</label>
                   <div class="inline-gap mt-12" style="flex-wrap:wrap">
                     <button type="button" class="btn-secondary btn-sm" id="expSlidesPreviewBtn">预览与筛选页面</button>
+                    <button type="button" class="btn-primary btn-sm" id="expPptx">导出 PPTX（图片版）</button>
                     <button type="button" class="btn-primary btn-sm" id="expSlidesOnlyBtn">导出纯课件 PDF</button>
                     <button type="button" class="btn-secondary btn-sm" id="expSlidesWithNotesBtn">导出课件 + 课堂讲解 PDF</button>
                   </div>
@@ -1107,97 +976,27 @@
           </div>
         </section>
 
-        <!-- VIEW 6B: TERMINAL & IN-CLASS TEACHING EVALUATION -->
-        <section class="view" id="view-evaluation" data-title="自动评教">
-          <h2 class="view-title">自动评教（期末 + 随堂）</h2>
-
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>1. 微信登录</h2>
-                <p class="panel-desc">点击下方按钮后，在 PC 微信打开一次学校小程序即可自动登录并同步待评课程（期末与随堂共用登录态）。</p>
-              </div>
-              <span class="badge" id="evalAuthBadge">未登录</span>
+        <section class="view" id="view-videos" data-title="视频库">
+          <div class="panel-head">
+            <div>
+              <h2 class="view-title">视频库</h2>
+              <p class="panel-desc" id="videoSummary" role="status">正在查找已下载的 MP4…</p>
             </div>
-
-            <div class="inline-gap mt-12" style="flex-wrap:wrap">
-              <button type="button" class="btn-primary" id="evalWechatStartBtn">微信打开即登录</button>
-              <button type="button" class="btn-ghost" id="evalWechatStopBtn" hidden>取消等待</button>
-            </div>
-
-            <div class="info-callout mt-12" id="evalStatusBox">尚未登录。点击「微信打开即登录」并在 PC 微信打开学校小程序即可开始。</div>
-          </div>
-
-          <div class="panel mt-16">
-            <div class="panel-head">
-              <div>
-                <h2>2. 期末自动评教</h2>
-                <p class="panel-desc">支持按课程勾选，默认给予 100 分并自动附带 20 字以上正面评语；也可切换为 97 分档。</p>
-              </div>
-              <div class="inline-gap">
-                <button type="button" class="btn-secondary btn-sm" id="evalFetchBtn">刷新待评列表</button>
-                <button type="button" class="btn-ghost btn-sm" id="evalSelectAllBtn">全选 / 取消</button>
-              </div>
-            </div>
-
-            <div class="inline-bar mt-12" style="flex-wrap:wrap">
-              <select id="evalModeSelect" aria-label="默认打分档位">
-                <option value="full" selected>默认 100 分（附 20+ 字评语）</option>
-                <option value="mid">97 分档（90~97 免强制评语）</option>
-              </select>
-              <input id="evalCommentInput" class="flex-1" maxlength="300" value="教师备课充分，重点突出，讲解清晰耐心，课堂氛围良好，收获非常大！" placeholder="评语内容（>=98 或 <90 分时至少 20 字）" aria-label="评教评语">
-              <button type="button" class="btn-primary" id="evalSubmitBtn" disabled>一键提交选中评教</button>
-            </div>
-
-            <div id="evalTaskList" class="eval-task-list mt-12">
-              <p class="muted-empty">完成微信登录后，这里会自动列出待评教课程。</p>
+            <div class="inline-gap">
+              <button type="button" class="btn-secondary" id="videoFolder">打开下载目录</button>
+              <button type="button" class="icon-btn" id="refreshVideos" aria-label="刷新视频库" title="刷新视频库"><svg class="icon"><use href="#ic-refresh"/></svg></button>
             </div>
           </div>
-
           <div class="panel mt-16">
-            <div class="panel-head">
-              <div>
-                <h2>3. 随堂自动评教</h2>
-                <p class="panel-desc">支持直接拉取当前开放中的随堂评教，或输入老师课堂发布的动态码自动完成星级评价。</p>
-              </div>
-              <div class="inline-gap">
-                <button type="button" class="btn-secondary btn-sm" id="inclassFetchBtn">刷新随堂列表</button>
-                <button type="button" class="btn-ghost btn-sm" id="inclassSelectAllBtn">全选 / 取消</button>
-              </div>
-            </div>
-
-            <div class="inline-bar mt-12" style="flex-wrap:wrap">
-              <select id="inclassStarsSelect" aria-label="随堂评教星级">
-                <option value="5" selected>默认 5 星满分</option>
-                <option value="4">4 星良好</option>
+            <div class="inline-bar video-tools">
+              <input type="search" id="videoSearch" class="flex-1" aria-label="搜索视频" placeholder="搜索课程、课次或文件名">
+              <select id="videoSort" aria-label="视频排序">
+                <option value="recent">最新下载</option>
+                <option value="course">课程名称</option>
+                <option value="size">文件从大到小</option>
               </select>
-              <label class="checkbox-label compact"><input type="checkbox" id="inclassGoodTagsCheck" checked> 附带好评标签</label>
-              <input id="inclassCommentInput" class="flex-1" maxlength="300" placeholder="随堂评语（选填）" aria-label="随堂评语">
-              <button type="button" class="btn-primary" id="inclassSubmitBtn" disabled>一键提交随堂评教</button>
             </div>
-
-            <div class="inline-bar mt-12" style="flex-wrap:wrap">
-              <input id="inclassDynamicCodeInput" maxlength="32" placeholder="输入课堂随堂评教动态码（如有）" aria-label="随堂评教动态码" style="max-width:260px">
-              <button type="button" class="btn-secondary" id="inclassCodeSubmitBtn">动态码自动评教</button>
-            </div>
-
-            <div class="inline-bar mt-12" style="flex-wrap:wrap">
-              <select id="inclassAutoIntervalSelect" aria-label="自动检查间隔">
-                <option value="30">每 30 秒检查</option>
-                <option value="60" selected>每 1 分钟检查</option>
-                <option value="180">每 3 分钟检查</option>
-                <option value="300">每 5 分钟检查</option>
-              </select>
-              <button type="button" class="btn-secondary" id="inclassAutoStartBtn">开启定时自动评教</button>
-              <button type="button" class="btn-ghost" id="inclassAutoStopBtn" hidden>停止监控</button>
-              <span class="badge" id="inclassAutoBadge">未开启</span>
-            </div>
-
-            <div class="info-callout mt-12" id="inclassStatusBox" hidden></div>
-            <div id="inclassAutoLogs" class="eval-auto-logs mt-8" hidden></div>
-            <div id="inclassTaskList" class="eval-task-list mt-12">
-              <p class="muted-empty">点击「刷新随堂列表」查看当前开放中的随堂评教，或直接输入课堂动态码提交。</p>
-            </div>
+            <div id="videoList" class="mt-12"></div>
           </div>
         </section>
 
@@ -1269,15 +1068,6 @@
                       <summary>图片与视频发送权限</summary>
                       <label class="checkbox-label"><input type="checkbox" id="setVision" name="vision"> 开启视觉识图（发送最多 8 张压缩 PPT 关键帧）</label>
 
-                      <div class="inline-bar mt-12">
-                        <label class="checkbox-label"><input type="checkbox" id="setAstraDirectVideo" name="astraDirectVideo"> 允许 GPT-6.3 Astra 直传视频 · 每次需确认</label>
-                      </div>
-                      <details class="adv-details mt-8" id="setAstraDirectVideoDetails">
-                        <summary>上传范围与费用说明</summary>
-                        <div class="info-callout mt-8" id="setAstraDirectVideoNote">
-                        开启后，可在生成笔记或本地视频解析时逐任务确认，通过 OpenAI 官方 Files + Responses（<code>video_read</code>）接口直接分析已授权本地 MP4/WebM 视频（画面与音频，单文件 ≤ 512 MB），生成带原始时间轴引用的笔记；完成后尝试自动删除云端临时文件。需配合模型 <code>gpt-6.3-astra</code> 及支持该接口的 API 地址使用；不会用逐字稿或抽帧冒充，也不会自动切换服务商。按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M tokens、输出 $40 / 1M tokens；实际费用以所配置服务商账单为准）。原有本地 ASR、OCR、逐字稿导出与无 Key 离线流程不变。
-                        </div>
-                      </details>
 
                     </details>
                     <details class="adv-details mt-12" id="generationDefaults">
@@ -1305,7 +1095,7 @@
 
                     <details class="adv-details mt-12" id="weeklyScheduleDetails">
                       <summary>每周课表按节次自动匹配课程名（可选）</summary>
-                      <p class="hint-text mt-8">配置本学期每周固定课程后，导入含日期时间/节次的本地视频或录制时会自动填入课程名、周次节次与对应模板。</p>
+                      <p class="hint-text mt-8">配置本学期每周固定课程后，导入含日期时间/节次的本地视频时会自动填入课程名、周次节次与对应模板。</p>
                       <div id="scheduleList" class="mt-8"></div>
                       <div class="form-grid mt-12">
                         <div class="field">
@@ -1519,7 +1309,7 @@
                     <div class="pref-row">
                       <div>
                         <strong>桌面与网页通知提醒</strong>
-                        <p class="panel-desc">录制完成、健康告警与笔记生成完成时发送 Windows Toast（不可用时自动在网页提醒）。</p>
+                        <p class="panel-desc">笔记生成完成时发送 Windows Toast（不可用时自动在网页提醒）。</p>
                       </div>
                       <label class="switch-label"><input type="checkbox" id="prefNotifications"><span>开启通知</span></label>
                     </div>
@@ -1659,14 +1449,6 @@
           </div>
         </div>
         <label class="checkbox-label mt-12"><input type="checkbox" id="genForceRefresh"> 忽略本地摘要缓存，重新请求模型</label>
-        <div class="subcard mt-12" id="genAstraVideoBox" hidden>
-          <label class="checkbox-label"><input type="checkbox" id="genUseAstraVideo"> 使用 GPT-6.3 Astra 直接从本地视频生成笔记（画面与音频）</label>
-          <p class="hint-text mt-8" id="genAstraVideoMeta"></p>
-          <label class="checkbox-label mt-8" id="genAstraConfirmRow" hidden>
-            <input type="checkbox" id="genAstraUploadConfirm">
-            我确认授权本次任务将上述本地视频上传至当前配置的 API 地址进行分析并承担相应费用
-          </label>
-        </div>
         <div class="privacy-box mt-12" id="genPrivacyBox"></div>
       </div>
       <div class="modal-foot">
@@ -1787,7 +1569,6 @@
         <h4>一切就绪，开始你的第一堂课</h4>
         <ul class="checklist mt-12">
           <li>在工作台打开专用浏览器并登录学校课程平台，或导入本地 MP4。</li>
-          <li>录制期间按 <kbd>F9</kbd> 随时打点，系统每 15 秒保存防崩溃断点。</li>
           <li>课后可按药学、数理、康奈尔、考前速记等模板生成带来源引用的笔记，并一键导出 Obsidian / Word / PDF。</li>
         </ul>
       </div>
@@ -1815,6 +1596,14 @@
   </dialog>
 
   <!-- MODAL 6: Slide Lightbox -->
+  <dialog id="modalVideo" class="modal modal-lg" aria-labelledby="videoTitle">
+    <div class="modal-head">
+      <h3 id="videoTitle">播放视频</h3>
+      <button type="button" class="icon-btn" data-close-modal="modalVideo" aria-label="关闭播放器"><svg class="icon"><use href="#ic-close"/></svg></button>
+    </div>
+    <video controls playsinline id="videoPlayer" preload="none"></video>
+    <p id="videoPlaybackError" class="modal-body" hidden>无法播放该文件。请刷新视频库，或在文件夹中使用本机播放器打开。</p>
+  </dialog>
   <dialog id="modalLightbox" class="modal modal-lightbox">
     <div class="modal-head">
       <strong id="lightboxCaption">PPT 关键帧</strong>

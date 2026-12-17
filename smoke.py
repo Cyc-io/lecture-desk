@@ -130,11 +130,11 @@ class Smoke(unittest.TestCase):
         settings = dict(baseURL=url, apiKey="dummy-secret", model="summary", vision=False)
         self.assertTrue(api("settings", **settings)["settings"]["hasKey"])
         self.assertEqual(client.post("/api/settings", json={**settings, "baseURL": "file:///tmp"}).status_code, 400)
-        with patch("replay_companion.__main__.sys") as platform:
-            platform.platform = "win32"
-            self.assertTrue(api("start", course="Demo", region=[0, 0, 320, 180], preset="math")["recording"])
-        self.assertEqual(len(api("bookmark")["session"]["bookmarks"]), 1)
-        self.assertFalse(api("stop")["recording"])
+        for removed in ("start", "browser-start", "select", "windows", "bookmark", "stop"):
+            self.assertEqual(client.post("/api/" + removed, json={}).status_code, 400)
+        engine.start("Demo", [0, 0, 320, 180], "math")
+        engine.bookmark()
+        engine.stop()
         ref = dict(course="Demo", sessionId=api("courses")[0]["sessionId"])
         note = api("generate", **ref, baseURL=url, model="summary", vision=settings["vision"])
         self.assertIn("# Result\n\n$x^2$", note["report"])
@@ -219,11 +219,11 @@ class Smoke(unittest.TestCase):
         from replay_companion.browser import BrowserManager
         browser = BrowserManager(Path("unused"))
         page = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/"
-        with patch.object(browser, "_alive", return_value=True), patch("replay_companion.browser.httpx.get") as get:
+        with patch.object(browser, "_alive", return_value=True), patch.object(browser, "_pages") as pages:
             for route, state in [("loadingPage.htm?ticket=private", "loading"), ("home.htm", "home"),
                                  ("replay.htm", None)]:
-                get.return_value.json.return_value = [dict(type="page", title="云课堂", url=page + route,
-                                                          id="1", webSocketDebuggerUrl="ws://127.0.0.1:123")]
+                pages.return_value = [dict(type="page", title="云课堂", url=page + route,
+                                           id="1", webSocketDebuggerUrl="ws://127.0.0.1:123")]
                 result = browser.tabs()
                 self.assertEqual(result["portal"], state)
                 self.assertEqual(len(result["tabs"]), int(state is None))
@@ -824,14 +824,13 @@ with patch("replay_companion.engine.Capture", FakeCapture):
         self.assertFalse(api("notifications", enabled=False)["notificationsEnabled"])
         self.assertFalse(read(root / "preferences.json")["notificationsEnabled"])
         api("notifications", enabled=True)
-        with patch("replay_companion.__main__.sys") as platform:
-            platform.platform = "win32"
-            live = api("recovery-continue-screen", sessionId=sid, region=[0, 0, 320, 180])
+        api("recovery-continue-screen", 400, sessionId=sid, region=[0, 0, 320, 180])
+        live = engine.resume_screen(sid, [0, 0, 320, 180])
         self.assertFalse(live["recoveries"])
         self.assertGreaterEqual(live["elapsed"], 7)
         api("recovery-abandon", 400, sessionId=sid)
         api("storage-clear", 400, token="invalid")
-        stopped = api("stop")
+        stopped = engine.stop()
         self.assertEqual(stopped["session"]["bookmarks"], [2])
         events = api("status")["notificationEvents"]
         self.assertEqual(events[-1]["title"], "录制完成")

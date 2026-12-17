@@ -15,11 +15,14 @@ const PROVIDER_TEMPLATES = {
 }
 
 const PORTAL_MESSAGES = {
-  loading: '正在登录云课堂。若回调页停留超过 60 秒，将在原标签页尝试打开学生首页一次。',
+  login: '请在学校统一认证窗口完成登录。密码和验证码只在 id.cpu.edu.cn 输入。',
+  loading: '正在等待云课堂返回。停留超过 15 秒后，将在原标签页尝试打开学生首页一次。',
   recovering: '正在原窗口重新打开学生首页，请等待学校完成跳转。',
-  stalled: '已尝试恢复一次。若仍卡住，请关闭卡住的标签页后重新打开云课堂。',
-  home: '请在云课堂首页点击“课堂实录”，并点开具体视频播放页面后再开始处理。',
-  library: '当前停留在课程列表页，必须点进具体视频播放页面后才能解析或录制视频。',
+  stalled: '云课堂回调仍未完成。请重新登录，或点击「备用统一认证入口」重新进入。',
+  mistake: '学校未能完成认证回调，请重新登录或从云课堂首页进入。',
+  unreachable: '学校页面连接失败。请确认已连接校园网或学校 VPN，检查代理分流后重试。',
+  home: '已进入学生首页，可以同步课程。',
+  library: '已进入课堂实录。可在拾课选课，单节检测请先打开播放页。',
 }
 
 const NOTE_STATUS_LABELS = {
@@ -70,16 +73,13 @@ const state = {
   editorOriginal: '',
   selectedVersion: null,
   pendingConflict: null,
-  windowMap: new Map(),
   tabMap: new Map(),
   selectedTab: '',
   userPickedTab: false,
-  region: null,
   importing: false,
   notifCursor: 0,
   notifications: [],
   lastStatusError: null,
-  wasRecording: false,
   wasGenerating: false,
   pollTick: 0,
   onbStep: 1,
@@ -89,11 +89,13 @@ const state = {
   metaTargetSid: null,
   genTarget: null,
   dashEntry: 'cloud_offline',
-  wxTerms: [],
-  wxCourses: [],
-  wxVideos: [],
-  wxSelectedVideoIds: new Set(),
-  wxLoading: false,
+  downloadedVideos: [],
+  videoRequest: 0,
+  cloudCatalog: null,
+  selectedCatalogIndexes: new Set(),
+  catalogBusy: false,
+  campusSyncUntil: 0,
+  campusOpening: false,
   offlineTracks: [],
   offlineRecommendation: null,
   offlineLocalFiles: [],
@@ -334,8 +336,7 @@ function navigate(view, readerOptions = {}) {
   $('workspace').focus({preventScroll: true})
 
   if (view === 'library') refreshLibrary().catch(err => toast(err, 'error'))
-  if (view === 'tasks') refreshWindows().catch(() => {})
-  if (view === 'evaluation') refreshEvalState().catch(() => {})
+  if (view === 'videos') refreshVideos()
   if (view === 'settings') renderSettingsView()
   if (view === 'reader' && state.currentSession) renderReader(readerOptions)
   if (view === 'editor' && state.currentSession) {
@@ -374,30 +375,7 @@ function destinationPayload(cfg = state.config) {
     baseURL: cfg.baseURL,
     model: cfg.model,
     vision: Boolean(cfg.vision),
-    astraDirectVideo: Boolean(cfg.astraDirectVideo),
   }
-}
-
-function updatePrivacyHints() {
-  if (!state.config) return
-  const ks = state.keyStatus || {}
-  const defaultUrl = PROVIDER_TEMPLATES['阿里百炼 · 北京']
-  const material = state.config.vision ? '逐字稿、打点、课件文字和 PPT 关键帧' : '逐字稿、打点和课件文字'
-  const buildMsg = autoChecked => {
-    if (state.config.offlineOnly) return '仅本地离线 · 不调用模型，录音和逐字稿保存在本机。'
-    if (ks.needsMigration && !ks.protected) {
-      return '检测到旧版明文密钥，请前往“设置与诊断”一键迁移至 Windows DPAPI 保护存储后再调用模型。'
-    }
-    if (!state.config.hasKey && state.config.baseURL === defaultUrl && autoChecked) {
-      return '尚未配置 API Key。播完将保留本地录音与逐字稿，生成笔记前请先完成模型设置。'
-    }
-    return autoChecked
-      ? `播完将把${material}发送至 ${state.config.baseURL}（${state.config.model}），音频始终留在本机。`
-      : '播完自动停录，所有素材仅保存在本机。'
-  }
-  const autoGen = $('taskAutoGen')?.checked ?? $('dashAutoGen')?.checked ?? true
-  if ($('dashPrivacyHint')) $('dashPrivacyHint').textContent = buildMsg(autoGen)
-  if ($('taskPrivacyHint')) $('taskPrivacyHint').textContent = buildMsg(autoGen)
 }
 
 function profileById(id) {
@@ -419,7 +397,6 @@ async function changeProfile(profileId, remove = false) {
   try {
     const result = await api(remove ? 'profile-delete' : 'profile-switch',
       profileId ? {profileId} : {offlineOnly: true})
-    $('offUseAstraVideo').checked = false
     applyInitPayload(result)
     renderSettingsView()
     showProfiles(false)
@@ -465,9 +442,8 @@ function editProfile(p, copy = false) {
   $('setBaseUrl').value = p?.baseURL || ''
   $('setProviderPreset').value = Object.values(PROVIDER_TEMPLATES).includes(p?.baseURL) ? p.baseURL : ''
   $('setModel').value = p?.model || ''
-  $('mediaPermissions').open = Boolean(p?.vision || (id && p.astraDirectVideo))
+  $('mediaPermissions').open = Boolean(p?.vision)
   $('setVision').checked = Boolean(p?.vision)
-  $('setAstraDirectVideoDetails').open = $('setAstraDirectVideo').checked = Boolean(id && p.astraDirectVideo)
   state.editPrices = p?.notePrices || {}
   resetEndpointFields()
   if (!id) $('profileName').focus()
@@ -504,30 +480,6 @@ function renderRecoveryItems(container, recoveries, compact = false) {
       ]),
       el('div', {className: 'inline-gap'}, [
         el('button', {
-          className: 'btn-primary btn-sm',
-          text: isBrowser ? '从当前标签页续录' : '从当前选区续录',
-          onClick: async () => {
-            try {
-              if (isBrowser) {
-                const tabId = $('taskBrowserTab')?.value || ''
-                if (!tabId) {
-                  navigate('tasks')
-                  throw new Error('请先在任务中心打开专用浏览器并选择原课程标签页后再点续录')
-                }
-                await api('recovery-continue', {sessionId: item.sessionId, tabId})
-              } else {
-                if (!state.region) {
-                  navigate('tasks')
-                  activateComposerTab('screen')
-                  throw new Error('请先在任务中心重新选择原课程窗口或框选区域后再点续录')
-                }
-                await api('recovery-continue-screen', {sessionId: item.sessionId, region: state.region})
-              }
-              await pollNow()
-            } catch (err) { toast(err, 'error') }
-          },
-        }),
-        el('button', {
           className: 'btn-secondary btn-sm',
           text: '保留素材生成笔记',
           onClick: async () => {
@@ -560,17 +512,13 @@ function renderRecoveryItems(container, recoveries, compact = false) {
 // Live Status Polling & Rendering (Dashboard + Tasks + Sidebar)
 // ------------------------------------------------------------------
 function renderStatus(s) {
+  if (state.view === 'videos') {
+    const signature = status => (status?.offlineTasks || []).map(t => t.taskId + t.status).join('|')
+    if (signature(state.status) !== signature(s)) refreshVideos()
+  }
   state.status = s
-  const isolated = s.isolatedTasks || []
-  const singleRec = Boolean(s.recording)
-  const anyRec = singleRec || isolated.length > 0
   const genActive = Boolean(s.generation) || Boolean(s.autoGenerating)
 
-  const liveAlerts = [...(singleRec ? [s] : []), ...isolated].flatMap(item =>
-    (item.health?.alerts || []).filter(a => a.code === 'audio_silent')
-      .map(a => (item.course ? item.course + ' · ' : '') + a.message))
-  $('liveVoiceWarning').hidden = !liveAlerts.length
-  $('liveVoiceWarning').textContent = liveAlerts.join(' ')
   // Notifications
   if (Array.isArray(s.notificationEvents) && s.notificationEvents.length) {
     for (const ev of s.notificationEvents) {
@@ -590,23 +538,18 @@ function renderStatus(s) {
   if (errMsg && errMsg !== state.lastStatusError) toast(errMsg, 'error')
   state.lastStatusError = errMsg
 
-  // Refresh library when a recording or generation finishes
-  if ((state.wasRecording && !anyRec) || (state.wasGenerating && !genActive)) {
+  // Refresh library when generation finishes
+  if (state.wasGenerating && !genActive) {
     refreshLibrary().catch(() => {})
     if (state.currentSession) openSessionData(state.currentSession.session_id).catch(() => {})
   }
-  state.wasRecording = anyRec
   state.wasGenerating = genActive
 
   // Sidebar live status
   const dot = $('sidebarDot')
-  $('sidebarStatus').dataset.active = String(anyRec || genActive || Boolean(s.importing))
-  dot.className = 'status-dot ' + (anyRec ? 'live' : genActive || s.importing ? 'busy' : 'idle')
-  if (singleRec) {
-    $('sidebarStateLabel').textContent = `录制中 · ${formatDuration(s.elapsed)}`
-  } else if (isolated.length) {
-    $('sidebarStateLabel').textContent = `并行录课（${isolated.length} 门）`
-  } else if (s.importing) {
+  $('sidebarStatus').dataset.active = String(genActive || Boolean(s.importing))
+  dot.className = 'status-dot ' + (genActive || s.importing ? 'busy' : 'idle')
+  if (s.importing) {
     $('sidebarStateLabel').textContent = s.importing
   } else if (s.progress) {
     $('sidebarStateLabel').textContent = s.progress
@@ -616,20 +559,9 @@ function renderStatus(s) {
   const freeBytes = s.storage?.freeBytes
   $('sidebarDiskLabel').textContent = freeBytes != null ? `可用磁盘 ${formatBytes(freeBytes)}` : '磁盘状态未知'
 
-  // Top live pill & nav badge
-  const liveCount = (singleRec ? 1 : 0) + isolated.length
-  const navBadge = $('navTaskBadge')
-  if (liveCount > 0) {
-    navBadge.hidden = false
-    navBadge.textContent = String(liveCount)
-    $('topLivePill').hidden = false
-    $('topLivePill').textContent = singleRec
-      ? `录制中 ${formatDuration(s.elapsed)}`
-      : `并行录课 ${isolated.length} 门`
-  } else {
-    navBadge.hidden = true
-    $('topLivePill').hidden = true
-  }
+  const activeCount = (s.offlineTasks || []).filter(t => ['queued','running'].includes(t.status)).length
+  $('navTaskBadge').hidden = !activeCount
+  $('navTaskBadge').textContent = String(activeCount)
 
   // Recovery Banner & Panel
   const recoveries = s.recoveries || []
@@ -653,8 +585,6 @@ function renderStatus(s) {
   }
 
 
-  // Active recording cards in Task Center
-  renderActiveRecordingList(s)
   renderOfflineTasks(s)
   renderGenerationTasks(s)
   if (s.resourcePolicy) renderResourcePolicySummary(s.resourcePolicy)
@@ -669,143 +599,6 @@ function renderStatus(s) {
   state.wasOfflineBusy = offlineBusy
 
   syncActionButtons()
-}
-
-function renderActiveRecordingList(s) {
-  const container = $('activeRecordingList')
-  container.replaceChildren()
-  const items = []
-  if (s.recording && s.session) {
-    items.push({
-      single: true,
-      taskId: s.session.sessionId,
-      course: s.session.course,
-      mode: s.mode === 'browser' ? '单课浏览器挂课 (WASAPI)' : '单课桌面窗口录屏 (WASAPI)',
-      elapsed: s.elapsed,
-      volume: s.volume,
-      boardCount: s.boardCount,
-      bookmarks: s.session.bookmarks || [],
-      playbackRate: s.playbackRate,
-      paused: s.paused,
-      videoTime: s.videoTime,
-      videoDuration: s.videoDuration,
-      warning: s.warning,
-      health: s.health || {state: 'healthy', alerts: []},
-      isBrowser: s.mode === 'browser',
-    })
-  }
-  for (const t of (s.isolatedTasks || [])) {
-    items.push({
-      single: false,
-      taskId: t.taskId,
-      course: t.course,
-      mode: '实验性独立音轨隔离 (captureStream)',
-      elapsed: t.elapsed,
-      volume: t.volume,
-      boardCount: t.boardCount,
-      bookmarks: t.bookmarks || [],
-      playbackRate: t.playbackRate,
-      paused: t.paused,
-      videoTime: t.videoTime,
-      videoDuration: t.videoDuration,
-      warning: t.warning,
-      health: t.health || {state: 'healthy', alerts: []},
-      isBrowser: true,
-    })
-  }
-
-  $('taskActiveSummary').textContent = items.length ? `正在录制 ${items.length} 门课程` : '当前无活跃录制'
-  if (!items.length) {
-    container.append(el('p', {className: 'muted-empty', text: '暂无正在进行的录制任务。'}))
-    return
-  }
-
-  for (const item of items) {
-    const hState = item.health?.state || 'healthy'
-    const hLabel = hState === 'error' ? '异常' : hState === 'warning' ? '提醒' : '健康'
-    const controls = []
-    if (!item.single) {
-      controls.push(el('button', {
-        className: 'btn-secondary btn-sm',
-        text: item.paused ? '继续播放' : '暂停',
-        onClick: async () => {
-          try {
-            await api(item.paused ? 'task-resume' : 'task-pause', {taskId: item.taskId})
-            await pollNow()
-          } catch (err) { toast(err, 'error') }
-        },
-      }))
-      const rateSel = el('select', {className: 'input-sm', 'aria-label': '调速'}, [
-        el('option', {value: '1', text: '1×'}),
-        el('option', {value: '1.5', text: '1.5×'}),
-        el('option', {value: '2', text: '2×'}),
-      ])
-      rateSel.value = String([1, 1.5, 2].includes(item.playbackRate) ? item.playbackRate : 2)
-      rateSel.addEventListener('change', async () => {
-        try {
-          await api('task-rate', {taskId: item.taskId, speed: Number(rateSel.value)})
-        } catch (err) { toast(err, 'error') }
-      })
-      controls.push(rateSel)
-    }
-    controls.push(el('button', {
-      className: 'btn-secondary btn-sm',
-      text: '打点 · F9',
-      onClick: async () => {
-        try {
-          await api(item.single ? 'bookmark' : 'task-bookmark', item.single ? {} : {taskId: item.taskId})
-          toast('已记录打点时间', 'success')
-          await pollNow()
-        } catch (err) { toast(err, 'error') }
-      },
-    }))
-    controls.push(el('button', {
-      className: 'btn-danger btn-sm',
-      text: '停止录制',
-      onClick: async () => {
-        try {
-          await api(item.single ? 'stop' : 'task-stop', item.single ? {} : {taskId: item.taskId})
-          await pollNow()
-          await refreshLibrary()
-        } catch (err) { toast(err, 'error') }
-      },
-    }))
-
-    const meterFill = el('div', {className: 'meter-fill'})
-    meterFill.style.width = `${Math.round((item.volume || 0) * 100)}%`
-
-    const card = el('div', {className: 'task-item'}, [
-      el('div', {className: 'task-item-head'}, [
-        el('div', {className: 'inline-gap'}, [
-          el('strong', {text: item.course}),
-          el('span', {className: 'badge accent', text: item.mode}),
-          el('span', {className: `badge ${hState}`, text: `健康：${hLabel}`}),
-        ]),
-        el('div', {className: 'inline-gap'}, controls),
-      ]),
-      el('div', {className: 'task-metrics'}, [
-        el('span', {text: `已录 ${formatDuration(item.elapsed)}`}),
-        item.isBrowser ? el('span', {
-          text: `原视频 ${formatDuration(item.videoTime)}${item.videoDuration ? ' / ' + formatDuration(item.videoDuration) : ''}`,
-        }) : null,
-        item.isBrowser ? el('span', {
-          text: item.paused ? '播放器已暂停' : `实际倍速 ${item.playbackRate ?? '检测中'}×`,
-        }) : null,
-        el('span', {}, [
-          `音量 ${Math.round((item.volume || 0) * 100)}%`,
-          el('span', {className: 'meter-bar'}, [meterFill]),
-        ]),
-        el('span', {text: `PPT 关键帧 ${item.boardCount} 张`}),
-        el('span', {text: `打点 ${item.bookmarks.length} 个`}),
-      ]),
-      item.warning ? el('p', {className: 'hint-text', text: item.warning}) : null,
-      (item.health?.alerts?.length)
-        ? el('div', {className: 'alert-pill-list'}, item.health.alerts.map(a =>
-          el('div', {className: `alert-line ${a.severity}`, text: `• ${a.message}`})))
-        : null,
-    ])
-    container.append(card)
-  }
 }
 
 function directSummary(result) {
@@ -898,15 +691,7 @@ function renderOfflineTasks(s) {
         onClick: () => api('offline-task-cancel', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
       }))
     } else if (t.status === 'failed' || t.status === 'cancelled' || t.status === 'interrupted') {
-      if (t.directVideo) {
-        actions.push(el('button', {
-          className: 'btn-secondary btn-sm', text: '重新确认上传',
-          onClick: () => {
-            if (t.sessionId) openSessionInReader(t.sessionId)
-            else { navigate('dashboard'); setDashboardEntry('local_mp4') }
-          },
-        }))
-      } else {
+      if (!t.directVideo) {
         actions.push(el('button', {
           className: 'btn-primary btn-sm', text: '断点重试',
           onClick: () => api('offline-task-retry', {taskId: t.taskId}).then(pollNow).catch(err => toast(err, 'error')),
@@ -931,12 +716,12 @@ function renderOfflineTasks(s) {
     const stageRows = displayedStages.map(st => el('div', {className: `stage-row ${st.status}`}, [
       el('span', {className: 'st-sym', text: stageSym[st.status] || '○'}),
       el('span', {text: st.label}),
-      el('span', {className: 'st-pct', text: st.status === 'skipped' ? '跳过' : st.status === 'done' ? '100%' : st.status === 'running' ? `${Math.round(st.progress || 0)}%` : ''}),
+      el('span', {className: 'st-pct', text: st.status === 'skipped' ? (t.mode === 'fast_text' && ['slides','ocr'].includes(st.key) ? '文字模式' : '跳过') : st.status === 'done' ? '100%' : st.status === 'running' ? `${Math.round(st.progress || 0)}%` : ''}),
 
     ]))
 
     let dlLine = ''
-    if (t.download && t.download.bytesTotal > 0 && t.status === 'running') {
+    if (t.stages?.some(st => st.key === 'download' && st.status === 'running') && t.download && t.download.bytesTotal > 0 && t.status === 'running') {
       dlLine = `下载 ${formatBytes(t.download.bytesDone)} / ${formatBytes(t.download.bytesTotal)} · ${formatBytes(t.download.speedBps || 0)}/s`
         + (t.download.etaSeconds != null ? ` · 预计剩余 ${Math.ceil(t.download.etaSeconds)} 秒` : '')
     }
@@ -945,11 +730,10 @@ function renderOfflineTasks(s) {
     list.append(el('div', {className: 'task-item'}, [
       el('div', {className: 'task-item-head'}, [
         el('div', {className: 'inline-gap'}, [
-          el('strong', {text: t.course || '离线课程'}),
+          el('strong', {text: [t.course || '离线课程', t.lessonTitle].filter(Boolean).join(' · ')}),
           el('span', {className: `badge ${cls}`, text: lbl}),
-          el('span', {className: 'tag-subtle', text: t.directVideo ? 'GPT-6.3 Astra' : modeMap[t.mode] || t.mode}),
+          el('span', {className: 'tag-subtle', text: modeMap[t.mode] || t.mode}),
           t.createdAt ? el('span', {className: 'tag-subtle', text: `发起于 ${formatDateTime(t.createdAt)}`}) : null,
-          t.timeRanges ? el('span', {className: 'tag-subtle', text: '自定义区间'}) : null,
         ]),
         el('div', {className: 'inline-gap'}, actions),
       ]),
@@ -983,189 +767,174 @@ function setDashboardEntry(entry) {
     card.classList.toggle('active', card.dataset.entry === entry)
     card.setAttribute('aria-pressed', String(card.dataset.entry === entry))
   }
-  const isWx = entry === 'cloud_offline'
+  const isCloud = entry === 'cloud_offline'
+  if (!isCloud) state.campusSyncUntil = 0
+  populateCameraSelectors([])
   $('entryTitle').textContent = '开始处理课程'
   $('campusNotice').hidden = entry === 'local_mp4'
   if (entry === 'local_mp4') {
     prefill('off', cleanCourseName(state.offlineLocalFiles[0]?.name || $('offLocalPathInput').value.split(/[;；\n]/)[0], true))
   } else {
-    syncWxCourseName()
+    prefill('off', state.cloudCatalog?.selectedCourse || cleanCourseName(state.tabMap.get(state.selectedTab)?.title))
   }
   $('offlineComposerPanel').hidden = false
-  if ($('offWxSourcePanel')) $('offWxSourcePanel').hidden = !isWx
+  syncReplayEntry()
   $('offLocalSourceBar').hidden = entry !== 'local_mp4'
   $('offDuplicateBanner').hidden = true
-  $('offComposerTitle').textContent = isWx ? '微信小程序课程回放' : '本地文件'
+  $('offComposerTitle').textContent = isCloud ? '云课堂回放' : '本地文件'
   updateOfflineModeUI()
   refreshModeRecommendation().catch(() => {})
-  if (isWx && state.evalState?.loggedIn && !state.wxCourses.length && !state.wxLoading) {
-    loadWxCourses().catch(() => {})
-  }
 }
 
-function syncWxCourseName() {
-  if (state.dashEntry !== 'cloud_offline') return
-  const selectedIds = [...state.wxSelectedVideoIds]
-  const courseId = $('offWxCourse')?.value || ''
-  const courseObj = state.wxCourses.find(c => c.classId === courseId)
-  if (!courseObj) return
-  if (selectedIds.length === 1) {
-    const vid = state.wxVideos.find(v => v.id === selectedIds[0])
-    if (vid) {
-      const wk = vid.week ? `第${vid.week}周 ` : ''
-      prefill('off', `${courseObj.courseName} · ${wk}${vid.videoInfoName || ''}`.trim())
+function syncReplayEntry() {
+  const cloud = state.dashEntry === 'cloud_offline'
+  $('cloudReplayEntry').hidden = !cloud
+  renderCloudCatalog()
+}
+
+async function syncCatalogScheduleMatch(lessons, resolvedCourse) {
+  const lesson = lessons[[...state.selectedCatalogIndexes][0] ?? 0]
+  state.matchedLessonMeta = lesson || null
+  if (lesson) await applyScheduleMatch(lesson.title, null, Boolean(resolvedCourse))
+}
+
+function updateCatalogCount() {
+  const lbl = $('offCatalogCount')
+  if (lbl) lbl.textContent = `已选 ${state.selectedCatalogIndexes.size} 节课`
+}
+
+function renderCloudCatalog() {
+  const box = $('offCloudCatalogBox')
+  const list = $('offCatalogLessons')
+  const courseSel = $('offCatalogCourse')
+  const sem = $('offCatalogSemester')
+  const cat = state.cloudCatalog
+  if (!box || !list || !courseSel) return
+  if (!cat) {
+    box.hidden = true
+    return
+  }
+  box.hidden = state.dashEntry !== 'cloud_offline'
+  if (sem) sem.textContent = (cat.semester || '云课堂') + ' · ' + cat.courses.length + ' 门课'
+  courseSel.replaceChildren()
+  const courses = cat.courses?.length ? cat.courses : (cat.selectedCourse ? [cat.selectedCourse] : [])
+  if (!cat.selectedCourse) {
+    const prompt = new Option('请选择课程', '')
+    prompt.disabled = true
+    courseSel.add(prompt)
+    courseSel.value = ''
+  }
+  for (const c of courses) courseSel.add(new Option(c, c))
+  if (cat.selectedCourse) courseSel.value = cat.selectedCourse
+  list.replaceChildren()
+  const lessons = cat.lessons || []
+  if (!cat.selectedCourse && courses.length) {
+    list.append(el('p', {className: 'muted-empty', text: '请在上方选择要查看的课程。'}))
+    updateCatalogCount()
+    return
+  }
+  if (!lessons.length) {
+    list.append(el('p', {className: 'muted-empty', text: '该课程下暂未读取到课堂实录回放卡片'}))
+    updateCatalogCount()
+    return
+  }
+  lessons.forEach((item, idx) => {
+    const chk = el('input', {type: 'checkbox'})
+    chk.disabled = Boolean(item.ambiguous)
+    chk.checked = state.selectedCatalogIndexes.has(idx)
+    chk.addEventListener('change', () => {
+      if (chk.checked && state.selectedCatalogIndexes.size >= 20) {
+        chk.checked = false
+        return toast('每批最多 20 节', 'warning')
+      }
+      if (chk.checked) state.selectedCatalogIndexes.add(idx)
+      else state.selectedCatalogIndexes.delete(idx)
+      updateCatalogCount()
+      const resolvedCourse = $('offCourse')?.value.trim() || cat.selectedCourse || ''
+      syncCatalogScheduleMatch(lessons, resolvedCourse).catch(() => {})
+    })
+    const meta = [item.ambiguous ? '课次重复，请单独打开播放页' : '', item.room ? `教室 ${item.room}` : '', item.classes].filter(Boolean).join(' · ')
+    list.append(el('label', {className: 'catalog-lesson-item'}, [
+      chk,
+      el('div', {}, [
+        el('div', {text: item.title}),
+        meta ? el('div', {className: 'catalog-lesson-meta', text: meta}) : null,
+      ]),
+    ]))
+  })
+  updateCatalogCount()
+}
+
+async function loadCloudCatalog(courseName = '') {
+  if (state.catalogBusy) return
+  const previous = state.cloudCatalog
+  const tabId = previous?.tabId || $('offCloudTab')?.value || ''
+  state.campusSyncUntil = 0
+  state.catalogBusy = true
+  $('offPortalHint').hidden = true
+  $('openCloudReplay').textContent = '正在同步…'
+  const controls = ['openCloudReplay','openCampusSso','offStartBtn','offCatalogCourse','offDetectTracksBtn','offCloudTab','offCatalogAllBtn','offCatalogClearBtn']
+  for (const id of controls) $(id).disabled = true
+  state.selectedCatalogIndexes.clear()
+  $('offCatalogLessons').replaceChildren()
+  populateCameraSelectors([])
+  state.matchedLessonMeta = null
+  $('offTrackSummary').textContent = courseName ? `正在加载《${courseName}》的课次…` : '正在同步当前学期的课程列表…'
+  try {
+    const res = await api('cloud-catalog', {tabId, course: courseName})
+    if (!res.selectedCourse && !res.courses?.length && !res.lessons?.length) {
+      throw new Error('课堂实录未返回课程，请在学校窗口确认登录状态、学期和课程后刷新目录。')
+    }
+    if (courseName && (res.selectedCourse !== courseName ||
+        (previous?.semester && previous.semester !== res.semester))) {
+      throw new Error('学校页面的课程或学期已变化，请刷新课程目录。')
+    }
+    state.cloudCatalog = res
+    if (res.tabId && state.tabMap.has(res.tabId)) {
+      state.userPickedTab = true
+      state.selectedTab = res.tabId
+      if ($('offCloudTab')) $('offCloudTab').value = res.tabId
+    }
+    const resolvedCourse = res.selectedCourse || courseName || ''
+    if (!resolvedCourse && res.courses?.length) {
+      state.matchedLessonMeta = null
+      renderCloudCatalog()
+      $('offTrackSummary').textContent = `已同步 ${res.courses.length} 门课程，请选择一门查看回放。`
       return
     }
-  }
-  prefill('off', courseObj.courseName || '')
-}
-
-function renderWxLoginState(st) {
-  if (!st) return
-  const badge = $('offWxAuthBadge')
-  if (badge) {
-    badge.textContent = st.loggedIn
-      ? `已登录 · ${st.userName || st.userId}`
-      : (st.captureRunning ? '正在等待微信打开小程序…' : '未登录')
-    badge.classList.toggle('is-ok', Boolean(st.loggedIn))
-  }
-  if ($('offWxLoginBtn')) $('offWxLoginBtn').disabled = Boolean(st.captureRunning)
-  if ($('offWxStopLoginBtn')) $('offWxStopLoginBtn').hidden = !st.captureRunning
-  const line = $('offWxStatusLine')
-  if (line) {
-    if (st.captureError) line.textContent = st.captureError
-    else if (st.captureMessage && st.captureRunning) line.textContent = st.captureMessage
-    else if (st.loggedIn) line.textContent = `已登录：${st.userName || st.userId}。选择学期与课程即可加载全部录播回放列表。`
-    else line.textContent = '点击「微信打开即登录」后，在 PC 微信打开学校小程序即可自动获取全部已选课程与回放列表。'
-  }
-}
-
-function renderWxVideoList() {
-  const box = $('offWxVideoList')
-  const countEl = $('offWxVideoCount')
-  if (!box) return
-  box.replaceChildren()
-  const videos = state.wxVideos || []
-  if (!videos.length) {
-    box.append(el('p', {
-      className: 'muted-empty',
-      text: state.wxLoading ? '正在从教务系统加载全部周次的课程回放列表…' : '该课程暂未查到已开放的回放视频。',
-    }))
-    if (countEl) countEl.textContent = state.wxLoading ? '正在加载回放列表…' : '共 0 节回放视频'
-    syncWxCourseName()
-    return
-  }
-  for (const v of videos) {
-    const row = el('div', {className: 'eval-task-row'})
-    const label = el('label')
-    label.addEventListener('mousedown', e => e.preventDefault())
-    const cb = document.createElement('input')
-    cb.type = 'checkbox'
-    cb.value = v.id
-    cb.checked = state.wxSelectedVideoIds.has(v.id)
-    cb.addEventListener('change', () => {
-      if (cb.checked) state.wxSelectedVideoIds.add(v.id)
-      else state.wxSelectedVideoIds.delete(v.id)
-      if (countEl) countEl.textContent = `共 ${videos.length} 节回放 · 已勾选 ${state.wxSelectedVideoIds.size} 节`
-      syncWxCourseName()
-    })
-    const weekLabel = v.week ? `第 ${v.week} 周${v.weekDay ? ' 周' + v.weekDay : ''}` : ''
-    const title = [weekLabel, v.videoInfoName || v.startTime, v.classroomName, v.teacherNames].filter(Boolean).join(' · ')
-    label.append(cb, el('span', {text: title}))
-    row.append(label, el('span', {className: 'eval-task-meta', text: v.courseName || ''}))
-    box.append(row)
-  }
-  if (countEl) countEl.textContent = `共 ${videos.length} 节回放 · 已勾选 ${state.wxSelectedVideoIds.size} 节`
-  syncWxCourseName()
-}
-
-async function loadWxCourses(schoolYear = '', term = '') {
-  if (state.wxLoading) return
-  state.wxLoading = true
-  try {
-    const res = await api('wx-courses', {schoolYear, term})
-    state.wxTerms = res.terms || []
-    state.wxCourses = res.courses || []
-    const termSel = $('offWxTerm')
-    if (termSel) {
-      termSel.replaceChildren()
-      for (const t of state.wxTerms) {
-        termSel.add(new Option(t.label + (t.isCurrent ? '（当前）' : ''), `${t.schoolYear}|${t.term}`))
-      }
-      if (res.selectedYear && res.selectedTerm) {
-        termSel.value = `${res.selectedYear}|${res.selectedTerm}`
+    if (resolvedCourse && state.dashEntry === 'cloud_offline') {
+      const courseInput = $('offCourse')
+      if (courseInput) {
+        courseInput.dataset.manual = ''
+        prefill('off', resolvedCourse)
       }
     }
-    const courseSel = $('offWxCourse')
-    if (courseSel) {
-      courseSel.replaceChildren()
-      if (!state.wxCourses.length) {
-        courseSel.add(new Option('当前学期暂无已录制课程', ''))
-      } else {
-        for (const c of state.wxCourses) {
-          const wkCount = c.weeks?.length ? ` · ${c.weeks.length}周有回放` : ''
-          const teacher = c.teacherNames ? `（${c.teacherNames}${wkCount}）` : ''
-          courseSel.add(new Option(`${c.courseName}${teacher}`, c.classId))
-        }
-      }
-    }
-    state.wxLoading = false
-    if (state.wxCourses.length) {
-      await loadWxCourseVideos()
-    } else {
-      state.wxVideos = []
-      state.wxSelectedVideoIds.clear()
-      renderWxVideoList()
-    }
+    renderCloudCatalog()
+    if (state.dashEntry === 'cloud_offline') await syncCatalogScheduleMatch(res.lessons || [], resolvedCourse)
+    $('offTrackSummary').textContent = `已同步《${resolvedCourse || '云课堂'}》共 ${res.lessons?.length || 0} 节课次`
+    toast(`已读取 ${res.courses?.length || 0} 门课程 · 当前课程共 ${res.lessons?.length || 0} 节课`, 'success')
   } catch (err) {
-    state.wxLoading = false
-    if ($('offWxStatusLine')) $('offWxStatusLine').textContent = err.message
-    throw err
-  }
-}
-
-async function loadWxCourseVideos() {
-  const classId = $('offWxCourse')?.value || ''
-  const courseObj = state.wxCourses.find(c => c.classId === classId)
-  state.wxSelectedVideoIds.clear()
-  state.wxVideos = []
-  if (!courseObj) {
-    renderWxVideoList()
-    return
-  }
-  state.wxLoading = true
-  renderWxVideoList()
-  try {
-    const res = await api('wx-videos', {
-      classId: courseObj.classId,
-      schoolYear: courseObj.schoolYear,
-      term: courseObj.term,
-      weeks: courseObj.weeks || [],
-    })
-    state.wxVideos = res.videos || []
+    $('offTrackSummary').textContent = err.message
+    state.cloudCatalog = courseName && previous
+      ? {...previous, selectedCourse: '', lessons: []} : null
+    renderCloudCatalog()
+    toast(err, 'error')
   } finally {
-    state.wxLoading = false
-    renderWxVideoList()
+    state.catalogBusy = false
+    $('openCloudReplay').textContent = state.cloudCatalog ? '刷新课程目录' : '登录并同步课程'
+    for (const id of controls) $(id).disabled = false
   }
 }
 
 function updateOfflineModeUI() {
+  const saveOnly = state.dashEntry === 'cloud_offline' && $('cloudSaveOnly').checked
+  $('offStartBtn').querySelector('span').textContent = saveOnly ? '下载 MP4' : '开始处理课程'
+  $('offOptions').hidden = saveOnly
   const mode = $('offMode').value
   $('offAssetsGroup').hidden = mode !== 'assets_only'
   $('offTemplate').disabled = mode === 'assets_only'
-  const astraEnabled = Boolean(state.config?.astraDirectVideo)
-  const canShowAstra = astraEnabled && state.dashEntry === 'local_mp4' && mode !== 'assets_only'
-  const astraRow = $('offAstraVideoRow')
-  const astraChk = $('offUseAstraVideo')
-  if (astraRow && astraChk) {
-    astraRow.hidden = !canShowAstra
-    if (!canShowAstra) astraChk.checked = false
-  }
-  const useAstra = Boolean(canShowAstra && astraChk?.checked)
-  $('offPrivacyNote').textContent = state.config?.offlineOnly ? '仅在本机处理，不调用模型。' : mode === 'assets_only'
+  $('offPrivacyNote').textContent = saveOnly ? '视频保存在本机，不调用模型。' : state.config?.offlineOnly ? '仅在本机处理，不调用模型。' : mode === 'assets_only'
     ? '仅在本机保存素材，稍后可生成笔记。'
-    : useAstra
-      ? `完整视频将发送至 ${state.config.baseURL}，提交前需授权。`
       : state.config?.hasKey ? `本机转写 · 生成笔记时发送至 ${state.config.baseURL}` : '未配置密钥，课程仅在本机处理。'
   renderRecommendHint()
 }
@@ -1195,6 +964,9 @@ function populateCameraSelectors(tracks) {
   for (const selId of ['offAudioSource', 'offSlideSource']) {
     const sel = $(selId)
     sel.replaceChildren(new Option('自动识别', 'auto'))
+    if (selId === 'offSlideSource' && !tracks.length && state.dashEntry === 'cloud_offline') {
+      for (let i = 1; i <= 3; i++) sel.add(new Option('视频 ' + i, 'view-' + i))
+    }
     tracks.forEach((tr, i) => {
       const tag = tr.label || `视频 ${i + 1} (${tr.width || '?'}×${tr.height || '?'})`
       sel.add(new Option(tag, tr.key))
@@ -1304,43 +1076,7 @@ function renderGenerationTasks(s) {
 
 function syncActionButtons() {
   const s = state.status || {}
-  const singleRec = Boolean(s.recording)
-  const isolatedCount = (s.isolatedTasks || []).length
-  const anyRec = singleRec || isolatedCount > 0
-  const genBusy = Boolean(s.generation) || Boolean(s.autoGenerating)
-  const busy = anyRec || genBusy || state.importing
-  const multiMode = Boolean(state.preferences.experimentalMultiCourse)
-
-  // Dashboard quick browser start (removed)
-  if ($('dashBrowserStart')) {
-    $('dashBrowserStart').disabled = state.importing || genBusy || (!singleRec && !$('dashBrowserTab')?.value) || isolatedCount > 0
-    $('dashBrowserStart').textContent = singleRec ? '停止当前录制' : '开始录制'
-  }
-  if ($('dashBrowserOpen')) $('dashBrowserOpen').disabled = state.importing
-
-  // Task Center browser start
-  const hasTaskTab = Boolean($('taskBrowserTab').value)
-  $('taskProbeBtn').disabled = !hasTaskTab
-  if (multiMode) {
-    $('taskBrowserStart').disabled = state.importing || genBusy || singleRec || !hasTaskTab || isolatedCount >= (s.maxIsolatedTasks || 3)
-    $('taskBrowserStart').textContent = `添加独立音轨任务 (${isolatedCount}/${s.maxIsolatedTasks || 3})`
-  } else {
-    $('taskBrowserStart').disabled = state.importing || genBusy || isolatedCount > 0 || (!singleRec && !hasTaskTab)
-    $('taskBrowserStart').textContent = singleRec ? '停止单课挂课' : '开始单课后台挂课'
-  }
-
-  // Screen & Import buttons
-  $('startScreenBtn').disabled = busy || !state.region
-  $('taskLocalMp4Btn').disabled = $('taskLinkBtn').disabled = busy
-
-  // Mode strip labels
-  $('toggleExperimentalMulti').checked = multiMode
-  $('experimentalWarnText').hidden = !multiMode
-  $('taskModeBadge').textContent = multiMode ? '实验性多课独立音轨模式' : '单课稳定模式 (WASAPI)'
-  $('taskModeBadge').className = multiMode ? 'badge warn' : 'badge ok'
-  $('taskModeDesc').textContent = multiMode
-    ? '每门课程从独立浏览器标签页采集 captureStream() 音轨，互不混音；最多 3 路并发，不支持时直接失败不退回系统环回。'
-    : '默认使用 Windows WASAPI 系统环回进行单课录制；系统环回会收录默认播放设备的全部声音，且不支持多课同时开启。'
+  $('taskLocalMp4Btn').disabled = $('taskLinkBtn').disabled = Boolean(s.generation || state.importing)
 }
 
 // ------------------------------------------------------------------
@@ -1415,7 +1151,7 @@ function syncCourseNameFromTab(tabId) {
   const key = JSON.stringify([tabId, tab?.title])
   function apply() {
     const name = state.pageTitle || cleanCourseName(tab?.title)
-    if ($('taskCourse')) prefill('task', name)
+    if (name && state.dashEntry === 'cloud_offline' && !state.cloudCatalog && !state.catalogBusy) prefill('off', name)
   }
   if (state.titleKey !== key) {
     state.titleKey = key
@@ -1532,9 +1268,38 @@ function syncModelSelection() {
     btn.setAttribute('aria-pressed', String(btn.textContent === $('setModel').value.trim()))
   }
 }
-function renderTabs({tabs, portal, proxyHint}) {
+// Synchronise once after an explicit request. Ordinary tab polls never start a download.
+function syncCampusPortal(portal, running) {
+  const button = $('openCloudReplay')
+  const ready = portal === 'home' || portal === 'library'
+  if (state.campusOpening || state.catalogBusy) return
+  if (ready) button.textContent = state.cloudCatalog ? '刷新课程目录' : '同步我的课程'
+  else button.textContent = portal === 'login' ? '继续统一认证' : '登录并同步课程'
+  if (!state.campusSyncUntil || state.view !== 'dashboard' || state.dashEntry !== 'cloud_offline') return
+  const summary = $('offTrackSummary')
+  if (running === false || Date.now() > state.campusSyncUntil) {
+    state.campusSyncUntil = 0
+    summary.textContent = running === false ? '学校窗口已关闭，请重新登录。' : '等待登录超时，完成认证后请点击同步。'
+  } else if (ready) {
+    state.campusSyncUntil = 0
+    loadCloudCatalog()
+  } else if (['unreachable', 'mistake', 'stalled'].includes(portal)) {
+    summary.textContent = '可点击「备用统一认证入口」直达学校登录页，或重新登录。'
+  } else {
+    summary.textContent = '登录完成后会自动同步目录，无需在学校页面选课。'
+  }
+}
+
+function renderTabs({tabs, portal, proxyHint, running}) {
   const previousTab = state.selectedTab
   const list = tabs || []
+  if (state.cloudCatalog && !state.catalogBusy && (running === false || portal === 'login' || portal === 'mistake')) {
+    state.cloudCatalog = null
+    state.selectedCatalogIndexes.clear()
+    state.matchedLessonMeta = null
+    renderCloudCatalog()
+    $('offTrackSummary').textContent = '请重新登录并同步课程。'
+  }
   state.tabMap = new Map(list.map(t => [t.id, t]))
   if (!state.tabMap.has(state.selectedTab)) {
     state.userPickedTab = false
@@ -1542,42 +1307,31 @@ function renderTabs({tabs, portal, proxyHint}) {
   } else if (!state.userPickedTab && (state.tabMap.get(state.selectedTab)?.rank || 0) < 2 && (list[0]?.rank || 0) >= 2) {
     state.selectedTab = list[0].id
   }
-  if (previousTab !== state.selectedTab && $('offTrackSummary')) $('offTrackSummary').textContent = ''
+  if (previousTab !== state.selectedTab && state.dashEntry === 'cloud_offline' && !state.cloudCatalog && !state.catalogBusy) {
+    $('offTrackSummary').textContent = ''
+    populateCameraSelectors([])
+  }
   const hasPlayback = list.some(t => t.rank >= 2)
-  const portalMsg = (!hasPlayback && PORTAL_MESSAGES[portal]) || ''
+  $('cloudPlayerControls').hidden = !list.length
+  const portalMsg = ((!hasPlayback || state.campusSyncUntil) && PORTAL_MESSAGES[portal]) || ''
   $('campusProxy').hidden = !proxyHint
   $('campusProxyText').textContent = proxyHint || ''
-  const msg = [proxyHint, portalMsg].filter(Boolean).join(' ')
-  if ($('taskPortalHint')) {
-    $('taskPortalHint').hidden = !msg
-    $('taskPortalHint').textContent = msg
-  }
-  for (const selId of ['taskBrowserTab']) {
+  $('offPortalHint').hidden = !portalMsg || state.catalogBusy || Boolean(state.cloudCatalog && portal === 'library')
+  $('offPortalHint').textContent = portal === 'unreachable' && proxyHint ? proxyHint : portalMsg
+  syncCampusPortal(portal, running)
+  for (const selId of ['offCloudTab']) {
     const sel = $(selId)
     if (!sel) continue
     if (document.activeElement === sel && state.tabMap.has(sel.value)) continue
     sel.replaceChildren(new Option(list.length ? '选择已打开的播放页' : '等待打开课程播放页', ''))
     for (const t of list) {
-      const suffix = t.rank === 1 ? '（课程列表 · 需点进视频页）' : (list.length > 1 && t.rank >= 2 ? '（录播播放页）' : '')
+      const suffix = t.rank === 1 ? '（课堂实录目录）' : (list.length > 1 && t.rank >= 2 ? '（录播播放页）' : '')
       sel.add(new Option(t.title + suffix, t.id))
     }
     sel.value = state.selectedTab
   }
   syncCourseNameFromTab(state.selectedTab)
   syncActionButtons()
-}
-
-async function refreshWindows() {
-  const {windows} = await api('windows')
-  const sel = $('windowPick')
-  sel.replaceChildren()
-  state.windowMap.clear()
-  sel.add(new Option(windows.length ? '选择桌面窗口…' : '未检测到可选窗口', ''))
-  for (const w of windows) {
-    const key = String(w.hwnd)
-    state.windowMap.set(key, w)
-    sel.add(new Option(`${w.title} (${w.rect[2]}×${w.rect[3]})`, key))
-  }
 }
 
 async function doImportVideo(course, preset, file, linkUrl) {
@@ -1842,7 +1596,10 @@ function updateLibraryReviewBar() {
   }
 }
 
+let searchRequest = 0
 async function runFullTextSearch() {
+  const request = ++searchRequest
+  const scope = document.querySelector('#libFieldChips .active')?.textContent || '全部来源'
   const query = $('libSearchInput').value.trim()
   state.searchQuery = query
   $('libClearSearchBtn').hidden = !query
@@ -1861,11 +1618,12 @@ async function runFullTextSearch() {
       fields: state.searchField ? [state.searchField] : null,
       includeDeleted: state.showingTrash,
     })
+    if (request !== searchRequest) return
     const panel = $('libSearchResultsPanel')
     const box = $('libSearchResults')
     panel.hidden = false
     box.replaceChildren()
-    $('libSearchSummary').textContent = `“${query}” 命中 ${res.total} 处结果`
+    $('libSearchSummary').textContent = `${scope} · “${query}” 命中 ${res.total} 处结果`
     if (!res.hits.length) {
       box.append(el('p', {className: 'muted-empty', text: '没有找到匹配内容，可尝试调整关键词或放宽过滤条件。'}))
       return
@@ -1887,7 +1645,7 @@ async function runFullTextSearch() {
         snippetEl,
       ]))
     }
-  } catch (err) { toast(err, 'error') }
+  } catch (err) { if (request === searchRequest) toast(err, 'error') }
 }
 
 function appendHighlightedText(parent, text, query) {
@@ -2649,7 +2407,7 @@ function renderReaderSlides(s) {
   const rawBoards = s.rawBoards || []
   const frames = noteFrames.length ? noteFrames : rawBoards
   if (!frames.length) {
-    list.append(el('p', {className: 'muted-empty', text: '暂无 PPT 关键帧（使用“完整图文模式”或录制模式后将在此展示）。'}))
+    list.append(el('p', {className: 'muted-empty', text: '暂无 PPT 关键帧（使用“完整图文模式”后将在此展示）。'}))
     return
   }
   frames.forEach((frame, idx) => {
@@ -3058,12 +2816,12 @@ async function saveWeeklySchedule(nextRules) {
   } catch (err) { toast(err, 'error') }
 }
 
-async function applyScheduleMatch(text, timestampMs = null) {
+async function applyScheduleMatch(text, timestampMs = null, preserveCourse = false) {
   try {
     const res = await api('schedule-match', {text: String(text || ''), timestampMs})
     state.matchedLessonMeta = res
     if (res.matched && res.course) {
-      prefill('off', res.course)
+      if (!preserveCourse) prefill('off', res.course)
       if (res.templateId && !$('offTemplate').dataset.manual) {
         $('offTemplate').value = res.templateId
       }
@@ -3388,40 +3146,12 @@ function renderNotificationPopover() {
 // ------------------------------------------------------------------
 // Modals: Generate, Metadata, Conflict, Onboarding, Confirm
 // ------------------------------------------------------------------
-function astraBackgroundNotice(baseURL) {
-  return /^https:\/\/api\.openai\.com(?::443)?\/v1\/?$/i.test(String(baseURL || '').trim())
-    ? 'OpenAI 将在后台分析并临时保存响应数据，拾课按原任务编号查询结果。'
-    : ''
-}
-
-function isAstraModelId(model) {
-  return /^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/i.test(String(model || '').trim())
-}
-
 function updateGenerateModalPrivacy() {
   if (!state.config || !state.genTarget) return
   const cfg = profileById($('genProfile').value)
   $('generateForm').querySelector('[type=submit]').disabled = !cfg
   if (!cfg) {
     $('genPrivacyBox').textContent = '当前仅本地离线。请选择本次生成使用的方案，或取消并保留本地素材。'
-    return
-  }
-  const useAstra = Boolean(cfg.astraDirectVideo && $('genUseAstraVideo')?.checked)
-  const confirmRow = $('genAstraConfirmRow')
-  const confirmChk = $('genAstraUploadConfirm')
-  if (confirmRow) confirmRow.hidden = !useAstra
-  if (!useAstra && confirmChk) confirmChk.checked = false
-  $('genStrategy').disabled = useAstra
-  $('genForceRefresh').disabled = useAstra
-
-  if (useAstra) {
-    const media = state.genTarget.media || {}
-    const sizeText = media.sizeBytes ? formatBytes(media.sizeBytes) : '未知大小'
-    const fileLabel = media.fileName ? `${media.fileName}（${sizeText}）` : '当前关联本地视频'
-    const priceNote = state.astraVideo?.referencePriceNote || '按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M tokens、输出 $40 / 1M tokens；实际费用以服务商账单为准）。'
-    const modelWarn = isAstraModelId(cfg.model) ? '' : ` 注意：当前模型为 ${cfg.model || '未配置'}，需改为 gpt-6.3-astra 方可执行，系统不会自动切换服务商。`
-    $('genPrivacyBox').textContent =
-      `【上传范围与费用提示】经您本次确认后，将把本课已授权的本地视频原文件 ${fileLabel}（包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${cfg.baseURL}（模型：${cfg.model}）直接分析，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充视频理解，不会自动切换服务商。${astraBackgroundNotice(cfg.baseURL)}${priceNote}${modelWarn}`
     return
   }
   const scope = cfg.vision ? '逐字稿、打点、课件文字及最多 8 张压缩 PPT 关键帧' : '逐字稿、打点及课件文字（音频与图片留在本机）'
@@ -3453,38 +3183,6 @@ function openGenerateModal(session) {
 function resetGenerateProfile() {
   const session = state.genTarget
   const cfg = profileById($('genProfile').value)
-  $('genAstraConfirmRow').hidden = true
-  const astraBox = $('genAstraVideoBox')
-  const astraUse = $('genUseAstraVideo')
-  const astraConfirm = $('genAstraUploadConfirm')
-  const astraMeta = $('genAstraVideoMeta')
-  const astraEnabled = Boolean(cfg?.astraDirectVideo)
-  if (astraBox && astraUse && astraConfirm && astraMeta) {
-    astraBox.hidden = !astraEnabled
-    astraUse.checked = false
-    astraConfirm.checked = false
-    if (astraEnabled) {
-      const media = session.media || {}
-      const maxBytes = state.astraVideo?.maxVideoBytes || (512 * 1024 * 1024)
-      const fmt = String(media.containerFormat || '').toLowerCase()
-      const validFmt = fmt === 'mp4' || fmt === 'webm'
-      const hasVideo = Boolean(media.available && media.mediaType !== 'audio')
-      const withinSize = Number(media.sizeBytes || 0) > 0 && Number(media.sizeBytes || 0) <= maxBytes
-      if (!hasVideo) {
-        astraUse.disabled = true
-        astraMeta.textContent = '当前课程未关联可用的本地视频（或为纯音频），无法使用直接视频理解；可先关联本地 MP4/WebM 视频，或继续使用原有本地逐字稿生成。'
-      } else if (!validFmt) {
-        astraUse.disabled = true
-        astraMeta.textContent = `已关联本地视频：${media.fileName || '视频'}（格式 ${fmt || '未知'}），官方直传仅支持 MP4 / WebM。`
-      } else if (!withinSize) {
-        astraUse.disabled = true
-        astraMeta.textContent = `已关联本地视频：${media.fileName || '视频'}（${formatBytes(media.sizeBytes)}），超过单文件 ${formatBytes(maxBytes)} 上限。`
-      } else {
-        astraUse.disabled = false
-        astraMeta.textContent = `已关联本地视频：${media.fileName || '视频'} · ${fmt.toUpperCase()} · ${formatBytes(media.sizeBytes)}（含画面与音频，须勾选下方逐任务授权确认后才会上传）。`
-      }
-    }
-  }
   updateGenerateModalPrivacy()
 }
 
@@ -3549,7 +3247,7 @@ function syncOnboardingStep() {
 // Init & Event Wiring
 // ------------------------------------------------------------------
 function populateTemplateSelects() {
-  for (const selId of ['setNoteTemplate', 'genTemplate', 'offTemplate', 'taskTemplate', 'schedTemplate']) {
+  for (const selId of ['setNoteTemplate', 'genTemplate', 'offTemplate', 'schedTemplate']) {
     const sel = $(selId)
     if (!sel) continue
     const prev = sel.value
@@ -3579,7 +3277,6 @@ function applyInitPayload(data) {
   if ($('prefCheckUpdateStartup')) $('prefCheckUpdateStartup').checked = Boolean(data.preferences?.checkUpdatesOnStartup)
   if ($('prefIncludePrerelease')) $('prefIncludePrerelease').checked = Boolean(data.preferences?.includePrereleaseUpdates)
   state.config = data.settings
-  state.astraVideo = data.astraVideo || null
   state.keyStatus = data.keyStatus || data.settings?.keyStatus
   state.presets = data.presets || {}
   state.templates = data.templates || []
@@ -3589,9 +3286,8 @@ function applyInitPayload(data) {
 
   applyTheme(state.preferences.theme || 'system')
   populateTemplateSelects()
-  for (const prefix of ['off', 'task']) updateCourseTemplate(prefix)
+  for (const prefix of ['off']) updateCourseTemplate(prefix)
   updateTopSecurityIndicators()
-  updatePrivacyHints()
   updateOfflineModeUI()
   syncActionButtons()
 }
@@ -3600,11 +3296,6 @@ async function reloadInit() {
   const data = await api('init')
   applyInitPayload(data)
   return data
-}
-
-function activateComposerTab(name) {
-  for (const b of qsa('#taskComposerTabs .tab-btn')) b.classList.toggle('active', b.dataset.subtab === name)
-  for (const p of qsa('#view-tasks .subpanel')) p.classList.toggle('active', p.id === 'subtab-' + name)
 }
 
 async function pollNow() {
@@ -3625,7 +3316,7 @@ async function pollLoop() {
   try {
     await pollNow()
     state.pollTick++
-    if (!state.importing && state.view === 'tasks' && state.pollTick % 2 === 1) {
+    if (!state.importing && (state.view === 'tasks' || (state.view === 'dashboard' && state.dashEntry === 'cloud_offline')) && state.pollTick % 2 === 1) {
       const tabs = await api('browser-tabs')
       renderTabs(tabs)
     }
@@ -3670,7 +3361,6 @@ function bindEvents() {
     }
     if (document.activeElement === $('globalSearchInput') && !$('globalSearchInput').value) $('globalSearchInput').blur()
   })
-  $('topLivePill').addEventListener('click', () => navigate('tasks'))
   $('topKeyPill').addEventListener('click', () => showProfiles($('profileMenu').hidden))
   document.addEventListener('click', e => {
     if (!e.target.closest('#profileSwitcher')) showProfiles(false)
@@ -3778,16 +3468,6 @@ function bindEvents() {
       e.preventDefault()
       saveEditorNote()
     }
-    if (e.key === 'F9' && !e.repeat && state.status && !state.status.globalF9) {
-      if (state.status.recording) {
-        e.preventDefault()
-        api('bookmark').then(() => toast('已打点', 'success')).catch(err => toast(err, 'error'))
-      } else if (state.status.isolatedTasks?.length) {
-        e.preventDefault()
-        const t = state.status.isolatedTasks[0]
-        api('task-bookmark', {taskId: t.taskId}).then(() => toast(`已为《${t.course}》打点`, 'success')).catch(err => toast(err, 'error'))
-      }
-    }
   })
 
   // Close modals
@@ -3799,61 +3479,53 @@ function bindEvents() {
   for (const card of qsa('#dashEntryHero [data-entry]')) {
     card.addEventListener('click', () => setDashboardEntry(card.dataset.entry))
   }
-  $('offWxLoginBtn')?.addEventListener('click', async () => {
+  $('offCatalogCourse').addEventListener('change', e => loadCloudCatalog(e.target.value))
+  $('offCatalogAllBtn').addEventListener('click', () => {
+    state.selectedCatalogIndexes = new Set(state.cloudCatalog.lessons.flatMap((item, i) => item.ambiguous ? [] : [i]).slice(0, 20))
+    renderCloudCatalog()
+  })
+  $('offCatalogClearBtn').addEventListener('click', () => {
+    state.selectedCatalogIndexes.clear()
+    renderCloudCatalog()
+  })
+  function resetCloudSelection() {
+    state.campusSyncUntil = 0
+    state.cloudCatalog = null
+    state.selectedCatalogIndexes.clear()
+    state.matchedLessonMeta = null
+    renderCloudCatalog()
+    populateCameraSelectors([])
+    $('offTrackSummary').textContent = ''
+  }
+  $('offCloudTab').addEventListener('change', e => {
+    resetCloudSelection()
+    state.selectedTab = e.target.value
+    state.userPickedTab = true
+    syncCourseNameFromTab(state.selectedTab)
+  })
+  $('offDetectTracksBtn').addEventListener('click', async () => {
+    const tabId = $('offCloudTab').value
+    if (!tabId) return toast('请先打开课程播放页', 'warning')
+    state.campusSyncUntil = 0
+    const previousCatalog = state.cloudCatalog
+    $('offTrackSummary').textContent = '正在检测 MP4 机位…'
     try {
-      const res = await api('eval-capture-start')
-      renderEvalState(res)
-      startEvalCapturePoll()
-    } catch (err) {
-      toast(err, 'error')
-      if ($('offWxStatusLine')) $('offWxStatusLine').textContent = err.message
-    }
+      const res = await api('offline-tracks', {tabId})
+      if (state.cloudCatalog !== previousCatalog || state.catalogBusy || state.selectedTab !== tabId) return
+      if (!res.supported) throw new Error(res.reason || '未检测到 MP4')
+      resetCloudSelection()
+      state.selectedTab = res.tabId
+      $('offCloudTab').value = res.tabId
+      syncCourseNameFromTab(res.tabId)
+      populateCameraSelectors(res.tracks)
+      const ppt = res.tracks.find(t => t.isSlides)
+      $('offTrackSummary').textContent = '已检测到 ' + res.tracks.length + ' 路 MP4。' +
+        (ppt ? 'PPT 将使用 ' + ppt.label : '未识别到课件标识，可在「机位与采样」指定 PPT 画面来源。')
+    } catch (err) { $('offTrackSummary').textContent = err.message }
   })
-  $('offWxStopLoginBtn')?.addEventListener('click', async () => {
-    stopEvalCapturePoll()
-    try { renderEvalState(await api('eval-capture-stop')) } catch (err) { toast(err, 'error') }
-  })
-  $('offWxLoadCaptureBtn')?.addEventListener('click', async () => {
-    try {
-      const res = await api('eval-preview')
-      renderEvalState(res)
-      await loadWxCourses()
-    } catch (err) { toast(err, 'error') }
-  })
-  $('offWxRefreshCoursesBtn')?.addEventListener('click', async () => {
-    try {
-      const raw = $('offWxTerm')?.value || ''
-      const [sy, tm] = raw.includes('|') ? raw.split('|') : ['', '']
-      await loadWxCourses(sy, tm)
-    } catch (err) { toast(err, 'error') }
-  })
-  $('offWxTerm')?.addEventListener('change', async e => {
-    const raw = e.target.value || ''
-    const [sy, tm] = raw.includes('|') ? raw.split('|') : ['', '']
-    try { await loadWxCourses(sy, tm) } catch (err) { toast(err, 'error') }
-  })
-  $('offWxCourse')?.addEventListener('change', async () => {
-    try { await loadWxCourseVideos() } catch (err) { toast(err, 'error') }
-  })
-  $('offWxSelectAllBtn')?.addEventListener('click', () => {
-    const boxes = [...$('offWxVideoList').querySelectorAll('input[type=checkbox]')]
-    if (!boxes.length) return
-    const allChecked = boxes.every(b => b.checked)
-    for (const b of boxes) {
-      b.checked = !allChecked
-      if (b.checked) state.wxSelectedVideoIds.add(b.value)
-      else state.wxSelectedVideoIds.delete(b.value)
-    }
-    if ($('offWxVideoCount')) $('offWxVideoCount').textContent = `共 ${state.wxVideos.length} 节回放 · 已勾选 ${state.wxSelectedVideoIds.size} 节`
-    syncWxCourseName()
-  })
+  $('cloudSaveOnly').addEventListener('change', updateOfflineModeUI)
   $('offMode').addEventListener('change', updateOfflineModeUI)
-  $('offUseAstraVideo')?.addEventListener('change', updateOfflineModeUI)
   for (const button of qsa('[data-course-mode]')) button.addEventListener('click', () => setCourseMode(button.dataset.courseMode))
-  $('setAstraDirectVideo')?.addEventListener('change', event => {
-    $('setAstraDirectVideoDetails').open = event.target.checked
-  })
-  $('genUseAstraVideo')?.addEventListener('change', updateGenerateModalPrivacy)
   $('addSchedRuleBtn')?.addEventListener('click', async () => {
     const course = $('schedCourse').value.trim()
     const section = $('schedSection').value.trim()
@@ -3982,21 +3654,18 @@ function bindEvents() {
   })
 
   $('offStartBtn').addEventListener('click', async () => {
-    const mode = $('offMode').value
-    const isWxBatch = state.dashEntry === 'cloud_offline'
-    if (isWxBatch && !state.wxSelectedVideoIds.size) {
-      return toast('请先同步课程并勾选至少 1 节要分析的回放视频', 'warning')
-    }
-    const courseObj = state.wxCourses.find(c => c.classId === ($('offWxCourse')?.value || ''))
-    const course = $('offCourse').value.trim() || (isWxBatch ? (courseObj?.courseName || '云课堂回放') : '')
+    const cloud = state.dashEntry === 'cloud_offline'
+    const saveOnly = cloud && $('cloudSaveOnly').checked
+    const mode = saveOnly ? 'assets_only' : $('offMode').value
+    const catalog = cloud && state.cloudCatalog
+    const lessons = catalog ? [...state.selectedCatalogIndexes].map(i => catalog.lessons[i]) : []
+    const tabId = $('offCloudTab').value
+    if (catalog && !catalog.selectedCourse) return toast('请先在上方课程目录里选择一门课程', 'warning')
+    if (catalog && !lessons.length) return toast('请勾选课次，或点「检测单节 MP4」切换为单节下载', 'warning')
+    if (cloud && !catalog && !tabId) return toast('请先登录并同步课程，或打开单节播放页', 'warning')
+    const course = $('offCourse').value.trim() || catalog?.selectedCourse || (cloud ? '云课堂回放' : '')
     if (!course) return toast('请填写课程名称', 'warning')
-    const wantAstraDirect = Boolean(
-      state.config?.astraDirectVideo
-      && state.dashEntry === 'local_mp4'
-      && mode !== 'assets_only'
-      && $('offUseAstraVideo')?.checked
-    )
-    const runStart = async (directConfirmed = false, directConsent = null) => {
+    const runStart = async () => {
       const common = {
         course,
         mode,
@@ -4004,7 +3673,6 @@ function bindEvents() {
         templateId: $('offTemplate').value || state.config?.noteTemplate || 'standard',
         week: state.matchedLessonMeta?.weekMeta || state.matchedLessonMeta?.week || '',
         section: state.matchedLessonMeta?.section || '',
-        timeRanges: $('offTimeRanges').value.trim() || null,
         slideOffsetSec: Number($('offSlideOffset').value || 0),
         slideInterval: Number($('offSlideInterval').value || 3),
         slideDiffThreshold: Number($('offSlideDiff').value || 0.02),
@@ -4012,11 +3680,6 @@ function bindEvents() {
         enableFilter: $('offEnableFilter').checked,
         vision: $('offVision').checked,
         keepVideo: $('offKeepVideo').checked,
-        ...(wantAstraDirect ? {
-          directVideo: true,
-          directVideoConfirmed: directConfirmed,
-          directVideoConsent: directConsent,
-        } : {}),
         assets: {
           audio: $('offAssetAudio').checked,
           transcript: $('offAssetTranscript').checked,
@@ -4032,17 +3695,23 @@ function bindEvents() {
       }
       try {
         if (state.dashEntry === 'cloud_offline') {
-          const selected = [...state.wxSelectedVideoIds]
-          if (!selected.length) return toast('请先勾选至少 1 节回放视频', 'warning')
-          if (selected.length > 20) return toast('单次最多批量加入 20 节回放视频，请分批加入', 'warning')
           const btn = $('offStartBtn')
           btn.disabled = true
           try {
-            const res = await api('wx-videos-enqueue', {
-              ...common,
-              videos: selected.map(id => ({videoId: id})),
-              cameraMode: $('offWxCameraMode')?.value || 'auto',
-            })
+            if (saveOnly) {
+              common.keepVideo = true
+              common.assets = {audio: false, transcript: false, slides: false, ocr: false}
+              common.skipNote = true
+            }
+            if (catalog) {
+              await api('cloud-batch-enqueue', {...common, tabId: catalog.tabId, semester: catalog.semester,
+                catalogCourse: catalog.selectedCourse, lessons, slideTrackKey: $('offSlideSource').value})
+              state.selectedCatalogIndexes.clear()
+              renderCloudCatalog()
+            } else {
+              await api('offline-enqueue', {...common, sourceKind: 'cloud', tabId,
+                audioTrackKey: $('offAudioSource').value, slideTrackKey: $('offSlideSource').value})
+            }
             clearStagedCoursewareUI()
             navigate('tasks')
             await pollNow()
@@ -4102,68 +3771,7 @@ function bindEvents() {
       } catch (err) { toast(err, 'error') }
     }
 
-    if (wantAstraDirect) {
-      if ($('offTimeRanges').value.trim()) {
-        return toast('GPT-6.3 Astra 直接视频理解会上传完整本地视频，暂不支持自定义时间段裁剪；请清空时间段后再确认', 'warning')
-      }
-      const maxBytes = state.astraVideo?.maxVideoBytes || (512 * 1024 * 1024)
-      const priceNote = state.astraVideo?.referencePriceNote || '按实际检视的视频画面/音频与输出 Token 计费（官方标准档参考：输入 $8 / 1M、输出 $40 / 1M）。'
-      if (state.offlineLocalFiles.length > 0) {
-        if (state.offlineLocalFiles.length > 1) {
-          return toast('GPT-6.3 Astra 直接视频理解需逐任务确认单个本地视频，请一次仅选择 1 个 MP4/WebM 文件', 'warning')
-        }
-        const f = state.offlineLocalFiles[0]
-        if (f.size > maxBytes) {
-          return toast(`文件 ${f.name}（${formatBytes(f.size)}）超过 512 MB 单文件上限，请压缩或改用本地离线解析`, 'warning')
-        }
-        const consent = {
-          baseURL: state.config.baseURL,
-          model: state.config.model,
-          fileName: f.name,
-          sizeBytes: f.size,
-        }
-        openConfirmModal(
-          '确认上传本地视频至 GPT-6.3 Astra',
-          `本次任务将把已授权的本地视频“${f.name}”（${formatBytes(f.size)}，包含画面与音频）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${astraBackgroundNotice(state.config.baseURL)}${priceNote} 确认继续并承担相应费用？`,
-          () => runStart(true, consent),
-        )
-        return
-      }
-      const raw = $('offLocalPathInput').value.trim()
-      const paths = raw ? raw.split(/[;；\n]+/).map(s => s.trim()).filter(Boolean) : state.offlineLocalPaths
-      if (!paths.length) return toast('请先选择或填写要分析的本地 MP4/WebM 视频', 'warning')
-      if (paths.length > 1) {
-        return toast('GPT-6.3 Astra 直接视频理解需逐任务确认单个本地视频，请一次仅输入 1 个 MP4/WebM 路径', 'warning')
-      }
-      try {
-        const probe = await api('offline-probe-local', {paths: [paths[0]], mode})
-        const fInfo = probe.files?.[0]
-        if (!fInfo || !fInfo.hasVideo) {
-          return toast('目标文件为纯音频或不含有效视频轨，无法使用 GPT-6.3 Astra 直接视频理解', 'warning')
-        }
-        const fmt = String(fInfo.containerFormat || '').toLowerCase()
-        if (fmt !== 'mp4' && fmt !== 'webm') {
-          return toast(`文件格式（${fmt || '未知'}）不受支持，GPT-6.3 Astra 直传仅支持 MP4 / WebM`, 'warning')
-        }
-        if (Number(fInfo.sizeBytes || 0) > maxBytes) {
-          return toast(`文件 ${fInfo.fileName}（${formatBytes(fInfo.sizeBytes)}）超过 512 MB 单文件上限`, 'warning')
-        }
-        const consent = {
-          baseURL: state.config.baseURL,
-          model: state.config.model,
-          fileName: fInfo.fileName,
-          sizeBytes: fInfo.sizeBytes,
-          fingerprint: fInfo.fingerprint,
-        }
-        openConfirmModal(
-          '确认上传本地视频至 GPT-6.3 Astra',
-          `本次任务将把已授权的本地视频“${fInfo.fileName}”（${fmt.toUpperCase()} · ${formatBytes(fInfo.sizeBytes)} · 时长 ${formatDuration(fInfo.duration)}，包含${fInfo.hasAudio ? '画面与音频' : '视频画面（无音轨）'}）通过 OpenAI 官方 Files + Responses（video_read）接口上传至 ${state.config.baseURL}（模型：${state.config.model}）直接生成笔记，完成后尝试自动删除云端临时文件。不会用逐字稿或抽帧冒充，也不会自动切换服务商。${astraBackgroundNotice(state.config.baseURL)}${priceNote} 确认继续并承担相应费用？`,
-          () => runStart(true, consent),
-        )
-      } catch (err) { toast(err, 'error') }
-      return
-    }
-    await runStart(false, null)
+    await runStart()
   })
 
   // Resource Policy buttons
@@ -4325,7 +3933,7 @@ function bindEvents() {
   $('offLocalPathInput').addEventListener('input', e => {
     prefill('off', cleanCourseName(e.target.value.split(/[;；\n]/)[0].trim(), true))
   })
-  for (const prefix of ['off', 'task']) {
+  for (const prefix of ['off']) {
     $(prefix + 'Course').addEventListener('input', e => {
       e.target.dataset.manual = e.target.value.trim() ? '1' : ''
       updateCourseTemplate(prefix)
@@ -4336,121 +3944,50 @@ function bindEvents() {
     })
     $(prefix + 'Preset').addEventListener('change', e => { e.target.dataset.manual = '1' })
   }
-  $('taskAutoGen')?.addEventListener('change', () => updatePrivacyHints())
-  $('taskBrowserTab')?.addEventListener('change', e => {
-    state.selectedTab = e.target.value
-    state.userPickedTab = Boolean(state.selectedTab)
-    syncCourseNameFromTab(state.selectedTab)
-    syncActionButtons()
-  })
-
-  const openBrowserFn = async () => {
+  const openBrowserFn = async (action = 'browser-open') => {
+    const sync = action !== 'browser-open'
+    if (state.campusOpening || (sync && state.catalogBusy)) return
+    if (sync) {
+      state.campusOpening = true
+      state.campusSyncUntil = Date.now() + 180000
+      $('openCloudReplay').disabled = $('openCampusSso').disabled = true
+      $('openCloudReplay').textContent = '正在连接…'
+      $('offTrackSummary').textContent = '正在连接学校…'
+    }
     try {
-      const res = await api('browser-open')
+      const res = await api(action)
       state.selectedTab = ''
       state.userPickedTab = false
+      if (sync) state.campusOpening = false
       renderTabs(res)
-    } catch (err) { toast(err, 'error') }
-  }
-  $('taskBrowserOpen')?.addEventListener('click', openBrowserFn)
-  $('taskRefreshTabs')?.addEventListener('click', async () => {
-    try {
-      renderTabs(await api('browser-tabs'))
-    } catch (err) { toast(err, 'error') }
-  })
-
-
-  // Task Center composer tabs & experimental mode
-  for (const btn of qsa('#taskComposerTabs .tab-btn')) {
-    btn.addEventListener('click', () => activateComposerTab(btn.dataset.subtab))
-  }
-  $('toggleExperimentalMulti').addEventListener('change', async e => {
-    try {
-      const res = await api('preferences', {experimentalMultiCourse: e.target.checked})
-      state.preferences = res.preferences
-      syncActionButtons()
     } catch (err) {
-      e.target.checked = !e.target.checked
+      if (sync) {
+        state.campusSyncUntil = 0
+        $('openCloudReplay').textContent = '登录并同步课程'
+        $('offTrackSummary').textContent = err.message
+      }
       toast(err, 'error')
-    }
-  })
-
-  $('taskProbeBtn').addEventListener('click', async () => {
-    const tabId = $('taskBrowserTab').value
-    if (!tabId) return
-    const box = $('taskProbeResult')
-    box.hidden = false
-    box.textContent = '正在探测课程播放器…'
-    try {
-      const info = await api('browser-probe', {tabId})
-      if (!info.hasVideo) {
-        box.textContent = '未在该标签页检测到 <video> 播放器，请确认课程视频已加载。'
-      } else {
-        box.textContent = `检测到播放器：进度 ${formatDuration(info.currentTime || 0)} / ${formatDuration(info.duration || 0)} · `
-          + `倍速 ${info.rate || 1}× · ${info.paused ? '已暂停' : '播放中'}${info.muted ? ' · 静音' : ''} · `
-          + `独立音轨 API (captureStream)：${info.supported ? '支持（可尝试实验性独立采集）' : '不支持（请使用单课模式）'}`
+    } finally {
+      if (sync) {
+        state.campusOpening = false
+        $('openCloudReplay').disabled = $('openCampusSso').disabled = state.catalogBusy
       }
-    } catch (err) {
-      box.textContent = err.message
     }
+  }
+  for (const id of ['openVideos', 'taskVideos']) $(id).addEventListener('click', () => navigate('videos'))
+  $('refreshVideos').addEventListener('click', refreshVideos)
+  $('videoFolder').addEventListener('click', () => api('open-video-folder').catch(err => toast(err, 'error')))
+  $('videoSearch').addEventListener('input', renderVideos)
+  $('videoSort').addEventListener('change', renderVideos)
+  $('videoPlayer').addEventListener('error', () => { $('videoPlaybackError').hidden = false })
+  $('modalVideo').addEventListener('close', () => {
+    const player = $('videoPlayer')
+    player.pause()
+    player.removeAttribute('src')
+    player.load()
   })
-
-  $('taskBrowserStart').addEventListener('click', async () => {
-    try {
-      const multiMode = Boolean(state.preferences.experimentalMultiCourse)
-      if (!multiMode && state.status?.recording) {
-        await api('stop')
-        await pollNow()
-        await refreshLibrary()
-        return
-      }
-      const tabId = $('taskBrowserTab').value
-      if (!tabId) throw new Error('请先选择录播课标签页')
-      const course = $('taskCourse').value.trim() || cleanCourseName(state.tabMap.get(tabId)?.title) || '课堂实录'
-      await api('browser-start', {
-        course,
-        preset: $('taskPreset').value,
-        templateId: $('taskTemplate').value,
-        tabId,
-        speed: Number($('taskSpeed').value),
-        autoGenerate: $('taskAutoGen').checked,
-        isolated: multiMode,
-        ...destinationPayload(),
-      })
-      await pollNow()
-    } catch (err) { toast(err, 'error') }
-  })
-
-  // Screen capture controls
-  $('refreshWinBtn').addEventListener('click', () => refreshWindows().catch(err => toast(err, 'error')))
-  $('windowPick').addEventListener('change', () => {
-    const w = state.windowMap.get($('windowPick').value)
-    if (!w) return
-    state.region = w.rect
-    $('screenRegionLabel').textContent = `窗口选区：${w.rect[2]} × ${w.rect[3]}`
-    if (!$('screenCourse').value.trim()) $('screenCourse').value = w.title.replace(/[\\/]/g, ' · ').slice(0, 60)
-    syncActionButtons()
-  })
-  $('pickRegionBtn').addEventListener('click', async () => {
-    try {
-      const box = await api('select')
-      if (!box) return
-      if (Math.min(box[2], box[3]) < 32) throw new Error('选区过小，请重新框选')
-      state.region = box
-      $('windowPick').value = ''
-      $('screenRegionLabel').textContent = `自由框选：${box[2]} × ${box[3]} (${box[0]}, ${box[1]})`
-      syncActionButtons()
-    } catch (err) { toast(err, 'error') }
-  })
-  $('startScreenBtn').addEventListener('click', async () => {
-    try {
-      const course = $('screenCourse').value.trim()
-      if (!course) throw new Error('请填写课程名称')
-      await api('start', {course, preset: $('screenPreset').value, region: state.region})
-      await pollNow()
-    } catch (err) { toast(err, 'error') }
-  })
-
+  $('openCloudReplay').addEventListener('click', () => openBrowserFn('campus-login'))
+  $('openCampusSso').addEventListener('click', () => openBrowserFn('campus-sso'))
   // Task Center import
   $('importCourse').addEventListener('input', e => {
     e.target.dataset.manual = e.target.value.trim() ? '1' : ''
@@ -4472,7 +4009,7 @@ function bindEvents() {
   })
   $('cancelActiveGenBtn').addEventListener('click', async () => {
     try {
-      await api('generate-cancel')
+      await api('generate-cancel', {sessionId: state.status?.generation?.sessionId})
     } catch (err) { toast(err, 'error') }
   })
 
@@ -4496,7 +4033,12 @@ function bindEvents() {
         c.setAttribute('aria-pressed', String(chip === c))
       }
       state.searchField = chip.dataset.field
-      if ($('libSearchInput').value.trim()) runFullTextSearch()
+      const input = $('libSearchInput')
+      const scope = chip.textContent.trim()
+      input.placeholder = state.searchField ? `只搜${scope}，请输入关键词` : '输入关键词，搜索全部来源'
+      input.setAttribute('aria-label', `搜索${scope}`)
+      runFullTextSearch()
+      if (!input.value.trim()) input.focus({preventScroll: true})
     })
   }
   for (const id of ['libFilterCourse', 'libFilterTag', 'libFilterStart', 'libFilterEnd', 'libFavOnly']) {
@@ -4620,6 +4162,8 @@ function bindEvents() {
   $('expTranscriptMdBtn')?.addEventListener('click', () => runBackendExport('transcript_md', {timeAxis: $('expTimeAxis')?.value || 'auto'}))
   $('expDocxBtn').addEventListener('click', () => runBackendExport('docx'))
   $('expPdfBtn').addEventListener('click', () => runBackendExport('pdf'))
+  $('readerPptx').onclick = () => runBackendExport('slides_pptx')
+  $('expPptx').onclick = () => runBackendExport('slides_pptx', {autoCrop: $('expSlidesAutoCrop').checked})
   $('expSlidesPreviewBtn')?.addEventListener('click', () => openSlideDeckModal())
   $('expSlidesOnlyBtn')?.addEventListener('click', () => runBackendExport('slides_pdf', {
     includeNotes: false,
@@ -4649,7 +4193,6 @@ function bindEvents() {
   $('setModel').addEventListener('input', syncModelSelection)
   for (const [id, event] of [['setBaseUrl', 'input'], ['setProviderPreset', 'change']]) {
     $(id).addEventListener(event, () => {
-      $('setAstraDirectVideo').checked = false
       resetEndpointFields()
     })
   }
@@ -4699,7 +4242,7 @@ function bindEvents() {
         clearKey: $('setClearKey').checked,
         model: $('setModel').value.trim(),
         vision: $('setVision').checked,
-        astraDirectVideo: Boolean($('setAstraDirectVideo')?.checked),
+        astraDirectVideo: false,
         noteTemplate: $('setNoteTemplate').value,
         chunkStrategy: $('setChunkStrategy').value,
         noteRequirements: $('setNoteRequirements').value,
@@ -4707,7 +4250,6 @@ function bindEvents() {
         profileName: $('profileName').value.trim(),
         notePrices: state.editPrices,
       })
-      $('offUseAstraVideo').checked = false
       applyInitPayload(res)
       updateOfflineModeUI()
       renderSettingsView()
@@ -4886,12 +4428,6 @@ function bindEvents() {
     if (!state.genTarget) return
     const cfg = profileById($('genProfile').value)
     if (!cfg) return
-    const useAstra = Boolean(cfg?.astraDirectVideo && $('genUseAstraVideo')?.checked)
-    const confirmedAstra = Boolean($('genAstraUploadConfirm')?.checked)
-    if (useAstra && !confirmedAstra) {
-      toast('请先勾选确认上传本地视频授权，或取消勾选以使用原有本地逐字稿流程（本地视频未上传）', 'warning')
-      return
-    }
     $('modalGenerate').close()
     try {
       await api('generate-start', {
@@ -4902,24 +4438,11 @@ function bindEvents() {
         userRequirements: $('genRequirements').value.trim(),
         expectedRevision: state.genTarget.revision,
         forceRefresh: $('genForceRefresh').checked,
-        ...(useAstra ? {
-          directVideo: true,
-          directVideoConfirmed: true,
-          directVideoConsent: {
-            baseURL: cfg.baseURL,
-            model: cfg.model,
-            fileName: state.genTarget.media?.fileName || '',
-            sizeBytes: Number(state.genTarget.media?.sizeBytes || 0),
-            fingerprint: state.genTarget.media?.fingerprint || '',
-          },
-        } : {}),
         profileId: cfg.id,
         ...destinationPayload(cfg),
       })
       toast(
-        useAstra
-          ? `已开始 GPT-6.3 Astra 直接视频笔记生成：《${state.genTarget.course}》，可在任务中心查看进度或取消`
-          : `已开始后台生成《${state.genTarget.course}》笔记，可在任务中心查看实时进度`,
+          `已开始后台生成《${state.genTarget.course}》笔记，可在任务中心查看实时进度`,
         'success',
       )
       navigate('tasks')
@@ -5063,183 +4586,6 @@ function bindEvents() {
     if (state.onbStep < 4) { state.onbStep++; syncOnboardingStep() }
     else completeOnboarding()
   })
-
-  // Terminal Teaching Evaluation handlers
-  $('evalWechatStartBtn').addEventListener('click', async () => {
-    try {
-      const res = await api('eval-capture-start')
-      renderEvalState(res)
-      startEvalCapturePoll()
-    } catch (err) {
-      toast(err, 'error')
-      $('evalStatusBox').textContent = err.message
-    }
-  })
-  $('evalWechatStopBtn').addEventListener('click', async () => {
-    stopEvalCapturePoll()
-    try {
-      renderEvalState(await api('eval-capture-stop'))
-    } catch (err) { toast(err, 'error') }
-  })
-  $('evalFetchBtn').addEventListener('click', async () => {
-    try {
-      const res = await api('eval-tasks', {})
-      renderEvalState(res)
-    } catch (err) {
-      $('evalStatusBox').textContent = err.message
-      toast(err, 'error')
-    }
-  })
-  $('evalSelectAllBtn').addEventListener('click', () => {
-    const boxes = [...$('evalTaskList').querySelectorAll('input[type=checkbox]:not(:disabled)')]
-    if (!boxes.length) return
-    const allChecked = boxes.every(b => b.checked)
-    for (const b of boxes) b.checked = !allChecked
-    syncEvalSubmitBtn()
-  })
-  $('evalSubmitBtn').addEventListener('click', () => {
-    const taskIds = [...$('evalTaskList').querySelectorAll('input[type=checkbox]:checked:not(:disabled)')].map(b => b.value)
-    if (!taskIds.length) return toast('请至少选择一门待评课程', 'warning')
-    const midScore = $('evalModeSelect').value === 'mid'
-    const modeLabel = midScore ? '97 分档（免强制评语）' : '100 分（附评语）'
-    openConfirmModal(
-      '确认提交期末评教',
-      `将以「${modeLabel}」提交选中的 ${taskIds.length} 门期末评教。确认继续？`,
-      async () => {
-        state.evalSubmitting = true
-        syncEvalSubmitBtn()
-        try {
-          const res = await api('eval-submit', {
-            activityId: state.evalState?.activityId || '',
-            taskIds,
-            comment: $('evalCommentInput').value.trim(),
-            midScore,
-          })
-          const map = new Map((res.results || []).map(r => [r.taskId, r]))
-          renderEvalState(state.evalState, map)
-          const summary = `提交完成：成功 ${res.succeeded} 门，失败 ${res.failed} 门`
-          $('evalStatusBox').textContent = summary
-          toast(summary, res.failed ? 'warning' : 'success')
-        } catch (err) {
-          $('evalStatusBox').textContent = err.message
-          toast(err, 'error')
-        } finally {
-          state.evalSubmitting = false
-          syncEvalSubmitBtn()
-        }
-      },
-    )
-  })
-
-  // In-class Teaching Evaluation handlers
-  $('inclassFetchBtn').addEventListener('click', async () => {
-    try {
-      const res = await api('eval-inclass-tasks', {})
-      renderEvalState(res)
-      const openCount = res.inclassOpen?.length || 0
-      const box = $('inclassStatusBox')
-      box.hidden = false
-      box.textContent = openCount
-        ? `发现 ${openCount} 条进行中的随堂评教（历史总计 ${res.inclassTotal || 0} 条）。`
-        : `当前没有开放中的随堂评教（历史记录 ${res.inclassTotal || 0} 条均已结束或已完成）。`
-    } catch (err) {
-      $('inclassStatusBox').hidden = false
-      $('inclassStatusBox').textContent = err.message
-      toast(err, 'error')
-    }
-  })
-  $('inclassSelectAllBtn').addEventListener('click', () => {
-    const boxes = [...$('inclassTaskList').querySelectorAll('input[type=checkbox]:not(:disabled)')]
-    if (!boxes.length) return
-    const allChecked = boxes.every(b => b.checked)
-    for (const b of boxes) b.checked = !allChecked
-    syncInclassSubmitBtn()
-  })
-  $('inclassSubmitBtn').addEventListener('click', () => {
-    const eventIds = [...$('inclassTaskList').querySelectorAll('input[type=checkbox]:checked:not(:disabled)')].map(b => b.value)
-    if (!eventIds.length) return toast('请至少选择一条随堂评教', 'warning')
-    const stars = Number($('inclassStarsSelect').value || 5)
-    openConfirmModal(
-      '确认提交随堂评教',
-      `将以「${stars} 星」自动提交选中的 ${eventIds.length} 条随堂评教。确认继续？`,
-      async () => {
-        state.inclassSubmitting = true
-        syncInclassSubmitBtn()
-        try {
-          const res = await api('eval-inclass-submit', {
-            eventIds,
-            stars,
-            comment: $('inclassCommentInput').value.trim(),
-            selectGoodTags: Boolean($('inclassGoodTagsCheck').checked),
-          })
-          const map = new Map((res.results || []).map(r => [r.eventId, r]))
-          renderEvalState(state.evalState, new Map(), map)
-          const msg = `随堂评教完成：成功 ${res.succeeded} 条，失败 ${res.failed} 条`
-          $('inclassStatusBox').hidden = false
-          $('inclassStatusBox').textContent = msg
-          toast(msg, res.failed ? 'warning' : 'success')
-        } catch (err) {
-          $('inclassStatusBox').hidden = false
-          $('inclassStatusBox').textContent = err.message
-          toast(err, 'error')
-        } finally {
-          state.inclassSubmitting = false
-          syncInclassSubmitBtn()
-        }
-      },
-    )
-  })
-  $('inclassCodeSubmitBtn').addEventListener('click', async () => {
-    const code = $('inclassDynamicCodeInput').value.trim()
-    if (!code) return toast('请输入课堂随堂评教动态码', 'warning')
-    const stars = Number($('inclassStarsSelect').value || 5)
-    $('inclassCodeSubmitBtn').disabled = true
-    try {
-      const res = await api('eval-inclass-code', {
-        dynamicCode: code,
-        stars,
-        comment: $('inclassCommentInput').value.trim(),
-        selectGoodTags: Boolean($('inclassGoodTagsCheck').checked),
-      })
-      const label = [res.courseName, res.creatorName].filter(Boolean).join(' · ')
-      const msg = label ? `${label}：${res.message}` : res.message
-      $('inclassStatusBox').hidden = false
-      $('inclassStatusBox').textContent = msg
-      toast(msg, res.ok ? 'success' : 'error')
-      if (res.ok) $('inclassDynamicCodeInput').value = ''
-    } catch (err) {
-      $('inclassStatusBox').hidden = false
-      $('inclassStatusBox').textContent = err.message
-      toast(err, 'error')
-    } finally {
-      $('inclassCodeSubmitBtn').disabled = false
-    }
-  })
-  $('inclassAutoStartBtn').addEventListener('click', async () => {
-    try {
-      const res = await api('eval-inclass-auto-start', {
-        intervalSec: Number($('inclassAutoIntervalSelect').value || 60),
-        stars: Number($('inclassStarsSelect').value || 5),
-        comment: $('inclassCommentInput').value.trim(),
-        selectGoodTags: Boolean($('inclassGoodTagsCheck').checked),
-      })
-      renderEvalState(res)
-      startEvalCapturePoll()
-    } catch (err) {
-      $('inclassStatusBox').hidden = false
-      $('inclassStatusBox').textContent = err.message
-      toast(err, 'error')
-    }
-  })
-  $('inclassAutoStopBtn').addEventListener('click', async () => {
-    try {
-      const res = await api('eval-inclass-auto-stop', {})
-      renderEvalState(res)
-      if (!res.captureRunning && !res.autoInclassRunning) stopEvalCapturePoll()
-    } catch (err) {
-      toast(err, 'error')
-    }
-  })
 }
 
 function activateSettingsTab(name) {
@@ -5380,7 +4726,7 @@ function renderSlideDeckModal(deck) {
   $('deckStatsLabel').textContent = `共保留 ${deck.activeCount}/${deck.keptCount} 页（原帧 ${st.sourceFrames || 0} 张 · 去重 ${st.skippedDuplicate || 0} · 动画合并 ${st.progressiveMerged || 0} · 过滤黑屏/摄像头 ${(st.skippedBlank || 0) + (st.skippedWebcam || 0)}）`
   const slides = deck.slides || []
   if (!slides.length) {
-    grid.append(el('p', {className: 'muted-empty', text: '该课程暂无可用 PPT 关键帧（请使用“完整图文模式”或录制模式提取关键帧）。'}))
+    grid.append(el('p', {className: 'muted-empty', text: '该课程暂无可用 PPT 关键帧（请使用“完整图文模式”提取关键帧）。'}))
     return
   }
   slides.forEach((slide, idx) => {
@@ -5661,8 +5007,8 @@ async function startSelfUpdateFlow() {
   if (!info?.hasUpdate || !info?.canSelfUpdate) {
     return toast(info?.selfUpdateHint || '当前版本暂不支持应用内自动更新', 'warning')
   }
-  if (state.status?.recordingState === 'recording' || state.offlineTasks?.some(t => t.status === 'running')) {
-    return toast('请先停止当前录制或等待离线任务完成后再更新', 'warning')
+  if (state.offlineTasks?.some(t => t.status === 'running')) {
+    return toast('请先等待离线任务完成后再更新', 'warning')
   }
   try {
     const st = await api('update-status')
@@ -5805,145 +5151,81 @@ async function runUpdateCheck(silent = false) {
   }
 }
 
-async function refreshEvalState() {
-  const st = await api('eval-state')
-  renderEvalState(st)
-  if (st.captureRunning || st.autoInclassRunning) startEvalCapturePoll()
-  else stopEvalCapturePoll()
-  return st
-}
-
-function startEvalCapturePoll() {
-  if (state.evalPollTimer) return
-  state.evalPollTimer = setInterval(() => {
-    const needPoll = state.view === 'evaluation' || (state.view === 'dashboard' && state.dashEntry === 'cloud_offline')
-    if (!needPoll) return
-    api('eval-state').then(st => {
-      renderEvalState(st)
-      if (!st.captureRunning && !st.autoInclassRunning) stopEvalCapturePoll()
-    }).catch(() => stopEvalCapturePoll())
-  }, 1500)
-}
-
-function stopEvalCapturePoll() {
-  if (state.evalPollTimer) {
-    clearInterval(state.evalPollTimer)
-    state.evalPollTimer = null
+async function refreshVideos() {
+  const request = ++state.videoRequest
+  $('refreshVideos').disabled = true
+  try {
+    const result = await api('downloaded-videos')
+    if (request !== state.videoRequest) return
+    state.downloadedVideos = result.videos
+    renderVideos()
+  } catch (err) {
+    if (request !== state.videoRequest) return
+    $('videoSummary').textContent = '刷新失败，请检查下载目录后重试'
+    toast(err, 'error')
+  } finally {
+    if (request === state.videoRequest) $('refreshVideos').disabled = false
   }
 }
 
-function syncEvalSubmitBtn() {
-  const btn = $('evalSubmitBtn')
-  if (!btn) return
-  const checked = $('evalTaskList').querySelectorAll('input[type=checkbox]:checked:not(:disabled)').length
-  btn.disabled = Boolean(state.evalSubmitting || !state.evalState?.activityId || !checked)
-  btn.textContent = state.evalSubmitting
-    ? '正在提交评教…'
-    : (checked ? `一键提交选中评教 (${checked})` : '一键提交选中评教')
+function playDownload(video, title) {
+  $('videoTitle').textContent = title
+  $('videoPlaybackError').hidden = true
+  const player = $('videoPlayer')
+  player.src = video.streamUrl
+  $('modalVideo').showModal()
+  player.play().catch(err => {
+    if (err.name !== 'AbortError' && err.name !== 'NotAllowedError') $('videoPlaybackError').hidden = false
+  })
 }
 
-function syncInclassSubmitBtn() {
-  const btn = $('inclassSubmitBtn')
-  if (!btn) return
-  const checked = $('inclassTaskList').querySelectorAll('input[type=checkbox]:checked:not(:disabled)').length
-  btn.disabled = Boolean(state.inclassSubmitting || !checked)
-  btn.textContent = state.inclassSubmitting
-    ? '正在提交随堂…'
-    : (checked ? `一键提交随堂评教 (${checked})` : '一键提交随堂评教')
-}
-
-function renderEvalState(st, resultsMap = new Map(), inclassResultsMap = new Map()) {
-  if (!st) return
-  const wasLoggedIn = Boolean(state.evalState?.loggedIn)
-  state.evalState = st
-  renderWxLoginState(st)
-  if (st.loggedIn && !wasLoggedIn && !state.wxCourses.length && !state.wxLoading) {
-    loadWxCourses().catch(() => {})
+function renderVideos() {
+  const list = $('videoList')
+  const query = $('videoSearch').value.trim().toLowerCase()
+  const all = state.downloadedVideos
+  const videos = all.filter(v => [v.fileName, ...v.sessions.map(s => s.course + ' ' + s.lesson)]
+    .some(text => text.toLowerCase().includes(query)))
+  const titleFor = v => {
+    const s = v.sessions[0]
+    if (!s) return v.fileName
+    return [s.course, s.lesson, v.role === 'slide' ? '课件机位' : ''].filter(Boolean).join(' · ')
   }
-  const badge = $('evalAuthBadge')
-  if (badge) {
-    badge.textContent = st.loggedIn
-      ? `已登录 · ${st.userName || st.userId}`
-      : (st.captureRunning ? '正在等待微信打开小程序…' : '未登录')
+  const order = $('videoSort').value
+  if (order === 'course') videos.sort((a,b) => titleFor(a).localeCompare(titleFor(b), 'zh-CN', {numeric: true}))
+  if (order === 'size') videos.sort((a,b) => b.sizeBytes - a.sizeBytes)
+  const count = query ? '匹配 ' + videos.length + ' / ' + all.length : '已下载 ' + all.length
+  $('videoSummary').textContent = count + ' 个视频 · ' + formatBytes(videos.reduce((sum,v) => sum + v.sizeBytes, 0))
+  list.replaceChildren()
+  if (!videos.length) {
+    list.append(el('p', {className: 'muted-empty', text: query ? '没有匹配的视频，请更换关键词。' : '还没有下载的视频。在工作台选择云课堂，下载完成的 MP4 会显示在这里。'}))
+    return
   }
-  $('evalWechatStartBtn').disabled = Boolean(st.captureRunning)
-  $('evalWechatStopBtn').hidden = !st.captureRunning
-
-  const statusBox = $('evalStatusBox')
-  if (st.captureError) {
-    statusBox.textContent = st.captureError
-  } else if (st.captureMessage) {
-    statusBox.textContent = st.captureMessage
-  } else if (st.loggedIn) {
-    statusBox.textContent = `已登录：${st.userName || st.userId}，共 ${st.tasks?.length || 0} 门待评教课程。`
-  }
-
-  const listBox = $('evalTaskList')
-  const tasks = st.tasks || []
-  listBox.replaceChildren()
-  if (!tasks.length) {
-    listBox.append(el('p', {className: 'muted-empty', text: '暂无待评教课程。点击上方「微信打开即登录」并在 PC 微信打开学校小程序后将自动显示。'}))
-  } else {
-    for (const task of tasks) {
-      const row = el('div', {className: 'eval-task-row'})
-      const label = el('label')
-      const cb = document.createElement('input')
-      cb.type = 'checkbox'
-      cb.value = task.id
-      const res = resultsMap.get(task.id)
-      cb.checked = !(res && res.ok)
-      cb.disabled = Boolean(res && res.ok)
-      cb.addEventListener('change', syncEvalSubmitBtn)
-      label.append(cb, el('span', {text: `${task.courseName || '未命名课程'} · ${task.teacherName || '未知教师'}`}))
-      const metaText = res ? res.message : '待评教'
-      row.append(label, el('span', {className: 'eval-task-meta', text: metaText}))
-      listBox.append(row)
+  for (const v of videos) {
+    const title = titleFor(v)
+    const duration = v.sessions[0]?.duration
+    const info = [duration ? formatDuration(duration) : '', formatBytes(v.sizeBytes), formatDateTime(v.modified)].filter(Boolean)
+    const links = el('div', {className: 'video-actions'})
+    if (v.sessions.length === 1) {
+      links.append(el('button', {type: 'button', className: 'btn-ghost btn-sm', text: '查看课程',
+        onClick: () => openSessionInReader(v.sessions[0].sessionId)}))
+    } else if (v.sessions.length > 1) {
+      const select = el('select', {'aria-label': '查看关联课程'})
+      select.add(new Option('关联课程（' + v.sessions.length + '）', ''))
+      v.sessions.forEach((s, i) => select.add(new Option((i + 1) + '. ' + [s.course, s.lesson].filter(Boolean).join(' · '), s.sessionId)))
+      select.addEventListener('change', () => { if (select.value) openSessionInReader(select.value) })
+      links.append(select)
     }
-  }
-  syncEvalSubmitBtn()
-
-  const inclassBox = $('inclassTaskList')
-  const openItems = st.inclassOpen || []
-  inclassBox.replaceChildren()
-  if (!openItems.length) {
-    inclassBox.append(el('p', {className: 'muted-empty', text: '暂无进行中的随堂评教，可点击「刷新随堂列表」检测或输入动态码提交。'}))
-  } else {
-    for (const ev of openItems) {
-      const row = el('div', {className: 'eval-task-row'})
-      const label = el('label')
-      const cb = document.createElement('input')
-      cb.type = 'checkbox'
-      cb.value = ev.id
-      const res = inclassResultsMap.get(ev.id)
-      cb.checked = !(res && res.ok)
-      cb.disabled = Boolean(res && res.ok)
-      cb.addEventListener('change', syncInclassSubmitBtn)
-      const desc = `${ev.courseName || '未命名课程'} · ${ev.creatorName || '未知教师'}${ev.courseDate ? ' (' + ev.courseDate + ')' : ''}`
-      label.append(cb, el('span', {text: desc}))
-      const metaText = res ? res.message : '进行中'
-      row.append(label, el('span', {className: 'eval-task-meta', text: metaText}))
-      inclassBox.append(row)
-    }
-  }
-  syncInclassSubmitBtn()
-
-  const autoRunning = Boolean(st.autoInclassRunning)
-  const autoBadge = $('inclassAutoBadge')
-  if (autoBadge) {
-    autoBadge.textContent = autoRunning ? `监控中 · 每 ${st.autoInclassInterval || 60} 秒` : '未开启'
-  }
-  if ($('inclassAutoStartBtn')) $('inclassAutoStartBtn').hidden = autoRunning
-  if ($('inclassAutoStopBtn')) $('inclassAutoStopBtn').hidden = !autoRunning
-  if ($('inclassAutoIntervalSelect')) $('inclassAutoIntervalSelect').disabled = autoRunning
-  if (st.autoInclassStatus && $('inclassStatusBox')) {
-    $('inclassStatusBox').hidden = false
-    $('inclassStatusBox').textContent = st.autoInclassStatus
-  }
-  const logsBox = $('inclassAutoLogs')
-  if (logsBox) {
-    const logs = st.autoInclassLogs || []
-    logsBox.hidden = !logs.length
-    logsBox.replaceChildren(...logs.map(line => el('div', {text: line})))
+    links.append(el('button', {className: 'btn-secondary btn-sm', type: 'button', text: '定位文件',
+      onClick: () => api('reveal-video', {videoId: v.id}).catch(err => toast(err, 'error'))}))
+    list.append(el('div', {className: 'video-row'}, [
+      el('button', {className: 'video-play', type: 'button', 'aria-label': '播放 ' + title,
+        title: '播放视频', onClick: () => playDownload(v, title)}, [svgIcon('ic-play')]),
+      el('div', {className: 'video-info'}, [
+        el('strong', {text: title, title}),
+        el('small', {text: info.join(' · ')}),
+        v.sessions.length ? el('small', {text: v.fileName, title: v.fileName}) : null,
+      ]), links,
+    ]))
   }
 }
 
@@ -5955,7 +5237,7 @@ async function boot() {
   bindEvents()
   try {
     const data = await reloadInit()
-    for (const selId of ['taskPreset', 'screenPreset', 'importPreset', 'offPreset']) {
+    for (const selId of ['importPreset', 'offPreset']) {
       const sel = $(selId)
       if (!sel) continue
       sel.replaceChildren()
@@ -5966,8 +5248,6 @@ async function boot() {
     updateOfflineModeUI()
     state.waitingForLibrary = !data.libraryReady
     pollLoop()
-    refreshEvalState().catch(() => {})
-    refreshWindows().catch(() => {})
     if (data.libraryReady) await refreshLibrary(true)
     if (state.preferences.checkUpdatesOnStartup) {
       runUpdateCheck(true).catch(() => {})

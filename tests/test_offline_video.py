@@ -2,6 +2,7 @@
 from email.message import Message
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -76,6 +77,25 @@ class OfflineVideoTest(unittest.TestCase):
                      patch.object(video, "BLOCK", 16384)):
             mock.start()
             self.addCleanup(mock.stop)
+
+    def test_slow_range_does_not_block_next_request(self):
+        self.movie = self.movie[:8] + bytes(range(251)) * 600
+        advanced = threading.Event()
+
+        def delay(reply, start):
+            if start == video.BLOCK:
+                self.assertTrue(advanced.wait(3))
+            if start > video.WORKERS * video.BLOCK:
+                advanced.set()
+
+        self.change = delay
+        progress = []
+        path = self.root / "ranges.mp4"
+        with path.open("xb") as stream:
+            video._transfer(TRACK, stream, lambda n, total: progress.append(n), lambda: False)
+        self.assertEqual(path.read_bytes(), self.movie)
+        self.assertEqual(progress, sorted(progress))
+        self.assertEqual(progress[-1], len(self.movie))
 
     def test_full_import_with_one_interrupted_range(self):
         failed = set()

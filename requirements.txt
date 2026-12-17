@@ -9,4 +9,5 @@ websockets>=15,<17
 python-docx>=1.1,<2
 Pillow>=10,<14
 pypdf>=5,<8
+python-pptx>=1.0,<2
 pywebview>=6.0,<7; sys_platform == "win32"

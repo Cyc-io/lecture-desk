@@ -56,7 +56,7 @@ def friendly_media_error(exc: BaseException | str, *, stage: str = "音视频解
         return f"{stage}失败：音视频文件不完整、封装损坏或下载未完成（缺少关键索引信息），请确认原文件可正常播放后重试。"
 
     if "drm" in low or "encrypt" in low or "cenc" in low or "decryption" in low:
-        return f"{stage}失败：该媒体文件受加密/DRM 保护，无法离线解码；如为授权录播课请使用「实时后台挂课」模式。"
+        return f"{stage}失败：该媒体文件受加密/DRM 保护，无法离线解码。"
 
     if "codec" in low or "decoder" in low or "unsupported" in low:
         return f"{stage}失败：音视频编码格式不受当前解码器支持，请先使用常见格式（MP4/H.264/AAC 或 MP3/WAV/M4A）后重试。"

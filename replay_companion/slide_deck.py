@@ -849,6 +849,7 @@ def export_slide_deck_pdf(
     destination: str | Path,
     *,
     include_notes: bool = False,
+    pptx: bool = False,
     auto_crop: Optional[bool] = None,
     max_long_edge: int = 1600,
     jpeg_quality: int = 85,
@@ -903,6 +904,28 @@ def export_slide_deck_pdf(
     root = output_root(destination)
     suffix_label = "提取课件含讲解" if include_notes else "提取课件"
     stem = f"{session['course']}-{suffix_label}-{session_id[:8]}"
+    if pptx:
+        from io import BytesIO
+        from pptx import Presentation
+
+        deck = Presentation()
+        deck.slide_width = 12192000
+        deck.slide_height = 6858000
+        for page in rendered:
+            slide = deck.slides.add_slide(deck.slide_layouts[6])
+            w, h = page["outWidth"], page["outHeight"]
+            scale = min(deck.slide_width / w, deck.slide_height / h)
+            w, h = round(w * scale), round(h * scale)
+            slide.shapes.add_picture(BytesIO(page["jpeg"]), (deck.slide_width - w) // 2,
+                                     (deck.slide_height - h) // 2, w, h)
+        temp = temporary_file(root, ".pptx")
+        try:
+            deck.save(str(temp))
+            published = publish_unique(temp, root, stem, ".pptx")
+            return published, {"pageCount": len(rendered), "sizeBytes": published.stat().st_size}
+        finally:
+            temp.unlink(missing_ok=True)
+
     temp_pdf = temporary_file(root, ".pdf")
 
     try:

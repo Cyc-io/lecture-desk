@@ -1,6 +1,5 @@
 """Download a selected, authorized CPU lecture MP4. No credentials or redirects."""
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, ExitStack
 from dataclasses import dataclass, field
 import hashlib
@@ -30,6 +29,7 @@ class Track:
     paused: bool = False
     has_audio_hint: bool | None = None
     ready_state: int = 0
+    is_slides: bool = False
 
     @property
     def key(self):
@@ -43,6 +43,7 @@ class Track:
             height=self.height,
             duration=self.duration,
             primary=self.primary,
+            isSlides=self.is_slides,
             muted=self.muted,
             paused=self.paused,
             hasAudioHint=self.has_audio_hint,
@@ -62,7 +63,7 @@ def _parse_vod(src):
             or port != 7001 or not re.fullmatch(r"ylbvod\d*\.cpu\.edu\.cn", host)
             or not u.path.lower().endswith(".mp4")
             or not src.isascii() or re.search(r"[\x00-\x20\x7f\\?#]", src)):
-        raise Problem("仅支持已验证的云课堂 HTTPS MP4，其他来源请使用录制模式")
+        raise Problem("仅支持已验证的云课堂 HTTPS MP4，其他来源请导入本地视频")
     return host, port, u.path
 
 
@@ -94,6 +95,10 @@ def tracks(browser, tab_id):
                 else if (audioBytes > 0) hasAudioHint = true;
                 return {
                   i,
+                  slides: [v, v.parentElement, v.parentElement?.parentElement].some(el =>
+                    el && /ppt|slide|screen|desktop|courseware|课件|投屏|屏幕|电脑画面/i.test(
+                      [el.id, el.className, el.title, el.getAttribute('aria-label'), el.dataset.type].join(' ')
+                    )) || /ppt|screen|desktop|slide/i.test(v.currentSrc.split('?')[0].split('/').pop()),
                   src: v.mediaKeys ? '' : v.currentSrc,
                   w: v.videoWidth,
                   h: v.videoHeight,
@@ -124,6 +129,7 @@ def tracks(browser, tab_id):
             paused=bool(item.get("paused", False)),
             has_audio_hint=item.get("hasAudioHint"),
             ready_state=int(item.get("readyState") or 0),
+            is_slides=bool(item.get("slides")),
         ))
     return result
 
@@ -171,7 +177,7 @@ def _block(conn, path, first, last, identity, cancelled, host="ylbvod58.cpu.edu.
             conn.request("GET", path, headers=headers)
             with conn.getresponse() as res:
                 if res.status != 206:
-                    raise Problem(CAMPUS_HINT + f"学校媒体服务未提供分段数据（HTTP {res.status}），请改用录制模式")
+                    raise Problem(CAMPUS_HINT + f"学校媒体服务未提供分段数据（HTTP {res.status}），请导入本地视频")
                 if res.headers.get_content_type() != "video/mp4":
                     raise Problem(CAMPUS_HINT + "未收到 MP4 媒体数据")
                 match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", res.getheader("Content-Range", ""))
@@ -215,28 +221,34 @@ def _transfer(track, out, progress, cancelled):
             raise Problem("下载目录可用空间不足")
         out.write(first)
         progress(out.tell(), total)
-        # One outstanding request per connection. Write in file order, bounding memory.
+        # Keep each connection busy even when an earlier range stalls.
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=WORKERS))
-        pending = deque()
-        starts = iter(range(BLOCK, total, BLOCK))
+        pending = {}
+        completed = len(first)
+        chunk = 4 * BLOCK if total >= 64 * 1024**2 else BLOCK
+        starts = iter(range(BLOCK, total, chunk))
 
         def submit(conn):
             start = next(starts, None)
             if start is not None:
-                task = pool.submit(_block, conn, path, start, min(total, start + BLOCK) - 1,
+                task = pool.submit(_block, conn, path, start, min(total, start + chunk) - 1,
                                    identity, cancelled, host)
-                pending.append((conn, task))
+                pending[task] = (conn, start)
 
         for conn in connections:
             submit(conn)
         while pending:
-            conn, task = pending.popleft()
-            data, _ = task.result()
-            if cancelled() or time.monotonic() >= deadline:
-                raise Problem(CAMPUS_HINT + "下载已取消或超时")
-            out.write(data)
-            progress(out.tell(), total)
-            submit(conn)
+            ready, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for task in ready:
+                conn, start = pending.pop(task)
+                data, _ = task.result()
+                if cancelled() or time.monotonic() >= deadline:
+                    raise Problem(CAMPUS_HINT + "下载已取消或超时")
+                out.seek(start)
+                out.write(data)
+                completed += len(data)
+                progress(completed, total)
+                submit(conn)
         return total
 
 
@@ -260,7 +272,7 @@ def verify(path, expected_duration):
             return dict(duration=duration, audio=bool(media.streams.audio),
                         width=video.width, height=video.height)
     except av.FFmpegError:
-        raise Problem("MP4 解码失败，请改用录制模式") from None
+        raise Problem("MP4 解码失败，请导入本地视频") from None
 
 
 def make_range_fetcher(track, *, cancelled=lambda: False):
@@ -367,7 +379,7 @@ def main():
         for track in tracks(browser, page["id"]):
             choices[track.key] = (page["id"], track)
     if not choices:
-        raise Problem("未找到支持的 MP4，请打开课程播放器或改用录制模式")
+        raise Problem("未找到支持的 MP4，请打开课程播放器或导入本地视频")
     if not args.key:
         for i, (key, (_, track)) in enumerate(choices.items(), 1):
             role = "主画面" if track.primary else "其他画面"

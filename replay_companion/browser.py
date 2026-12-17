@@ -1,5 +1,7 @@
 """Managed local browser session (persistent profile) and background CDP capture."""
 import base64
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 import ipaddress
 import json
 import math
@@ -14,13 +16,10 @@ import threading
 import time
 import uuid
 import wave
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from websockets.sync.client import connect
 from websockets.exceptions import WebSocketException
-
-import httpx
-
 
 from .capture import Board, Capture, open_exclusive_media
 from .provider import DEFAULT_BROWSER_URL, Problem
@@ -38,9 +37,12 @@ def _load_player_audio_js() -> str:
 
 _PLAYER_AUDIO_JS = _load_player_audio_js()
 
+# Public student callback used by the cloud classroom landing page. No user ticket.
+CAMPUS_SERVICE = "https://skt.cpu.edu.cn/ssoserver/login/singleSignOnSchool?platform=010,,null"
+CAMPUS_SSO_URL = "https://id.cpu.edu.cn/sso/login?service=" + CAMPUS_SERVICE
 STUDENT_HOME = "https://ylb.cpu.edu.cn/TeachingCenterStudentWeb/index.html#/home.htm"
 FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
-PROXY_BYPASS = "<-loopback>;*.edu.cn;10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;100.64.0.0/10"
+PROXY_BYPASS = "*.edu.cn;10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;100.64.0.0/10"
 
 
 def fake_ip_hijacked(host="ylb.cpu.edu.cn"):
@@ -105,8 +107,14 @@ def player_rank(video):
 
 def portal_state(url):
     u = urlsplit(url)
-    if u.hostname not in ("ylb.cpu.edu.cn", "skt.cpu.edu.cn"):
+    if u.scheme != "https":
         return None
+    if u.netloc.lower() == "id.cpu.edu.cn" and u.path == "/sso/login":
+        return "login" if parse_qs(u.query).get("service") == [CAMPUS_SERVICE] else None
+    if u.netloc.lower() not in ("ylb.cpu.edu.cn", "skt.cpu.edu.cn"):
+        return None
+    if u.path.rstrip("/").lower() == "/ssoserver/mistake":
+        return "mistake"
     route = (u.fragment.split("?", 1)[0] or u.path).rstrip("/").lower()
     page = route.rsplit("/", 1)[-1]
     if page in ("loadingpage.htm", "loadingpage.html"):
@@ -156,6 +164,23 @@ def find_browser():
     raise Problem("未检测到 Microsoft Edge 或 Google Chrome，请先安装后重试")
 
 
+def _debug_request(port, path, *, method="GET", timeout=3):
+    """Local Chromium control only. Never use a proxy or follow redirects."""
+    if not 0 < int(port) < 65536:
+        raise OSError("本机浏览器端口无效")
+    conn = HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+    try:
+        conn.request(method, path)
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise OSError("本机浏览器请求失败")
+            return response.read()
+    except HTTPException as exc:
+        raise OSError("无法连接本机浏览器") from exc
+    finally:
+        conn.close()
+
+
 class BrowserManager:
     def __init__(self, profile_dir: Path):
         self.profile_dir = profile_dir.resolve()
@@ -167,6 +192,31 @@ class BrowserManager:
         self.proxy_cache = (float("-inf"), "")
         self._proxy_lock = threading.Lock()
         self._proxy_worker = None
+
+    def prepare_school_page(self, ws_url):
+        """Restore a minimized school window before waiting for DOM or media readiness."""
+        with closing(CDPClient(ws_url, timeout=3)) as client:
+            try:
+                window = client.call("Browser.getWindowForTarget")
+                if window["bounds"]["windowState"] == "minimized":
+                    client.call("Browser.setWindowBounds", {
+                        "windowId": window["windowId"], "bounds": {"windowState": "normal"},
+                    })
+                if not client.call("Runtime.evaluate", {
+                    "expression": "document.hidden", "returnByValue": True,
+                })["result"].get("value"):
+                    return
+            except (CommandFailed, KeyError):
+                pass
+            client.call("Page.bringToFront")
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                if client.call("Runtime.evaluate", {
+                    "expression": "document.visibilityState", "returnByValue": True,
+                })["result"].get("value") == "visible":
+                    return
+                time.sleep(0.08)
+            raise Problem("学校页面仍处于隐藏状态，请展开学校窗口后再同步。")
 
     def _refresh_proxy_hint(self):
         # A slow resolver must never hold the browser lock or spawn overlapping probes.
@@ -180,8 +230,8 @@ class BrowserManager:
 
     def _probe_proxy(self):
         try:
-            hint = ("检测到虚拟网卡代理（如 FlClash TUN / Fake-IP · 198.18.x.x）仍在接管校园网："
-                    "请在 FlClash 中关闭「虚拟网卡 / TUN」，或在规则中将 *.cpu.edu.cn 与 192.168.0.0/16 设为直连（DIRECT）。") if fake_ip_hijacked() else ""
+            hint = ("检测到虚拟网卡的 DNS 地址。如果连接被重置，请暂时关闭代理软件（如 FlClash）的"
+                    "虚拟网卡 / TUN 和系统代理，保留学校 VPN，再关闭拾课专用浏览器并重新登录。") if fake_ip_hijacked() else ""
         except (ValueError, IndexError):
             hint = ""
         self.proxy_cache = (time.monotonic(), hint)
@@ -190,12 +240,11 @@ class BrowserManager:
         # Chromium writes both a port and a per-instance browser ID for port 0.
         try:
             port, path = (self.profile_dir / "DevToolsActivePort").read_text("utf8").splitlines()[:2]
-            base = f"http://127.0.0.1:{int(port)}"
-            info = httpx.get(base + "/json/version", timeout=1, trust_env=False).json()
+            info = json.loads(_debug_request(port, "/json/version", timeout=1))
             if path.startswith("/devtools/browser/") and urlsplit(info["webSocketDebuggerUrl"]).path == path:
                 self.port = int(port)
                 return True
-        except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
+        except (OSError, ValueError, KeyError, TypeError):
             pass
         self.port = None
         return False
@@ -207,7 +256,7 @@ class BrowserManager:
         candidates = {}
         waiting = {}
         for item in pages:
-            state = portal_state(item.get("url", ""))
+            state = "unreachable" if item.get("campusError") else portal_state(item.get("url", ""))
             if not state:
                 continue
             tab = item["id"]
@@ -219,7 +268,10 @@ class BrowserManager:
         self.loading_since = waiting
         if not candidates:
             return None
-        state = next(key for key in ("library", "home", "loading") if key in candidates)
+        state = next(key for key in ("library", "home", "login", "loading", "mistake", "unreachable")
+                     if key in candidates)
+        if state in ("unreachable", "mistake"):
+            return state
         item = candidates[state]
         tab = item["id"]
         # Retry only the stalled callback. Never reload a ticket or replace a login form.
@@ -255,12 +307,34 @@ class BrowserManager:
             raise Problem("云课堂窗口正在切换或无法连接，请检查专用浏览器") from None
         return state
 
-    def _pages(self):
-        res = httpx.get(f"http://127.0.0.1:{self.port}/json/list", timeout=3, trust_env=False)
-        res.raise_for_status()
-        return [item for item in res.json() if item.get("type") == "page" and item.get("webSocketDebuggerUrl")]
+    @staticmethod
+    def _campus_error(item):
+        # Edge reports the requested URL even for chrome-error://chromewebdata/.
+        # Only check ambiguous browser error titles. Never read login form contents.
+        url = urlsplit(item.get("url", ""))
+        if url.hostname not in ("id.cpu.edu.cn", "ylb.cpu.edu.cn", "skt.cpu.edu.cn"):
+            return False
+        if (item.get("title") or "").lower() not in (url.hostname, "无法访问此页面", "无法访问此网站"):
+            return False
+        try:
+            client = CDPClient(item["webSocketDebuggerUrl"], timeout=1)
+            try:
+                frame = client.call("Page.getFrameTree")["frameTree"]["frame"]
+                return bool(frame.get("unreachableUrl") or frame.get("url", "").startswith("chrome-error:"))
+            finally:
+                client.close()
+        except (OSError, WebSocketException, KeyError, ValueError, Problem):
+            return False
 
-    def open(self, url=""):
+    def _pages(self):
+        items = json.loads(_debug_request(self.port, "/json/list"))
+        pages = [item for item in items if item.get("type") == "page" and item.get("webSocketDebuggerUrl")]
+        for item in pages:
+            if self._campus_error(item):
+                item.update(url="", campusError=True)
+        return pages
+
+    def open(self, url="", *, focus_existing=True):
         self._refresh_proxy_hint()
         url = (url or "").strip()
         if url:
@@ -299,11 +373,17 @@ class BrowserManager:
                     raise Problem("专用浏览器配置被占用或调试端口不可用，请关闭使用 data/browser_profile 的窗口后重试（无需删除登录数据）")
             elif url:
                 try:
-                    if url == DEFAULT_BROWSER_URL and self._portal(self._pages(), focus=True):
-                        return self._tabs_unlocked()
-                    httpx.put(f"http://127.0.0.1:{self.port}/json/new?{quote(url, safe='')}",
-                              timeout=3, trust_env=False).raise_for_status()
-                except httpx.HTTPError:
+                    if url in (CAMPUS_SSO_URL, DEFAULT_BROWSER_URL):
+                        pages = self._pages()
+                        state = self._portal(pages)
+                        # A valid session can synchronise without stealing keyboard focus.
+                        if not focus_existing and state in ("home", "library"):
+                            return self._tabs_unlocked()
+                        if state in ("home", "library", "login", "loading", "recovering"):
+                            self._portal(pages, focus=True)
+                            return self._tabs_unlocked()
+                    _debug_request(self.port, "/json/new?" + quote(url, safe=""), method="PUT")
+                except (OSError, ValueError, KeyError):
                     raise Problem("无法新建标签页，请重新打开专用浏览器") from None
             return self._tabs_unlocked()
 
@@ -313,6 +393,8 @@ class BrowserManager:
             tabs = []
             for item in pages:
                 title = item.get("title") or ""
+                if item.get("url", "").rstrip("/") == DEFAULT_BROWSER_URL.rstrip("/"):
+                    continue
                 rank = tab_rank(item.get("url", ""), title)
                 if rank is None:
                     continue
@@ -323,15 +405,16 @@ class BrowserManager:
                 portal = self._portal(pages)
                 return dict(running=True, tabs=sorted(tabs, key=lambda t: -t["rank"]),
                             portal=portal, proxyHint=self.proxy_cache[1])
-        except (httpx.HTTPError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError):
             raise Problem("无法读取浏览器标签页，请重新打开云课堂") from None
         raise Problem("课程页已关闭或需要重新登录，请重新选课")
 
     def tabs(self):
         self._refresh_proxy_hint()
         with self.lock:
-            return (self._tabs_unlocked() if self._alive()
-                    else dict(running=False, tabs=[], portal=None, proxyHint=self.proxy_cache[1]))
+            result = (self._tabs_unlocked() if self._alive()
+                      else dict(running=False, tabs=[], portal=None, proxyHint=self.proxy_cache[1]))
+        return result
 
     def resolve(self, tab_id):
         with self.lock:

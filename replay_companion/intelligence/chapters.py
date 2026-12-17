@@ -256,10 +256,25 @@ def parse_and_validate_ai_chapters(
     return _finalize_chapters(accepted, duration=duration, source="ai"), warnings
 
 
+def _noisy_title(text: str) -> bool:
+    # OCR fragments from classroom cameras often alternate isolated glyphs and zeros.
+    if re.search(r"[一-鿿]", text):
+        compact = re.sub(r"\s+", "", text)
+        if re.search(r"[0Oo]{2,}[a-zA-Z]+[0Oo]+", compact):
+            return True
+        if re.search(r"(?<!\d)[0Oo]{2,}(?!\d)", compact) and not re.search(r"[一-鿿]{4}", compact):
+            return True
+        if len(re.findall(r"(?<![一-鿿])[一-鿿](?![一-鿿])", text)) >= 3:
+            return True
+        if re.search(r"[0Oo]", text) and re.search(r"""['"“”@《]""", text):
+            return True
+    return "�" in text
+
+
 def _extract_slide_title(ocr_text: str) -> str:
     for line in str(ocr_text or "").splitlines():
         cleaned = clean_chapter_title(line, max_len=22)
-        if len(cleaned) >= 2 and not _BOILERPLATE_SLIDE_RE.fullmatch(cleaned):
+        if len(cleaned) >= 2 and not _noisy_title(cleaned) and not _BOILERPLATE_SLIDE_RE.fullmatch(cleaned):
             return cleaned
     return ""
 
@@ -519,6 +534,10 @@ def load_chapters(session_dir: Path) -> dict[str, Any]:
     try:
         raw = _read_json(path)
         if isinstance(raw, dict) and isinstance(raw.get("chapters"), list):
+            if raw.get("source", "rules") == "rules":
+                for i, chapter in enumerate(raw["chapters"], 1):
+                    if isinstance(chapter, dict) and _noisy_title(str(chapter.get("title", ""))):
+                        chapter["title"] = f"课程片段 {i}"
             return {
                 "chapters": raw["chapters"],
                 "source": str(raw.get("source") or "rules"),

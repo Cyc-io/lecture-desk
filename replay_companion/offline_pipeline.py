@@ -4,6 +4,7 @@ Non-destructive content filtering -> Multi-stage caching -> Incremental AI note 
 from __future__ import annotations
 
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
 import os
@@ -15,7 +16,7 @@ from typing import Any, Callable, Optional
 import uuid
 
 from .asr import ASR_MODEL_VERSION, borrow_recognizer, get_shared_recognizer, prepare as prepare_asr, transcribe_chunk
-from .astra_video import AstraVideoError, validate_astra_request
+from .cloud_catalog import resolve_lesson_tracks
 from .benchmarks import SpeedHistory
 from .content_filter import run_content_filter
 from .courseware import build_courseware_pipeline_matcher
@@ -35,8 +36,6 @@ from .intelligence.generator import CancellationToken
 from .media_registry import MediaRegistry
 from .ocr import shared_ocr
 from .offline_video import (
-    Track,
-    _parse_vod,
     download as download_cloud_track,
     make_range_fetcher,
     resolve_tracks as resolve_cloud_tracks,
@@ -129,19 +128,7 @@ def initial_stages(
     need_slides: bool,
     need_ocr: bool,
     need_note: bool,
-    direct_video: bool = False,
 ) -> list[dict[str, Any]]:
-    if direct_video:
-        return [
-            {"key": "probe", "label": "媒体检测", "status": "pending", "progress": 0, "detail": ""},
-            {"key": "download", "label": "获取媒体", "status": "skipped", "progress": 100, "detail": "本地视频直传"},
-            {"key": "audio", "label": "音频提取", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
-            {"key": "asr", "label": "本地转写", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
-            {"key": "slides", "label": "PPT 分析", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
-            {"key": "ocr", "label": "本地 OCR", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
-            {"key": "align", "label": "内容整理", "status": "skipped", "progress": 100, "detail": "直传视频理解已跳过"},
-            {"key": "note", "label": "GPT-6.3 Astra 视频理解", "status": "pending", "progress": 0, "detail": ""},
-        ]
     stages = [
         {"key": "probe", "label": "媒体检测", "status": "pending", "progress": 0, "detail": ""},
         {"key": "download", "label": "获取媒体", "status": "pending" if need_download else "skipped", "progress": 0 if need_download else 100, "detail": ""},
@@ -178,6 +165,7 @@ def run_offline_pipeline(
     net_semaphore: Optional[threading.Semaphore] = None,
     cpu_semaphore: Optional[threading.Semaphore] = None,
     ai_semaphore: Optional[threading.Semaphore] = None,
+    note_cancellation: Optional[CancellationToken] = None,
 ) -> dict[str, Any]:
     """Execute one offline processing task end-to-end with pipelining, caching, and honest progress."""
     mode = str(params.get("mode") or "fast_text")
@@ -216,22 +204,11 @@ def run_offline_pipeline(
     use_vision = bool(params.get("vision", False)) if mode == "full_multimedia" else False
 
     source_kind = str(params.get("sourceKind") or "local")  # "local" | "cloud" | "reprocess"
-    direct_video = params.get("directVideo") is True
-    direct_video_confirmed = params.get("directVideoConfirmed") is True
-    direct_video_consent = params.get("directVideoConsent") if isinstance(params.get("directVideoConsent"), dict) else None
-    require_consent_binding = bool(params.get("requireConsentBinding"))
-    if direct_video:
-        if source_kind == "cloud":
-            raise Problem("GPT-6.3 Astra 直接视频理解仅支持已授权的本地视频文件（MP4/WebM），请先选择本地视频。")
-        if mode == "assets_only":
-            raise Problem("「仅保存素材模式」不会调用外部模型；如需 GPT-6.3 Astra 直接视频理解，请切换非纯素材模式。")
-        if offline_mode or settings.get("astraDirectVideo") is not True:
-            raise Problem("未启用「GPT-6.3 Astra 直接从视频生成笔记」配置；请在「设置与诊断 → API 模型与密钥安全」中手动开启。")
-        if not direct_video_confirmed:
-            raise Problem("未确认本次任务的本地视频上传授权，已拒绝上传（本地视频未离开本机）。")
-        raw_ranges = params.get("timeRanges")
-        if (isinstance(raw_ranges, str) and raw_ranges.strip()) or (isinstance(raw_ranges, list) and len(raw_ranges) > 0):
-            raise Problem("GPT-6.3 Astra 直接视频理解会上传完整本地视频文件，暂不支持「自定义处理时间段」裁剪；请清空时间段后再确认，或改用原有本地离线解析模式。")
+    is_lesson = source_kind == "cloud_lesson"
+    if is_lesson:
+        source_kind = "cloud"
+    if params.get("directVideo") or params.get("timeRanges"):
+        raise Problem("仅支持整节课本地解析。")
     existing_sid = params.get("sessionId")
     sid = existing_sid if (isinstance(existing_sid, str) and len(existing_sid) == 32) else uuid.uuid4().hex
     session_dir = engine.root / sid
@@ -250,7 +227,12 @@ def run_offline_pipeline(
         class _Ctx:
             def __enter__(self):
                 if sem is not None:
-                    sem.acquire()
+                    while not sem.acquire(timeout=0.25):
+                        if cancel_check():
+                            raise Problem("任务已取消")
+                    if cancel_check():
+                        sem.release()
+                        raise Problem("任务已取消")
             def __exit__(self, *exc):
                 if sem is not None:
                     sem.release()
@@ -262,36 +244,23 @@ def run_offline_pipeline(
     on_stage("probe", "running", 10, "正在检测媒体信息…")
     try:
         if source_kind == "cloud":
-            direct_tracks = params.get("directCloudTracks")
-            if isinstance(direct_tracks, list) and direct_tracks:
-                found = []
-                for idx, item in enumerate(direct_tracks):
-                    if not isinstance(item, dict) or not item.get("url"):
-                        continue
-                    url = str(item["url"])
-                    _parse_vod(url)
-                    has_audio = item.get("hasAudio")
-                    found.append(Track(
-                        index=idx,
-                        width=int(item.get("width") or 0),
-                        height=int(item.get("height") or 0),
-                        duration=float(item.get("duration") or 0),
-                        primary=bool(item.get("primary")),
-                        _src=url,
-                        muted=(has_audio is False),
-                        paused=False,
-                        has_audio_hint=has_audio if isinstance(has_audio, bool) else None,
-                        ready_state=4,
-                    ))
-                if not found:
-                    raise Problem("未找到有效的已验证云课堂 MP4 视频源")
+            if is_lesson:
+                title = str(params.get("lessonTitle") or "").strip()
+                if not title or browser is None:
+                    raise Problem("缺少课次或专用浏览器，请刷新课堂实录目录")
+                on_stage("probe", "running", 15, f"正在定位课次：{title}")
+                _, found = resolve_lesson_tracks(
+                    browser, params.get("tabId"), params.get("catalogCourse") or course,
+                    title, params.get("lessonRoom", ""), classes=params.get("lessonClasses", ""),
+                    semester=params.get("semester", ""), cancelled=cancel_check,
+                )
             else:
                 tab_id = str(params.get("tabId") or "").strip()
-                if browser is None or (not tab_id and not browser.tabs().get("tabs")):
-                    raise Problem("缺少云课堂标签页信息，请重新选择课程或切换实时后台挂课")
+                if browser is None or not tab_id:
+                    raise Problem("缺少云课堂标签页信息，请重新选择课程或切换本地视频导入")
                 tab_id, found = resolve_cloud_tracks(browser, tab_id)
                 if not found:
-                    raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「实时后台挂课」模式")
+                    raise Problem(CAMPUS_HINT + "当前课程页未发现可离线解析的授权 MP4（请确认已在专用浏览器点进具体录播播放页，而非停留在课程列表页），或使用「本地视频导入」模式")
             audio_sel = str(params.get("audioTrackKey") or "auto")
             slide_sel = str(params.get("slideTrackKey") or "auto")
 
@@ -305,6 +274,13 @@ def run_offline_pipeline(
                 return found[0]
 
             cloud_audio_track = pick(audio_sel, True)
+            if slide_sel in ("view-1", "view-2", "view-3") and want_slides:
+                position = int(slide_sel[-1]) - 1
+                if position >= len(found):
+                    raise Problem("本节课缺少指定的 PPT 视角，请重新选择画面来源。")
+                slide_sel = found[position].key
+            if slide_sel == "auto":
+                slide_sel = next((t.key for t in found if getattr(t, "is_slides", False)), "auto")
             cloud_slide_track = pick(slide_sel, True) if want_slides else None
             on_stage("probe", "done", 100, f"检测到 {len(found)} 路云课堂 MP4")
 
@@ -317,12 +293,12 @@ def run_offline_pipeline(
             )
             dl_started = time.monotonic()
 
-            def report_dl(done: int, total: int) -> None:
+            def report_dl(done: int, total: int, pct: float) -> None:
                 elapsed = max(0.05, time.monotonic() - dl_started)
                 bps = done / elapsed
                 eta = (total - done) / bps if (bps > 0 and total > done) else 0.0
-                pct = min(100.0, done / max(total, 1) * 100.0)
-                on_stage("download", "running", pct, f"{done / 1e6:.1f}/{total / 1e6:.1f} MB")
+                detail = f"{done / 1e6:.1f}/{total / 1e6:.1f} MB" if total else f"已下载 {done / 1e6:.1f} MB"
+                on_stage("download", "running", pct, detail)
                 if on_download_stats:
                     on_download_stats({
                         "bytesDone": done,
@@ -349,28 +325,53 @@ def run_offline_pipeline(
             if ondemand_range_io is None:
                 on_stage("download", "running", 1, "正在分段下载所选机位 MP4…")
                 videos_dir.mkdir(parents=True, exist_ok=True)
+                separate = cloud_slide_track is not None and cloud_slide_track.key != cloud_audio_track.key
+                counts = {}
+                progress_lock = threading.Lock()
+                failed = threading.Event()
+
+                def fetch_track(track):
+                    def update(done, total):
+                        with progress_lock:
+                            counts[track.key] = (done, total)
+                            downloaded = sum(pair[0] for pair in counts.values())
+                            size = sum(pair[1] for pair in counts.values())
+                            expected = 2 if separate else 1
+                            fraction = sum(n / max(1, length) for n, length in counts.values()) / expected
+                            report_dl(downloaded, size if len(counts) == expected else 0, fraction * 100)
+
+                    try:
+                        return download_cloud_track(
+                            track, videos_dir, progress=update, reuse_existing=True,
+                            cancelled=lambda: failed.is_set() or cancel_check(),
+                        )
+                    except Exception:
+                        failed.set()
+                        raise
+
                 with _acquire(net_semaphore):
-                    audio_media_path = download_cloud_track(
-                        cloud_audio_track,
-                        videos_dir,
-                        progress=report_dl,
-                        cancelled=cancel_check,
-                        reuse_existing=True,
-                    )
-                    if want_slides and cloud_slide_track is not None:
-                        if cloud_slide_track.key == cloud_audio_track.key:
-                            slide_media_path = audio_media_path
-                        else:
-                            slide_media_path = download_cloud_track(
-                                cloud_slide_track,
-                                videos_dir,
-                                progress=report_dl,
-                                cancelled=cancel_check,
-                                reuse_existing=True,
-                            )
+                    # Never wait for a second slot while holding the first.
+                    if separate and net_semaphore and net_semaphore.acquire(blocking=False):
+                        try:
+                            with ThreadPoolExecutor(max_workers=2) as pool:
+                                audio = pool.submit(fetch_track, cloud_audio_track)
+                                slides = pool.submit(fetch_track, cloud_slide_track)
+                                for finished in as_completed((audio, slides)):
+                                    finished.result()
+                                audio_media_path = audio.result()
+                                slide_media_path = slides.result()
+                        finally:
+                            net_semaphore.release()
+                    else:
+                        audio_media_path = fetch_track(cloud_audio_track)
+                        if want_slides:
+                            slide_media_path = fetch_track(cloud_slide_track) if separate else audio_media_path
                 dl_wall = time.monotonic() - dl_started
                 if audio_media_path and audio_media_path.is_file():
-                    speed_history.record_download(audio_media_path.stat().st_size, dl_wall)
+                    size = audio_media_path.stat().st_size
+                    if separate and slide_media_path:
+                        size += slide_media_path.stat().st_size
+                    speed_history.record_download(size, dl_wall)
                 on_stage("download", "done", 100, "媒体下载校验完成")
 
         elif source_kind == "reprocess":
@@ -435,7 +436,7 @@ def run_offline_pipeline(
         probe_label = f"{'纯音频' if media_type == 'audio' else '视频'} ({media_info.get('containerFormat') or 'media'}) · 时长 {media_info.get('duration', 0):.1f}s"
         on_stage("probe", "done", 100, probe_label)
         duration = float(media_info.get("duration") or 0.0)
-        parsed_ranges = parse_time_ranges(params.get("timeRanges"), duration if duration > 0 else None)
+        parsed_ranges = parse_time_ranges(None, duration if duration > 0 else None)
 
         no_track = media_info.get("hasAudio") is False
         if no_track:
@@ -476,7 +477,7 @@ def run_offline_pipeline(
             "slideOffsetSec": slide_offset_sec,
             "recordingState": "processing",
         })
-        for meta_key in ("semester", "week", "section"):
+        for meta_key in ("semester", "week", "section", "lessonTitle"):
             val = str(params.get(meta_key) or "").strip()
             if val:
                 session_meta[meta_key] = val[:80]
@@ -486,131 +487,6 @@ def run_offline_pipeline(
                 "hint": str(params.get("referenceCourseware") or params.get("coursewarePath") or ""),
             }
         save(session_json_path, session_meta)
-
-        if direct_video:
-            # Strict direct video understanding: never fake with local ASR transcript or extracted frames.
-            skip_detail = "GPT-6.3 Astra 直接视频理解模式（未使用本地逐字稿或抽帧替代）"
-            for st_key in ("audio", "asr", "slides", "ocr", "align"):
-                on_stage(st_key, "skipped", 100, skip_detail)
-
-            def _reset_session_stopped() -> None:
-                try:
-                    cur_meta = read(session_json_path) if session_json_path.is_file() else dict(session_meta)
-                    if cur_meta.get("recordingState") == "processing":
-                        cur_meta["recordingState"] = "stopped"
-                        save(session_json_path, cur_meta)
-                except Exception:
-                    pass
-
-            try:
-                gen_cfg = {**settings, "vision": False}
-                confirmed_url = str(params.get("confirmedBaseURL") or "").strip().rstrip("/")
-                confirmed_model = str(params.get("confirmedModel") or "").strip()
-                if confirmed_url and confirmed_url != str(gen_cfg.get("baseURL") or "").strip().rstrip("/"):
-                    raise Problem("API Base URL 已在任务入队后发生变化，与授权目的地不一致，已拒绝上传。")
-                if confirmed_model and confirmed_model != str(gen_cfg.get("model") or "").strip():
-                    raise Problem("模型设置已在任务入队后发生变化，与授权模型不一致，已拒绝上传。")
-
-                api_key = engine._resolve_key(gen_cfg)
-                validate_astra_request(
-                    settings=gen_cfg,
-                    api_key=api_key,
-                    video_path=audio_media_path,
-                    confirmed=direct_video_confirmed,
-                    consent=direct_video_consent,
-                    require_consent_binding=require_consent_binding,
-                )
-
-                token = CancellationToken()
-                watcher_stop = threading.Event()
-
-                def _watch_cancel() -> None:
-                    while not watcher_stop.is_set():
-                        if cancel_check() or (cancel_event is not None and cancel_event.is_set()):
-                            token.cancel()
-                            return
-                        if cancel_event is not None:
-                            if cancel_event.wait(0.1):
-                                token.cancel()
-                                return
-                        else:
-                            watcher_stop.wait(0.1)
-
-                watcher = threading.Thread(target=_watch_cancel, daemon=True)
-                watcher.start()
-                try:
-                    on_stage("note", "running", 5, "正在通过 GPT-6.3 Astra 直接分析本地视频…")
-                    with _acquire(ai_semaphore):
-                        if note_fn is not None:
-                            note_result = note_fn(
-                                course,
-                                sid,
-                                gen_cfg,
-                                template_id=template_id,
-                                direct_video=True,
-                                direct_video_confirmed=True,
-                                video_path=audio_media_path,
-                            )
-                        else:
-                            note_result = engine.generate(
-                                course,
-                                sid,
-                                config=gen_cfg,
-                                template_id=template_id,
-                                user_requirements=user_requirements,
-                                force_refresh=bool(params.get("forceRefresh")),
-                                direct_video=True,
-                                direct_video_confirmed=True,
-                                direct_video_consent=direct_video_consent,
-                                require_consent_binding=require_consent_binding,
-                                video_path=audio_media_path,
-                                cancellation=token,
-                                progress_callback=lambda ev: on_stage(
-                                    "note",
-                                    "running",
-                                    min(99.0, float(ev.get("progress") or 0.0) * 100.0),
-                                    str(ev.get("detail") or ev.get("event") or "GPT-6.3 Astra 分析中…"),
-                                ),
-                            )
-                finally:
-                    watcher_stop.set()
-                    watcher.join(timeout=1.0)
-
-                if isinstance(note_result, dict) and note_result.get("cancelled"):
-                    _reset_session_stopped()
-                    error = AstraVideoError(note_result.get("warning") or "任务已取消")
-                    intel = note_result.get("intelligence") or {}
-                    error.remote_file_deleted = intel.get("direct_video", {}).get("remote_file_deleted")
-                    raise error
-            except BaseException:
-                _reset_session_stopped()
-                raise
-
-            intelligence = note_result.get("intelligence") if isinstance(note_result, dict) else None
-            intelligence = intelligence or {}
-            on_stage("note", "done", 100, "视频分析完成")
-            final_chapters = load_chapters(session_dir).get("chapters") or []
-            return {
-                "sessionId": sid,
-                "course": course,
-                "mode": mode,
-                "directVideo": True,
-                "remoteDeleted": intelligence.get("direct_video", {}).get("remote_file_deleted"),
-                "usage": intelligence.get("usage"),
-                "mediaType": media_type,
-                "mediaFormat": media_info.get("containerFormat") or "",
-                "duration": round(duration, 2),
-                "boardCount": 0,
-                "transcriptCount": 0,
-                "ocrCount": 0,
-                "chaptersCount": len(final_chapters),
-                "offlineMode": False,
-                "perfMetrics": {},
-                "onDemandRange": {},
-                "filterSummary": {"enabled": False, "segmentsCount": 0, "filteredDurationSec": 0},
-                "voiceWarning": session_meta["voiceWarning"],
-                "noteGenerated": note_result is not None,
-            }
 
         # ------------------------------------------------------------------
         # STAGE 3..6: Pipelined Audio->ASR and Parallel Sparse Slides->OCR
@@ -1076,8 +952,9 @@ def run_offline_pipeline(
                 note_result = read(note_path)
                 on_stage("note", "done", 100, "命中笔记缓存（未重复消耗 API）")
             else:
-                on_stage("note", "running", 5, "正在调用模型生成结构化复习笔记…")
+                on_stage("note", "running", 1, "等待可用的笔记生成名额…")
                 with _acquire(ai_semaphore):
+                    on_stage("note", "running", 5, "正在调用模型生成结构化复习笔记…")
                     if note_fn is not None:
                         note_result = note_fn(course, sid, gen_cfg, template_id=template_id)
                     else:
@@ -1086,6 +963,7 @@ def run_offline_pipeline(
                             sid,
                             config=gen_cfg,
                             template_id=template_id,
+                            cancellation=note_cancellation,
                             chunk_strategy=chunk_strategy,
                             user_requirements=user_requirements,
                             force_refresh=bool(params.get("forceRefresh")),

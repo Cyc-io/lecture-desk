@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from replay_companion.version import APP_VERSION
 
 INVENTORY = json.loads((HERE / "windows-inventory.json").read_text(encoding="utf-8"))
-LAYOUT_SHA256 = "cea543039a922774bb2157bcbf9df88ec4044c9518e4779e9c8e4b51fc3041a5"
+LAYOUT_SHA256 = "4fa4b99b1be094e6b12cc9404691079f4826d2c98e0f7ba975f2e96f16268597"
 CONFIG_HASHES = {
     "binaries.json": "bbe13f48f19a2e5fc8adc87fad3ae547a8d08a22fc8302bbe38fda8b40f9a406",
     "config.h": "96660353dfbd673b074178992320a46e3f7be5b22ae0f14bc41a9629b5e1b14c",
