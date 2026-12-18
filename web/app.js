@@ -639,10 +639,63 @@ function dismissDashboardVoiceWarning() {
   try { localStorage.setItem('ld_ignored_voice_tasks', JSON.stringify([...ignoredVoiceTasks].slice(-100))) } catch {}
 }
 
+function batchControls(barId, ids, action, confirm, selected = new Set()) {
+  const bar = $(barId)
+  if (!bar) return () => null
+  const eligible = new Set(ids)
+  for (const id of selected) if (!eligible.has(id)) selected.delete(id)
+  const inputs = new Map()
+  const all = el('input', {type: 'checkbox'})
+  const button = el('button', {type: 'button', className: 'btn-danger-ghost btn-sm',
+    onClick: () => { if (selected.size) confirm([...selected]) }})
+  function sync() {
+    all.checked = selected.size > 0 && selected.size === eligible.size
+    all.indeterminate = selected.size > 0 && !all.checked
+    button.disabled = !selected.size
+    button.textContent = selected.size ? action + '（' + selected.size + '）' : action
+  }
+  all.onchange = () => {
+    selected.clear()
+    if (all.checked) for (const id of eligible) selected.add(id)
+    for (const [id, input] of inputs) input.checked = all.checked
+    sync()
+  }
+  bar.hidden = eligible.size === 0
+  bar.replaceChildren(el('label', {className: 'checkbox-label compact'}, [all, '全选当前列表']), button)
+  sync()
+  return (id, name) => {
+    if (!eligible.has(id)) return null
+    const input = el('input', {type: 'checkbox', checked: selected.has(id),
+      'aria-label': '选择' + name, onChange: e => {
+        if (e.target.checked) selected.add(id)
+        else selected.delete(id)
+        sync()
+      }})
+    inputs.set(id, input)
+    return input
+  }
+}
+
+async function deleteSelected(ids, remove, refresh) {
+  const errors = []
+  for (const id of ids) {
+    try { await remove(id) } catch (err) { errors.push(err.message || String(err)) }
+  }
+  await refresh()
+  const count = ids.length - errors.length
+  toast(errors.length ? `已处理 ${count} 项，${errors.length} 项失败：${errors[0]}` : `已处理 ${count} 项`,
+    errors.length ? 'warning' : 'success')
+}
+
+const selectedTaskIds = new Set()
 function renderOfflineTasks(s) {
   const list = $('offlineTaskList')
   if (!list) return
   const tasks = s.offlineTasks || []
+  const finished = tasks.filter(t => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.status))
+  const taskCheck = batchControls('taskBatch', finished.map(t => t.taskId), '删除记录', ids =>
+    openConfirmModal('删除任务记录', `删除选中的 ${ids.length} 条记录？课程资料和视频将保留。`,
+      () => deleteSelected(ids, taskId => api('offline-task-delete', {taskId}), pollNow)), selectedTaskIds)
   renderDashboardVoiceWarning(tasks[0])
   const activeCount = tasks.filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'paused').length
   const completedCount = tasks.filter(t => t.status === 'completed').length
@@ -730,6 +783,7 @@ function renderOfflineTasks(s) {
     list.append(el('div', {className: 'task-item'}, [
       el('div', {className: 'task-item-head'}, [
         el('div', {className: 'inline-gap'}, [
+          taskCheck(t.taskId, t.course || '离线课程'),
           el('strong', {text: [t.course || '离线课程', t.lessonTitle].filter(Boolean).join(' · ')}),
           el('span', {className: `badge ${cls}`, text: lbl}),
           el('span', {className: 'tag-subtle', text: modeMap[t.mode] || t.mode}),
@@ -1452,6 +1506,9 @@ function renderLibraryList() {
   const filtering = Boolean(courseFilter || tagFilter.length || startFilter || endFilter || favOnly)
   $('toggleFilters').classList.toggle('filtered', filtering)
   $('libTotalLabel').textContent = `${items.length} 节课程`
+  const trashCheck = batchControls('trashBatch', isTrash ? items.map(s => s.session_id) : [], '永久删除', ids =>
+    openConfirmModal('永久删除课程资料', `将永久删除选中的 ${ids.length} 节课及其笔记、逐字稿、音频和课件，无法撤销。确认继续？`,
+      () => deleteSelected(ids, sessionId => api('library/trash-purge', {sessionId, confirmed: true}), refreshLibrary)))
   if (!items.length) {
     updateLibraryReviewBar()
     const message = filtering ? '没有匹配的课程，请调整筛选条件。' : isTrash ? '回收站为空。' : '从工作台处理第一节课后，就能在这里查找笔记。'
@@ -1555,7 +1612,7 @@ function renderLibraryList() {
     }) : null
 
     container.append(el('div', {className: 'session-row'}, [
-      el('div', {className: 'session-select'}, [selectCb, starBtn]),
+      el('div', {className: 'session-select'}, [isTrash ? trashCheck(item.session_id, item.course) : selectCb, starBtn]),
       el('div', {className: 'session-info'}, [
         el('div', {className: 'inline-gap'}, [
           el(isTrash ? 'strong' : 'button', {
@@ -2211,7 +2268,7 @@ function renderReaderVideoPlayer(s) {
   toggleBtn.querySelector('span').textContent = media.available ? (isAudio ? '音频联动' : '视频联动') : '关联本地媒体'
   wrap.classList.toggle('audio-only', Boolean(isAudio))
   const playable = Boolean(media.available && media.streamUrl)
-  $('readerSplitToggleBtn').hidden = $('readerPlay').hidden = $('readerVideoRate').parentElement.hidden = !playable
+  $('readerSplitToggleBtn').hidden = $('readerPlay').hidden = !playable
   $('readerPip').hidden = !playable || isAudio || !document.pictureInPictureEnabled || !video.requestPictureInPicture
   if (!playable) setFloating(false)
 
@@ -2227,7 +2284,6 @@ function renderReaderVideoPlayer(s) {
       video.src = media.streamUrl
       const savedPos = Number(localStorage.getItem(`ld_pos_${s.session_id}`)) || Number(media.lastPositionSec || 0)
       video.onloadedmetadata = () => {
-        video.playbackRate = Number($('readerVideoRate').value) || 1
         if (video.dataset.pendingSeek != null) {
           video.currentTime = Number(video.dataset.pendingSeek)
           delete video.dataset.pendingSeek
@@ -2782,6 +2838,9 @@ function renderWeeklySchedule() {
   if (!box) return
   const rules = state.config?.weeklySchedule || []
   box.replaceChildren()
+  const ruleCheck = batchControls('ruleBatch', rules.map((_, i) => i), '删除规则', ids =>
+    openConfirmModal('删除课表规则', `确认删除选中的 ${ids.length} 条课表规则？`,
+      () => saveWeeklySchedule(rules.filter((_, i) => !ids.includes(i)))))
   if (!rules.length) {
     box.append(el('p', {className: 'hint-text', text: '暂未配置每周课表规则。添加后可在导入本地视频或录课时按星期与节次/时间自动填入课程名。'}))
     return
@@ -2791,6 +2850,7 @@ function renderWeeklySchedule() {
     const secText = rule.section ? ` · ${rule.section}` : ''
     const tplName = rule.templateId ? (state.templates.find(t => t.id === rule.templateId)?.name || rule.templateId) : '按课程名匹配'
     box.append(el('div', {className: 'schedule-row'}, [
+      ruleCheck(idx, rule.course),
       el('span', {text: `${rule.weekdayLabel || `星期${rule.weekday}`}${secText}${timeText} → 《${rule.course}》（${tplName}）`}),
       el('button', {
         type: 'button',
@@ -2876,6 +2936,12 @@ function renderDpapiBanner(profile) {
 
 function renderTemplatesManager() {
   const list = $('templateList')
+  const custom = state.templates.filter(t => !t.builtin)
+  const templateCheck = batchControls('templateBatch', custom.map(t => t.id), '删除自定义模板', ids =>
+    openConfirmModal('删除自定义模板', `确认删除选中的 ${ids.length} 个自定义模板？`,
+      () => deleteSelected(ids, async id => {
+        state.templates = (await api('template-delete', {id})).templates
+      }, () => { populateTemplateSelects(); renderTemplatesManager() })))
   list.replaceChildren()
   for (const tpl of state.templates) {
     const actions = tpl.builtin
@@ -2903,6 +2969,7 @@ function renderTemplatesManager() {
         ]
     list.append(el('div', {className: 'tpl-card'}, [
       el('div', {className: 'inline-gap'}, [
+        templateCheck(tpl.id, tpl.name),
         el('strong', {text: tpl.name}),
         el('span', {className: 'hint-inline ml-auto', text: tpl.id}),
       ]),
@@ -3045,6 +3112,10 @@ function renderStorageStats(storage) {
     if (perBox) {
       perBox.replaceChildren()
       const rows = storage.perCourse || []
+      const cacheCheck = batchControls('storageBatch', rows.filter(r => r.audioBytes > 0).map(r => r.sessionId),
+        '清理音频缓存', ids => openConfirmModal('清理音频缓存', `清理 ${ids.length} 节课的音频缓存？笔记和原始视频会保留。`,
+          () => deleteSelected(ids, sessionId => api('storage-clean-cache',
+            {sessionId, cleanAudio: true, cleanSlides: false}), loadStorageDetail)))
       if (!rows.length) {
         perBox.append(el('p', {className: 'muted-empty', text: '暂无课程存储记录。'}))
       } else {
@@ -3081,6 +3152,7 @@ function renderStorageStats(storage) {
           perBox.append(el('div', {className: 'task-item'}, [
             el('div', {className: 'task-item-head'}, [
               el('div', {className: 'inline-gap'}, [
+                cacheCheck(r.sessionId, r.course),
                 el('strong', {text: r.course}),
                 el('span', {className: 'badge', text: formatBytes(r.totalBytes)}),
                 r.hasOriginalVideo ? el('span', {className: 'tag-subtle', text: '含受保护原始视频'}) : null,
@@ -3336,6 +3408,139 @@ function setNavigation(open) {
 function setPopover(buttonId, panelId, open) {
   $(panelId).hidden = !open
   $(buttonId).setAttribute('aria-expanded', String(open))
+}
+
+function bindPlayer(video) {
+  const reader = video.id === 'readerVideo'
+  const wrap = video.parentElement
+  wrap.append($('playerControls').content.cloneNode(true))
+  const part = selector => wrap.querySelector(selector)
+  const screen = part('.watch-screen')
+  screen.prepend(video)
+  video.controls = false
+  const play = part('.watch-play')
+  const seek = part('.watch-seek')
+  const rate = part('.watch-rate')
+  const volume = part('.watch-volume')
+  const mute = part('.watch-mute')
+  const full = part('.watch-full')
+  const notes = part('.watch-notes')
+  const paper = part('.watch-paper')
+  const article = paper.querySelector('article')
+  const course = paper.querySelector('select')
+  const boost = part('.watch-boost')
+  const fullscreen = () => document.fullscreenElement === wrap
+  const togglePlay = () => video.paused ? video.play().catch(() => toast('无法播放当前媒体', 'warning')) : video.pause()
+  play.onclick = video.onclick = togglePlay
+  function syncPlay() {
+    play.setAttribute('aria-label', video.paused ? '播放' : '暂停')
+    play.querySelector('path').setAttribute('d', video.paused ? 'M6 4v16l14-8z' : 'M5 4h5v16H5zM14 4h5v16h-5z')
+  }
+  video.addEventListener('play', syncPlay)
+  video.addEventListener('pause', syncPlay)
+  function updateTime() {
+    const t = video.currentTime || 0
+    const end = Number.isFinite(video.duration) ? video.duration : 0
+    seek.disabled = !end
+    seek.max = end || 1
+    seek.value = t
+    seek.style.setProperty('--fill', 100 * t / (end || 1) + '%')
+    const label = formatDuration(t) + ' / ' + formatDuration(end)
+    part('.watch-time').textContent = label
+    seek.setAttribute('aria-valuetext', label)
+  }
+  for (const event of ['timeupdate', 'durationchange', 'emptied']) video.addEventListener(event, updateTime)
+  updateTime()
+  seek.oninput = () => { video.currentTime = Number(seek.value) }
+  mute.onclick = () => {
+    if (!video.volume) { video.volume = 0.5; video.muted = false }
+    else video.muted = !video.muted
+  }
+  volume.oninput = () => { video.volume = Number(volume.value); video.muted = false }
+  video.addEventListener('volumechange', () => {
+    const silent = video.muted || !video.volume
+    volume.value = silent ? 0 : video.volume
+    mute.classList.toggle('silent', silent)
+    mute.setAttribute('aria-label', silent ? '恢复声音' : '静音')
+  })
+  const setRate = () => { video.playbackRate = Number(rate.value) }
+  rate.onchange = () => { release(); setRate(); rate.blur() }
+  for (const slider of [seek, volume]) slider.addEventListener('pointerup', () => slider.blur())
+  video.addEventListener('loadedmetadata', setRate)
+  let noteRequest = 0
+  async function loadNote() {
+    const request = ++noteRequest
+    article.textContent = '正在读取笔记…'
+    try {
+      const session = reader ? state.currentSession : course.value
+        ? await api('library/session', {sessionId: course.value}) : null
+      if (request !== noteRequest) return
+      if (session?.note?.report) renderMarkdownSafe(article, session.note.report)
+      else article.textContent = '这段视频还没有关联的课堂笔记。'
+      article.scrollTop = 0
+    } catch (err) {
+      if (request === noteRequest) article.textContent = '无法读取课堂笔记。'
+    }
+  }
+  course.onchange = loadNote
+  function setPaper(open) {
+    paper.hidden = !open
+    notes.setAttribute('aria-pressed', String(open))
+  }
+  notes.onclick = () => setPaper(paper.hidden)
+  paper.querySelector('button').onclick = () => setPaper(false)
+  full.onclick = async () => {
+    try {
+      if (fullscreen()) await document.exitFullscreen()
+      else await wrap.requestFullscreen()
+    } catch { toast('当前窗口无法进入全屏', 'warning') }
+  }
+  document.addEventListener('fullscreenchange', () => {
+    release()
+    const active = fullscreen()
+    full.title = active ? '退出全屏' : '全屏播放'
+    full.setAttribute('aria-label', full.title)
+    setPaper(active)
+    if (!active) { noteRequest++; article.replaceChildren(); return }
+    const sessions = reader ? [] : state.playingDownload?.sessions || []
+    course.replaceChildren(...sessions.map(s => new Option([s.course, s.lesson].filter(Boolean).join(' · '), s.sessionId)))
+    course.hidden = sessions.length < 2
+    loadNote()
+  })
+
+  let hold = null
+  function release(shortPress = false) {
+    if (!hold) return
+    clearTimeout(hold.timer)
+    if (hold.active) video.playbackRate = hold.original
+    else if (shortPress && Number.isFinite(video.duration)) video.currentTime = Math.min(video.duration, video.currentTime + 5)
+    hold = null
+    boost.hidden = true
+  }
+  document.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key) || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+        e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
+    if (!fullscreen() && (reader ? state.view !== 'reader' || !state.readerVideoOpen || qs('dialog[open]')
+      : !$('modalVideo').open)) return
+    if (!video.currentSrc || !video.getClientRects().length) return
+    e.preventDefault()
+    if (e.repeat || hold) return
+    if (e.key === 'ArrowLeft') {
+      video.currentTime = Math.max(0, video.currentTime - 5)
+      return
+    }
+    hold = {original: video.playbackRate, active: false}
+    hold.timer = setTimeout(() => {
+      hold.active = true
+      video.playbackRate = 3
+      boost.hidden = false
+      if (video.paused) video.play().catch(() => release())
+    }, 300)
+  })
+  document.addEventListener('keyup', e => { if (e.key === 'ArrowRight') release(true) })
+  window.addEventListener('blur', () => release())
+  document.addEventListener('visibilitychange', () => { if (document.hidden) release() })
+  for (const event of ['pause', 'ended', 'emptied']) video.addEventListener(event, () => release())
 }
 
 function bindEvents() {
@@ -3848,9 +4053,6 @@ function bindEvents() {
       setReaderLayout(!$('readerTocPanel').hidden, false, false)
       window.scrollTo(0, 0)
     }
-  })
-  $('readerVideoRate').addEventListener('change', e => {
-    $('readerVideo').playbackRate = Number(e.target.value) || 1
   })
   $('readerVideo').addEventListener('timeupdate', e => {
     if (e.target.dataset.sid === state.currentSession?.session_id) syncReaderWithVideoTime(e.target.currentTime || 0)
@@ -5169,6 +5371,7 @@ async function refreshVideos() {
 }
 
 function playDownload(video, title) {
+  state.playingDownload = video
   $('videoTitle').textContent = title
   $('videoPlaybackError').hidden = true
   const player = $('videoPlayer')
@@ -5177,6 +5380,23 @@ function playDownload(video, title) {
   player.play().catch(err => {
     if (err.name !== 'AbortError' && err.name !== 'NotAllowedError') $('videoPlaybackError').hidden = false
   })
+}
+
+const selectedVideoIds = new Set()
+function confirmVideoDeletion(ids) {
+  const selected = state.downloadedVideos.filter(v => ids.includes(v.id))
+  const size = formatBytes(selected.reduce((sum, v) => sum + v.sizeBytes, 0))
+  const sessions = new Set(selected.flatMap(v => v.sessions.map(s => s.sessionId)))
+  openConfirmModal('永久删除下载视频',
+    `将删除 ${selected.length} 个视频（${size}），涉及 ${sessions.size} 节关联课程。笔记、逐字稿和 PPT 会保留。文件删除后无法撤销。`,
+    async () => {
+      const result = await api('downloaded-videos-delete', {videoIds: ids, confirmed: true})
+      for (const id of result.deleted) selectedVideoIds.delete(id)
+      state.storageDetail = null
+      await refreshVideos()
+      toast(result.failed.length ? `已删除 ${result.deleted.length} 个，${result.failed.length} 个文件已变动或被占用，请刷新后重试`
+        : `已删除 ${result.deleted.length} 个视频`, result.failed.length ? 'warning' : 'success')
+    })
 }
 
 function renderVideos() {
@@ -5191,6 +5411,8 @@ function renderVideos() {
     return [s.course, s.lesson, v.role === 'slide' ? '课件机位' : ''].filter(Boolean).join(' · ')
   }
   const order = $('videoSort').value
+  const videoCheck = batchControls('videoBatch', videos.filter(v => v.canDelete).map(v => v.id),
+    '删除视频', confirmVideoDeletion, selectedVideoIds)
   if (order === 'course') videos.sort((a,b) => titleFor(a).localeCompare(titleFor(b), 'zh-CN', {numeric: true}))
   if (order === 'size') videos.sort((a,b) => b.sizeBytes - a.sizeBytes)
   const count = query ? '匹配 ' + videos.length + ' / ' + all.length : '已下载 ' + all.length
@@ -5218,8 +5440,10 @@ function renderVideos() {
     links.append(el('button', {className: 'btn-secondary btn-sm', type: 'button', text: '定位文件',
       onClick: () => api('reveal-video', {videoId: v.id}).catch(err => toast(err, 'error'))}))
     list.append(el('div', {className: 'video-row'}, [
+      el('div', {className: 'inline-gap'}, [videoCheck(v.id, title),
       el('button', {className: 'video-play', type: 'button', 'aria-label': '播放 ' + title,
         title: '播放视频', onClick: () => playDownload(v, title)}, [svgIcon('ic-play')]),
+      ]),
       el('div', {className: 'video-info'}, [
         el('strong', {text: title, title}),
         el('small', {text: info.join(' · ')}),
@@ -5230,6 +5454,8 @@ function renderVideos() {
 }
 
 async function boot() {
+  bindPlayer($('readerVideo'))
+  bindPlayer($('videoPlayer'))
   for (const selId of ['setProviderPreset', 'onbPreset']) {
     const sel = $(selId)
     for (const [label, url] of Object.entries(PROVIDER_TEMPLATES)) sel.add(new Option(label, url))

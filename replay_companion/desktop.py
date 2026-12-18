@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import importlib.util
+import logging
 from pathlib import Path
 import sys
 from typing import Callable, Optional
@@ -32,6 +33,27 @@ def hide_standalone_console() -> None:
         pass
 
 
+def _bind_fullscreen(window):
+    """Mirror DOM fullscreen in the native WebView2 host."""
+    from System import Action
+
+    form = window.native
+
+    def attach():
+        core = form.webview.CoreWebView2
+        if core is None or getattr(window, "_fullscreen_handler", None):
+            return
+
+        def changed(sender, _args):
+            if bool(sender.ContainsFullScreenElement) != form.is_fullscreen:
+                form.toggle_fullscreen()
+
+        core.ContainsFullScreenElementChanged += changed
+        window._fullscreen_handler = changed
+
+    form.Invoke(Action(attach))
+
+
 def run_desktop_window(
     url: str,
     *,
@@ -46,9 +68,12 @@ def run_desktop_window(
     """
     if not desktop_window_available():
         return False
+    if sys.platform == "win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Cyc.LectureDesk")
     try:
         import webview
     except Exception:
+        logging.exception("无法载入拾课桌面窗口组件")
         return False
 
     webview.settings["ALLOW_DOWNLOADS"] = True
@@ -75,6 +100,8 @@ def run_desktop_window(
             min_size=(920, 620),
             text_select=True,
         )
+        if sys.platform == "win32":
+            window.events.loaded += lambda: _bind_fullscreen(window)
         if on_window_created is not None:
             on_window_created(window)
         hide_standalone_console()
@@ -86,4 +113,5 @@ def run_desktop_window(
         )
         return True
     except Exception:
+        logging.exception("拾课桌面窗口启动失败")
         return False

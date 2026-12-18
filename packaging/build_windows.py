@@ -237,7 +237,7 @@ def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
         "--noconfirm",
         "--clean",
         "--onedir",
-        "--console",
+        "--windowed",
         "--name", "LectureDesk",
         "--icon", str(ico_path),
         "--version-file", str(version_file),
@@ -316,6 +316,13 @@ def freeze(ico_path: Path, build_dir: Path, dist_dir: Path, version_file: Path,
             shutil.rmtree(non_x64, ignore_errors=True)
         elif non_x64.is_file():
             non_x64.unlink(missing_ok=True)
+
+    # pywebview probes all three architecture directories at import. Keep the
+    # empty search paths in ZIP/installer builds without bundling foreign DLLs.
+    for arch in ("win-x86", "win-arm64"):
+        native = bundle_dir / "_internal/webview/lib/runtimes" / arch / "native"
+        native.mkdir(parents=True, exist_ok=True)
+        (native / "placeholder.txt").touch()
 
     # Strip Windows SDK UCRT API-set forwarders/ucrtbase if picked up from build hosts
     # (Windows 10/11 ships UCRT as an OS component in System32; keep reviewed inventory exact)

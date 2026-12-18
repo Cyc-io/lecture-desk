@@ -466,6 +466,7 @@
                 <button type="button" class="btn-ghost btn-sm" id="clearCompletedTasksBtn" hidden>一键清除已完成</button>
               </div>
             </div>
+            <div class="inline-gap mt-12" id="taskBatch" hidden></div>
             <div id="offlineTaskList" class="task-list">
               <p class="muted-empty">暂无离线解析任务。在工作台点击“快速生成笔记”或“导入本地视频”即可加入队列。</p>
             </div>
@@ -585,6 +586,7 @@
               </div>
               <span class="hint-inline" id="libTotalLabel">0 节课程</span>
             </div>
+            <div class="inline-gap mt-12" id="trashBatch" hidden></div>
             <div class="review-select-bar mt-12" id="libReviewBar" hidden>
               <strong id="libReviewCountText">已勾选 0 节课次</strong>
               <button type="button" class="btn-ghost btn-sm" id="libSelectSameCourseBtn">勾选同课全部</button>
@@ -671,15 +673,6 @@
                   </div>
                   <div class="inline-gap">
                     <button class="btn-secondary btn-xs" id="readerPlay">播放</button>
-                    <label class="hint-inline"><span>倍速</span>
-                      <select id="readerVideoRate" class="input-sm">
-                        <option value="0.75">0.75×</option>
-                        <option value="1" selected>1×</option>
-                        <option value="1.25">1.25×</option>
-                        <option value="1.5">1.5×</option>
-                        <option value="2">2×</option>
-                      </select>
-                    </label>
                     <button class="btn-ghost btn-xs" id="readerPip" hidden>画中画</button>
                     <button class="btn-ghost btn-xs" id="readerSize">中窗</button>
                     <button class="btn-ghost btn-xs" id="readerMinimize">最小化</button>
@@ -996,6 +989,7 @@
                 <option value="size">文件从大到小</option>
               </select>
             </div>
+            <div class="inline-gap mt-12" id="videoBatch" hidden></div>
             <div id="videoList" class="mt-12"></div>
           </div>
         </section>
@@ -1096,6 +1090,7 @@
                     <details class="adv-details mt-12" id="weeklyScheduleDetails">
                       <summary>每周课表按节次自动匹配课程名（可选）</summary>
                       <p class="hint-text mt-8">配置本学期每周固定课程后，导入含日期时间/节次的本地视频时会自动填入课程名、周次节次与对应模板。</p>
+                      <div class="inline-gap mt-12" id="ruleBatch" hidden></div>
                       <div id="scheduleList" class="mt-8"></div>
                       <div class="form-grid mt-12">
                         <div class="field">
@@ -1159,6 +1154,7 @@
                       <span>新建自定义模板</span>
                     </button>
                   </div>
+                  <div class="inline-gap mt-12" id="templateBatch" hidden></div>
                   <div id="templateList" class="template-grid mt-12"></div>
                   <form id="templateEditorForm" class="subcard mt-16" hidden>
                     <h3 id="tplFormTitle">新建自定义模板</h3>
@@ -1297,6 +1293,7 @@
                   <div class="subcard mt-16">
                     <h3>各门课程空间占用</h3>
                     <p class="panel-desc">可按课程单独清理可再生音频缓存，或在明确确认后仅删除云端下载的视频（完整保留笔记与逐字稿）。</p>
+                    <div class="inline-gap mt-12" id="storageBatch" hidden></div>
                     <div id="storagePerCourseList" class="task-list mt-12">
                       <p class="muted-empty">正在加载课程存储统计…</p>
                     </div>
@@ -1601,9 +1598,44 @@
       <h3 id="videoTitle">播放视频</h3>
       <button type="button" class="icon-btn" data-close-modal="modalVideo" aria-label="关闭播放器"><svg class="icon"><use href="#ic-close"/></svg></button>
     </div>
-    <video controls playsinline id="videoPlayer" preload="none"></video>
+    <div class="video-player-wrap">
+      <video controls playsinline id="videoPlayer" preload="none"></video>
+    </div>
     <p id="videoPlaybackError" class="modal-body" hidden>无法播放该文件。请刷新视频库，或在文件夹中使用本机播放器打开。</p>
   </dialog>
+  <template id="playerControls">
+    <div class="watch-screen">
+      <span class="watch-boost" hidden>快进 · 3×</span>
+      <div class="watch-controls">
+        <input class="watch-seek" type="range" min="0" max="1" value="0" step="0.1" aria-label="播放进度">
+        <div class="watch-row">
+          <button type="button" class="watch-play" aria-label="播放" title="播放或暂停">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4v16l14-8z"/></svg>
+          </button>
+          <span class="watch-time"></span>
+          <button type="button" class="watch-mute" aria-label="静音" title="静音或恢复声音">
+            <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="sound-wave" d="M16 9q3 3 0 6m3-9q5 6 0 12"/><path class="sound-off" d="m16 10 5 5m0-5-5 5"/></svg>
+          </button>
+          <input class="watch-volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="音量">
+          <select class="watch-rate" aria-label="播放速度" title="长按右方向键临时切换到 3 倍速">
+            <option value="0.5">0.5×</option><option value="0.75">0.75×</option>
+            <option value="1" selected>1×</option><option value="1.25">1.25×</option>
+            <option value="1.5">1.5×</option><option value="1.75">1.75×</option>
+            <option value="2">2×</option><option value="3">3×</option>
+          </select>
+          <button type="button" class="watch-notes" aria-pressed="true">笔记</button>
+          <button type="button" class="watch-full" aria-label="全屏播放" title="全屏播放">
+            <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+    <aside class="watch-paper" hidden>
+      <header><strong>课堂笔记</strong><button type="button" aria-label="收起笔记">×</button></header>
+      <select aria-label="切换关联课程" hidden></select>
+      <article class="prose"></article>
+    </aside>
+  </template>
   <dialog id="modalLightbox" class="modal modal-lightbox">
     <div class="modal-head">
       <strong id="lightboxCaption">PPT 关键帧</strong>

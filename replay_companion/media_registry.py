@@ -236,6 +236,37 @@ class MediaRegistry:
         with self._lock:
             return {k: dict(v) for k, v in self._entries.items()}
 
+    @staticmethod
+    def _download_id(path: Path, stat: os.stat_result) -> str:
+        identity = (os.path.normcase(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        return hashlib.sha256(repr(identity).encode()).hexdigest()
+
+    def delete_downloads(self, ids, *, confirmed=False):
+        if confirmed is not True or not isinstance(ids, list) or not ids or not all(
+            isinstance(key, str) and re.fullmatch(r"[0-9a-f]{64}", key) for key in ids
+        ):
+            raise Problem("请勾选下载视频并确认删除")
+        deleted, failed = [], []
+        with self._lock:
+            protected = set()
+            for entry in self._entries.values():
+                if entry.get("sourceKind") == "imported":
+                    paths = [entry.get("path"), *(entry.get("extraTracks") or {}).values()]
+                    protected.update(Path(path) for path in paths if path)
+            for key in dict.fromkeys(ids):
+                path = self.download_path(key)
+                try:
+                    if (not path or path in protected or path.parent != self.videos_dir
+                            or self._download_id(path, path.stat()) != key):
+                        failed.append(key)
+                        continue
+                    path.unlink()
+                    self._downloads.pop(key, None)
+                    deleted.append(key)
+                except OSError:
+                    failed.append(key)
+        return {"deleted": deleted, "failed": failed}
+
     def downloaded_videos(self, notes_dir: Path) -> list[dict[str, Any]]:
         """Include registered downloads (also in former folders) and managed MP4s without notes."""
         by_path: dict[Path, dict] = {}
@@ -254,7 +285,7 @@ class MediaRegistry:
                     modified = datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat()
                 except (OSError, ValueError, RuntimeError, OverflowError):
                     return
-                key = hashlib.sha256(os.fsencode(os.path.normcase(path))).hexdigest()
+                key = self._download_id(path, stat)
                 allowed[key] = path
                 by_path[path] = {
                     "id": key, "fileName": path.name, "sizeBytes": stat.st_size,
@@ -290,6 +321,8 @@ class MediaRegistry:
         for path in self.videos_dir.glob("lecture-*.mp4"):
             if path not in imported and re.fullmatch(r"lecture-[a-f0-9]{24}\.mp4", path.name):
                 include(path)
+        for path, row in by_path.items():
+            row["canDelete"] = path.parent == self.videos_dir and path not in imported
         with self._lock:
             self._downloads = allowed
         return sorted(by_path.values(), key=lambda row: row["modified"], reverse=True)

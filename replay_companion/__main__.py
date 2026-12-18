@@ -1575,6 +1575,13 @@ def make_server(home, port):
         if action == "downloaded-videos":
             return {"videos": coordinator.media_registry.downloaded_videos(engine.root)}
 
+        if action == "downloaded-videos-delete":
+            if coordinator.is_busy_for_cleanup():
+                raise Problem("请等待下载和课程处理结束后再删除视频")
+            return coordinator.media_registry.delete_downloads(
+                data.get("videoIds"), confirmed=data.get("confirmed") is True,
+            )
+
         if action in ("open-video-folder", "reveal-video"):
             if sys.platform != "win32":
                 raise Problem("打开文件夹仅支持 Windows 桌面端")

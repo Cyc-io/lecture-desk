@@ -2,7 +2,7 @@
 ; Upgrades preserve user data stored in %LOCALAPPDATA%\LectureDesk\data.
 
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.2.2"
 #endif
 
 [Setup]
@@ -43,8 +43,8 @@ Source: "..\dist\LectureDesk\THIRD_PARTY_LICENSES\*"; DestDir: "{app}\THIRD_PART
 Source: "installed.marker"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\拾课"; Filename: "{app}\LectureDesk.exe"
-Name: "{autodesktop}\拾课"; Filename: "{app}\LectureDesk.exe"; Tasks: desktopicon
+Name: "{autoprograms}\拾课"; Filename: "{app}\LectureDesk.exe"; AppUserModelID: "Cyc.LectureDesk"
+Name: "{autodesktop}\拾课"; Filename: "{app}\LectureDesk.exe"; AppUserModelID: "Cyc.LectureDesk"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\LectureDesk.exe"; Description: "启动 拾课"; Flags: nowait postinstall skipifsilent

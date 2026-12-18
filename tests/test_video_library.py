@@ -76,6 +76,21 @@ class VideoLibraryTests(unittest.TestCase):
         self.assertEqual(len(self.videos()), 1)
         self.assertEqual(self.http.get("/api/media/downloads/unknown").status_code, 404)
 
+    def test_batch_delete_protects_replaced_and_imported_files(self):
+        files = [self.folder / ("lecture-" + key * 24 + ".mp4") for key in "abcd"]
+        make_synthetic_mp4(files[0], duration=2.0, fps=4)
+        for path in files[1:]:
+            path.write_bytes(files[0].read_bytes())
+        ids = [row["id"] for row in self.videos()]
+        endpoint = "/api/downloaded-videos-delete"
+        self.assertEqual(self.http.post(endpoint, json={"videoIds": ids}).status_code, 400)
+        self.registry.register("c" * 32, files[2], source_kind="imported")
+        files[3].write_bytes(b"replacement")
+        result = self.http.post(endpoint, json={"videoIds": ids + ids, "confirmed": True}).json()
+        self.assertEqual(len(result["deleted"]), 2)
+        self.assertEqual(len(result["failed"]), 2)
+        self.assertEqual([path.exists() for path in files], [False, False, True, True])
+
     def test_only_finished_managed_files_and_known_ids(self):
         movie = make_synthetic_mp4(self.folder / ("lecture-" + "c" * 24 + ".mp4"), duration=2.0, fps=4)
         self.registry.register("c" * 32, movie, source_kind="imported")
