@@ -1,7 +1,6 @@
 # Lecture Desk 全仓库独立代码审查报告（Release Candidate `v1.0.0-rc.1`）
 
-- **审查日期**：2026-12-13（已合入 `codex/ffmpeg-lgpl-compliance`、`codex/ui-simplify` 与 `origin/codex/preview`，并完成发布集成修复与重打校验）
-- **审查分支 / 工作树**：`codex/lecture-release`（位于 `C:/Users/cyc/Desktop/lecture-desk-release`，已合入 `7b9641a`、`36156fa` 与 `7aad0b9`，并包含 `pack.py` 白名单补全与 `do_POST` `_CountingReader` Loopback 早退断连/超时修复）
+- **审查日期** 2026-12-13。以下数据仅适用于当时的候选版。
 - **审查范围**：全部 Python 后端模块（39 个文件）、原生 Web 前端（`web/index.html`, `web/app.js`, `web/style.css`）、浏览器采集脚本（`player_audio.js`）、离线解析/提取课件/参考课件/跨课次复习模块、打包脚本及全部测试套件。
 
 ---
@@ -77,7 +76,7 @@
 
 方案 A 从无补丁源码构建 FFmpeg 8.1.3、PyAV 18.1.1。FFmpeg 发布签名和原始输入 SHA-256 已核实。详见 [第三方告知](../THIRD_PARTY_NOTICES.md)。此前的预编译轮子产物仍禁止分发。
 
-合并 `codex/ui-simplify` 后保持 `1306` 个便携 ZIP 文件与既定 `LAYOUT_SHA256` 不变。审计 JSON 的 `dlls` 和 `licenses` 分别记录 23 个 DLL 和 54 份许可文件的路径与 SHA-256。`libraries` 保存直接从 ZIP 所含七个库读取的版本、许可与完整编译参数。avutil 60.26.103、avcodec 62.28.103 和 avformat 62.12.103 均报告 `LGPL version 2.1 or later`。已枚举确认零编码器，无 x264、x265、iconv、独立 GCC 运行库或 OpenCV FFmpeg DLL。Inno Setup 6.7.4 使用与 ZIP 逐文件核对过的目录编译。
+本次核查记录了 `1306` 个便携 ZIP 文件与既定 `LAYOUT_SHA256` 不变。审计 JSON 的 `dlls` 和 `licenses` 分别记录 23 个 DLL 和 54 份许可文件的路径与 SHA-256。`libraries` 保存直接从 ZIP 所含七个库读取的版本、许可与完整编译参数。avutil 60.26.103、avcodec 62.28.103 和 avformat 62.12.103 均报告 `LGPL version 2.1 or later`。已枚举确认零编码器，无 x264、x265、iconv、独立 GCC 运行库或 OpenCV FFmpeg DLL。Inno Setup 6.7.4 使用与 ZIP 逐文件核对过的目录编译。
 
 | 本地产物 | 字节 | SHA-256 |
 | --- | ---: | --- |

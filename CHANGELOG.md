@@ -3,6 +3,20 @@
 All notable changes to **Lecture Desk** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [1.2.2](https://github.com/Cyc-io/lecture-desk/releases/tag/v1.2.2) - 2026-12-18 (UTC)
+
+- 阅读页和视频库共用播放控件，全屏时可在侧边查看关联笔记。左右方向键分别回退和快进 5 秒，长按右键临时使用 3 倍速，松开恢复之前的倍速。
+- 视频库支持按搜索结果全选并删除视频，保留课程笔记、逐字稿和 PPT。回收站、任务记录、课表规则、自定义模板和音频缓存支持批量清理。
+- Windows 版隐藏启动命令窗口，修复桌面窗口加载问题并使用拾课图标。
+- [Windows CI](https://github.com/Cyc-io/lecture-desk/actions/runs/50203586091) 通过。安装升级及 PDF 导出的验证范围见[已知限制](docs/KNOWN_ISSUES.md)。
+
+## [1.2.1](https://github.com/Cyc-io/lecture-desk/releases/tag/v1.2.1) - 2026-12-17 (UTC)
+
+- 云课堂支持批量选择课次和仅下载 MP4，下载后可在视频库管理。读取课程前会尝试恢复最小化的学校浏览器窗口。
+- 支持并行语音转写，优先选择 PPT 视角，过滤低质量 OCR 章节标题，可导出每页一张截图的 PPTX。
+- 移除整段视频直传和自定义处理时间段入口。
+- [Windows CI](https://github.com/Cyc-io/lecture-desk/actions/runs/50096527642) 通过。真实校园长课和付费模型端到端流程仍待验证。
+
 ## [1.0.0-rc.1] - 2026-12-13 (Release Candidate)
 
 ### Added

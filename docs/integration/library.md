@@ -1,6 +1,6 @@
 # Lecture Desk 本地笔记库与导出接入指南
 
-本模块基于 `db7461a17583c53066c855128fb80742f29a6e3c`。对外入口为 `replay_companion.library` 和 `replay_companion.exporters`。当前分支仅提供 Python 服务、测试和本文档。引擎、HTTP 路由、前端及打包清单由总控接入。
+笔记库和导出的 Python 接口分别位于 `replay_companion.library` 和 `replay_companion.exporters`。
 
 ## 接入顺序
 
@@ -59,27 +59,9 @@ except NoteConflict as conflict:
 | search_docs | 每个来源片段存原文、折叠文本、位置和秒数，外键随课程删除。 |
 | search_fts | 可选 FTS5 trigram，rowid 对应 search_docs.doc_id。缺少 tokenizer 时用 instr，fts_dirty 表提示恢复 FTS 环境后重新同步。 |
 
-## 建议的本地 API
+## 本地 API
 
-以下路由是集成建议，未在本分支注册。服务层应只返回界面需要的字段，不直接暴露内部目录、完整原始对象、数据库路径或异常堆栈。错误可将 `SessionNotFound` 映射为 404，`NoteConflict` 映射为 409 并附当前 revision，非法输入映射为 400。
-
-| 路由 | Python 调用 |
-| --- | --- |
-| GET /library/sessions | list_sessions(course=None, include_deleted=False)，按录制时间倒序 |
-| GET /library/sessions/{sid} | get_session(sid)，详情含 note 和 transcript |
-| PATCH /library/sessions/{sid} | update_metadata(sid, teacher=..., semester=..., week=..., section=..., tags=..., favorite=...)，按需传字段 |
-| GET /library/search | search(query, course=..., start=..., end=..., tags=..., session_id=..., fields=..., limit=...) |
-| GET、PUT /library/sessions/{sid}/note | note_state(sid)、save_note(sid, markdown, expected_revision=...) |
-| GET /library/sessions/{sid}/versions | list_versions(sid)，详情用 get_version(sid, version) |
-| POST /library/sessions/{sid}/versions/{n}/restore | restore_version(sid, n, expected_revision=...) |
-| DELETE /library/sessions/{sid} | soft_delete(sid)，不动原文件 |
-| GET /library/trash | list_trash() |
-| POST /library/trash/{sid}/restore | restore_session(sid) |
-| DELETE /library/trash/{sid} | 仅用户二次确认后调用 purge_session(sid, confirmed=True)，删除整节课目录及关联记录，无法撤销 |
-| POST /library/scan、/library/rebuild | scan()、rebuild_index()，后台运行 |
-| POST /library/export | 选择下列导出函数，将输出位置绑定到用户选择的本地目录。不能把客户端参数直接传给 browser 或数据库路径。 |
-
-搜索按字面子串匹配。三字以上优先用 trigram，短词和无 FTS 环境使用折叠文本的 instr。支持 course、teacher、note、transcript、ocr、tag 六类来源，OCR 读取 `note.ocr / ocrResults / ocr_results` 及 `reference.txt`，本模块不执行识别。课程过滤按包含匹配，多个标签取交集，时间按同一时区 ISO 文本比较，日期形式结束值含当日。每节每个来源取第一处，最多返回 200 条。结果有 `sessionId / course / teacher / recordedAt / field / snippet / location / timestamp`，无法定位的时间为 null。前端用文本节点展示摘要。
+参见[接口约定](../API_CONTRACT.md)。服务层仅返回界面需要的字段，避免暴露内部目录、数据库路径和异常堆栈。
 
 ## 导出与限制
 

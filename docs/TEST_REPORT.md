@@ -2,7 +2,7 @@
 
 - **测试日期**：2026-12-13
 - **测试环境**：Windows 10/11 (x64)、Python `3.12.10` (64-bit `.venv`)、Node.js `v24.21.0` / npm `12.2.3`、本机 Edge/Chrome
-- **测试工作树**：`C:\Users\cyc\Desktop\lecture-desk-integration`（分支 `codex/lecture-integration`）
+- **适用范围** 本报告仅记录当时的集成测试结果。
 
 ---
 
@@ -68,4 +68,4 @@
 
 ## 四、测试边界声明
 
-本报告的自动化与浏览器验收全部在本地隔离目录与合成/模拟数据下完成，**不代表真实校园云课堂播放器、真实付费模型 API、真实 Windows 桌面 Toast 视觉弹出、真实 WASAPI 音频设备热拔插或真实系统休眠拦截已完成现场验收**。详见 [集成报告](INTEGRATION_REPORT.md) 第四节。
+本报告的自动化与浏览器验收全部在本地隔离目录与合成/模拟数据下完成，**不代表真实校园云课堂播放器、真实付费模型 API、真实 Windows 桌面 Toast 视觉弹出、真实 WASAPI 音频设备热拔插或真实系统休眠拦截已完成现场验收**。当前限制见[已知问题](KNOWN_ISSUES.md)。
